@@ -39,7 +39,7 @@
 These are the five input classes most likely to break a real user without a dedicated spec test. Each gets a test in the owning task.
 
 1. **Rotate/resize while an overlay or float is open.** Panels must clamp into the safe area, the stage must keep its 480 × 160 dp floor, and no panel content may be orphaned. Test in Task 4 and Task 5.
-2. **Android Back with nested surfaces.** Precedence is menu → overlay/drawer → float → camera → workspace/home. Test in Task 4 and Task 12.
+2. **Android Back with nested surfaces.** Precedence is menu → overlay/float → camera → workspace/home. Test in Task 4 and Task 18.
 3. **Saved graph applied to a mismatched or missing span.** No selection, a plain segment, a baked target, or a channel with no keys must fail with the stated reason and no document mutation; a valid apply must undo in one step and survive save/load. Test in Task 6 and Task 8.
 4. **Opening a 0.1.5 project with legacy preferences.** Format 4 loads with an empty graph library; `shading`, `animate`, `rig`, `render` prefs map to the canonical workspaces; no data is lost. Test in Task 4 and Task 6.
 5. **Stale/missing Basalt class cache in a fresh checkout or Android staging.** A missing cache must fail loudly before the APK build; a stale cache must fail the gate. Test in Task 1.
@@ -771,7 +771,7 @@ Migrate the old shell assertions in the same step, keeping the coverage:
   Shading becomes `editor._shading_panel` mounted in the Material workspace;
   Rig/Render become `_rig_float`/`_render_float`, not reserved panel modes.
 
-Update `studio/tests/capture.gd` in Task 12, where the visual actions are
+Update `studio/tests/capture.gd` in Task 18, where the visual actions are
 rewritten for the three workspaces.
 
 - [ ] **Step 2: Run the shell test and verify it fails**
@@ -1963,7 +1963,1312 @@ git commit -m "feat(timeline): show one channel in a shallow timeline"
 
 ---
 
-## Task 11: Author the Material Editor workspace
+## Parallel execution after Task 10
+
+Tasks 11–16 are six workstreams built against the binding feedback spec
+`docs/superpowers/specs/2026-11-16-post-task-10-feedback.md`. They branch from
+the same base, `4013eb5`, and merge serially into `feedback/integration`. The
+merge order is **C → A → B → D → E → F**; it is not interchangeable, because
+each later workstream lays its geometry inside the earlier workstream's shell.
+
+| WS | Task | Branch | Worktree | Owns | Depends on | Merge |
+|---|---|---|---|---|---|---|
+| C | 11 — Assign saved graphs to the resolved target | `feedback/assign` | `/root/kinema/.worktrees/kinema-feedback-assign` | `editor.gd` (assign/picker sections), `saved_graphs_panel.gd` (empty state, card Apply label), `timeline.gd` (assign resolver hook), `tests/feedback_assign.*` | base | 1 |
+| A | 12 — Dock and compact the timeline and transport | `feedback/timeline` | `/root/kinema/.worktrees/kinema-feedback-timeline` | `scene_workspace.gd/.tscn` (dock/band/scrim removal), `timeline.gd` (transport/metrics/duration/scrollbar/tab style), `transport_bar.gd`, `scenes/transport_bar.tscn` (left chevron), `editor.gd` (timeline mount/context removal), `tests/feedback_timeline.*`, `tests/shell.gd` (SCENE_TOOLS), band assertions in `tests/graph.gd`, `tests/timeline_workspace.gd`, `tests/layout.gd`, `tests/smoke.gd` | C merged | 2 |
+| B | 13 — Scroll the toolbar, restyle states, move HUD, resize the tree | `feedback/chrome` | `/root/kinema/.worktrees/kinema-feedback-chrome` | `workspace_bar.gd`, `scenes/workspace_bar.tscn`, `context_bar.gd`, `scenes/context_bar.tscn`, `basalt_ui/controls/bs_segmented.gd` (selected/hover only), `kit.gd` (scrollbar style only), `viewport/editor_view.gd` (HUD/FPS only), `editor.gd` (render action/FPS/tree wiring), `scene_workspace.gd/.tscn` (right-column splitter only), `tests/feedback_chrome.*`, tree/HUD assertions in `tests/shell.gd`, `tests/layout.gd`, `tests/smoke.gd`, `tests/capture.gd` | A merged | 3 |
+| D | 14 — Deepen the Graph Editor | `feedback/graph` | `/root/kinema/.worktrees/kinema-feedback-graph` | `segment_graph.gd`, `graph_workspace.gd/.tscn`, `saved_graphs_panel.gd` (cards/edit bar), `editor.gd` (edit/update flow), `document.gd` (update API), `animation_system.gd` (replace API), `tests/feedback_graph.*`, card/action assertions in `tests/graph_library.gd`, `tests/graph.gd` | A + C merged | 4 |
+| E | 15 — Blender-style camera and light helpers | `feedback/gizmos` | `/root/kinema/.worktrees/kinema-feedback-gizmos` | `editor_view.gd` (helper geometry/drawing only), `tests/feedback_gizmos.*`, `tests/object_visuals.gd` | B merged | 5 |
+| F | 16 — One scroll implementation across the UI | `feedback/scroll` | `/root/kinema/.worktrees/kinema-feedback-scroll` | `kit.gd` (scroll helper), every scroll call site named in Task 16, `tests/feedback_scroll.*`, `tests/smoke.gd` | A + B + D merged | 6 |
+
+### Merge protocol
+
+1. Do not share a worktree between agents. Each branch starts from `4013eb5`
+   and reads the binding spec from the `feedback/spec` worktree.
+2. Run the workstream's new suite and the listed regression suites on its own
+   branch. RED evidence is the first failing run; GREEN evidence is the final
+   passing run. Record both in the workstream report.
+3. Rebase the branch onto the current `feedback/integration` head, rerun the
+   workstream suites, then merge with `--no-ff` in the table's order.
+4. After every merge run the full gate. A red gate blocks the next merge.
+5. Do not merge `feedback/integration` to `feat/professional-rebuild` or `main`
+   before Task 19 passes.
+
+### Conflict policy
+
+- Shared integration files are `editor.gd`, `scene_workspace.gd/.tscn`,
+  `saved_graphs_panel.gd`, `editor_view.gd`, `timeline.gd`, and `kit.gd`
+  (Task 13 owns its scrollbar style; Task 16 owns its scroll helper). A
+  workstream edits only the named section; no drive-by renames or formatting.
+- The earlier merge owns the shared section's shape. A later branch preserves
+  that shape and adapts its own code. Never revert another workstream to make a
+  test pass.
+- Each branch owns its `feedback_*.gd/.tscn` suite. Existing suites are
+  integration-owned; a branch may update an assertion its own change
+  invalidates, but may not delete one.
+- If a conflict needs another workstream's contract changed, stop and report
+  the file, hunk, and failing test. The integrator fixes it on
+  `feedback/integration` with a test and a separate commit.
+- Cross-workstream fixes live only on `feedback/integration`.
+
+### Feedback coverage
+
+| Finding | Closed by | Test evidence |
+|---|---|---|
+| F1 transport tools and order | Task 12 | `feedback_timeline` control order, channel, delete, prev/next |
+| F2 timeline height | Task 12 | exact band/ruler/row/scrollbar metrics |
+| F3 horizontal scroll | Task 12 | drag thumb, track/hit, ruler-vs-body drag |
+| F4 duration | Task 12 | scrub/typed one-undo, shrink confirmation |
+| F5 dock and left chevron | Task 12 | no scrim, stage tap, band drag/clamp, first child |
+| F6 toolbar scroll | Task 13 | touch drag, arrows, scrollbar, every action reachable |
+| F7 active/touch states | Task 13 (chrome), Task 12 (timeline tabs) | active fill/underline, no black glyphs, no gray hover |
+| F8 panel scrolling | Task 16 | every `ScrollContainer` configured and draggable |
+| F8 scene tree width | Task 13 | 240 default, 180–40%, persist, release |
+| F9 saved-graph assign | Task 11 | playhead/nearest fallback, picker list, one undo |
+| F10 HUD and FPS | Task 13 | no HUD buttons, toolbar toggle, 11 sp 4 Hz label |
+| F11 graph depth/resize | Task 14 | splitter, pinch/pan, handles, Edit/Update/Save As |
+| F12 Blender helpers | Task 15 | camera/sun/omni segment geometry and visibility |
+
+---
+
+## Task 11: Assign saved graphs to the resolved target
+
+**Workstream:** C. **Branch:** `feedback/assign`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-assign`. **Depends on:** base
+`4013eb5`; merge first.
+
+**Files:**
+- Modify: `studio/src/app/editor.gd` (assign resolver, picker target, picker
+  open/apply/close)
+- Modify: `studio/src/ui/scenes/saved_graphs_panel.gd` (empty state, card Apply
+  label; no card `Edit` work yet)
+- Modify: `studio/src/ui/timeline.gd` (assign-state resolver hook only)
+- Modify: `studio/src/core/document.gd` (read-only history-size accessor only)
+- Create: `studio/tests/feedback_assign.gd`, `studio/tests/feedback_assign.tscn`
+- Modify: `studio/tests/graph.gd` — replace the Task 8
+  "a missing segment disables Assign graph / Select a segment first" block with
+  the resolver contract; replace the assertion, never delete the scenario.
+- Modify: `studio/tests/graph_library.gd` only if the picker header/empty
+  contract invalidates an existing assertion; replace, never delete.
+
+**Interfaces:**
+- Produces: `Editor.resolve_assign_target() -> Dictionary`, returning
+  `{"ok": bool, "object": String, "channel": String, "start": float,
+  "end": float, "source": "selection"|"playhead"|"nearest"|"", "reason":
+  String}`. The keys are span-compatible so `_apply_saved_graph()` accepts the
+  result without translation.
+- Produces: `Editor._graph_picker_target` (captured at open) and
+  `Editor.open_graph_picker() -> bool`; false means the button stays disabled
+  and no overlay opens.
+- Produces: `Timeline.set_assign_state_resolver(resolver: Callable) -> void`;
+  the resolver returns the same dictionary and `_sync_assign_state()` uses it.
+  With no resolver the old selected-span fallback stays for standalone tests.
+- Produces: `Document.history_size() -> int`, returning
+  `_undo_stack.size()`. It is a read-only accessor: it never pushes, pops,
+  clears, trims, or opens an edit, and it exposes no array. It is used to
+  assert exactly one history entry per committed apply / duration edit.
+- Produces: `SavedGraphsPanel.card(id)` returning the live `GraphCard`;
+  `GraphCard.apply_button() -> Button` returns the existing transparent select
+  target (`select_button()` aliasing it is fine), relabeled `Apply` in picker
+  mode, keeping its 44 dp height. It is disabled when no target was captured.
+  `SavedGraphsPanel.set_apply_enabled(enabled: bool, reason := "") -> void`
+  forwards that state to every card.
+- Produces: `SavedGraphsPanel.set_picker_mode(enabled: bool)`,
+  `SavedGraphsPanel.set_empty_text(title: String, sub: String)`,
+  `SavedGraphsPanel.empty_sub_text() -> String`.
+- Consumes: `Document.animation_system.graphs()`,
+  `Document.apply_curve_graph`,
+  `Document.segment_span_at`, `Document.segments_for`,
+  `Document.current_time`, `Timeline.selected_span()`, `Timeline.channel()`.
+
+- [ ] **Step 1: Write the failing assignment-target suite**
+
+Create `studio/tests/feedback_assign.gd` with the project's `_check` /
+`SUITE RESULT` convention. Boot `res://src/app/main.tscn`, start a blank project,
+seed one object with two real keys (`0.0` and `1.0`) on Position, and save a real
+cubic graph through `editor._save_graph_with_name("Assign target")`. Then cover
+all of these, one assertion per line:
+
+```gdscript
+var editor = main._editor
+var doc = editor.doc
+editor.set_workspace("scene")
+editor._set_timeline_expanded(true)
+await get_tree().process_frame
+
+# No selected span, but the playhead is inside the real segment.
+doc.set_selection(obj)
+editor._timeline.set_channel("position")
+doc.seek(0.5)
+_check(editor.resolve_assign_target().get("source", "") == "playhead",
+	"the playhead segment is the second fallback")
+_check(not editor._timeline.assign_button().disabled,
+	"a saved library plus a resolved target enables Assign")
+_check(editor.open_graph_picker(), "the picker opens for the playhead target")
+await get_tree().process_frame
+var picker = editor._workspace_panel.content()
+_check(picker.card_count() == doc.animation_system.graphs().size(),
+	"the picker lists every saved graph")
+_check(editor._workspace_panel.state_title() == "Assign graph",
+	"the picker host shows the Assign graph header")
+var apply_card = picker.card(saved_id)
+var apply: Button = apply_card.apply_button()
+_check(apply.text == "Apply", "the picker card action is labelled Apply")
+_check(apply.custom_minimum_size.y >= 44.0,
+	"the picker Apply action keeps a 44 dp target")
+_check(not apply.disabled, "a captured target enables the card Apply action")
+var history_before_apply: int = doc.history_size()
+picker.emit_signal("graph_selected", saved_id)
+await get_tree().process_frame
+_check(not editor._workspace_panel.visible, "a successful apply closes the picker")
+_check(doc.history_size() == history_before_apply + 1,
+	"one committed apply writes exactly one history entry")
+_check(absf(float(doc.curve_segment_at(obj, "position", 0.0).get("x1", -1.0)) - expected) < 0.000001,
+	"the graph was applied to the playhead segment")
+doc.undo()
+_check(editor._timeline.selected_span().is_empty() \
+		and absf(float(doc.curve_segment_at(obj, "position", 0.0).get("x1", -1.0)) - before) < 0.000001,
+	"one undo restores the target and clears the transient picker state")
+```
+
+Add the separate states:
+
+- selected span wins over the playhead: select `[0.0, 0.5]`, put the playhead in
+  `[0.5, 1.0]`, resolve, assert `source == "selection"` and the returned start.
+- playhead outside every segment: move it beyond the last key; resolve returns
+  the segment with the smallest interval distance; equal distances choose the
+  earlier `start`. No `segment_span_at()` fabricated span.
+- no saved graphs: Assign disabled with exactly
+  `No saved graphs. Save one in the Graph Editor.`; pressing does not open the
+  picker.
+- saved graphs but no object: disabled with exactly `Select an object first.`
+- object but no segments: disabled with exactly `The channel has no segments.`
+- picker empty state: instantiate `saved_graphs_panel.tscn` on a document with
+  zero graphs, call `set_picker_mode(true)`, assert `is_picker_mode()`,
+  `empty_visible()`, `empty_text() == "No saved graphs"`, and the sub-label
+  (`empty_sub_text()`) says
+  `Save a curve in the Graph Editor, then assign it here.`
+- picker card without a captured target: instantiate
+  `saved_graphs_panel.tscn` on a document with one graph, call
+  `set_picker_mode(true)`, and assert the card's `apply_button()` is labelled
+  `Apply`, keeps a `custom_minimum_size.y` of at least 44 dp, and is disabled;
+  `card.set_apply_enabled(true, "")` then enables it.
+- picker cancel (panel close / scrim) closes without a document mutation.
+- Android Back closes the picker before any workspace change.
+- applying a graph saved from a different object/channel works; saved graphs are
+  channel-agnostic.
+- a failed apply leaves the picker open, shows the document reason, and writes
+  no history.
+- save/reload retains the assignment and one undo still reverses it.
+- `doc.history_size()` changes by exactly one on a successful apply.
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_assign.tscn"
+```
+
+Expected RED: the picker still refuses without `selected_span()`, the header is
+hidden in picker mode, the card action still says `Select`, `Document` has no
+`history_size()`, and the picker does not forward an apply-enabled state.
+
+- [ ] **Step 3: Expose the read-only history size**
+
+Add `Document.history_size() -> int` next to `can_undo()`/`can_redo()`:
+
+```gdscript
+func history_size() -> int:
+	return _undo_stack.size()
+```
+
+This is an accessor only. It must not trim `HISTORY_LIMIT`, clear either stack,
+push or pop an entry, open `begin_edit()`, or change `_history_marks`; do not
+expose `_undo_stack` itself. The suite uses it to assert exactly one entry per
+committed apply; the same accessor is the one-undo assertion for duration
+edits.
+
+- [ ] **Step 4: Implement the resolver once in `Editor`**
+
+`resolve_assign_target()` resolves in this exact order and never mutates:
+
+1. `_timeline.selected_span()` when its object/channel still resolve in the
+   live document; return `source = "selection"`.
+2. `doc.segment_span_at(doc.selected_id, _timeline.channel(), doc.current_time)`
+   when the playhead is inside a real segment; `source = "playhead"`.
+3. The nearest real segment on that channel to `doc.current_time`, measured as
+   interval distance, earlier start winning ties; `source = "nearest"`.
+4. Empty result with a reason: `Select an object first.`, then
+   `The channel has no segments.` when applicable.
+
+The resolver is read-only. It does not select, seek, bake, or push history.
+`resolve_assign_target()` starts with the library guard so its dictionary is
+self-contained: zero saved graphs returns `ok = false` with
+`No saved graphs. Save one in the Graph Editor.`, then the object and segment
+reasons follow. Reason precedence is `No saved graphs...`, then object, then
+segments.
+
+Install it once after the timeline mounts:
+`_timeline.set_assign_state_resolver(Callable(self,
+"resolve_assign_target"))`. `Timeline._sync_assign_state()` calls the installed
+resolver and sets its Assign button from the returned `ok` and `reason`; with no
+resolver installed it keeps the `_selected_span` fallback for standalone tests.
+Add `Timeline.refresh_assign_state() -> void` that re-runs
+`_sync_assign_state()`. `Editor._sync_assign_state()` resolves once, updates
+`_transport_bar.set_assign_enabled(...)` from that result, and calls
+`_timeline.refresh_assign_state()` whenever selection, channel, playhead,
+library, or picker state changes. It must not call
+`_timeline.set_assign_enabled()` with a selection-only boolean after the
+resolver is installed, because that would overwrite the playhead/nearest
+fallback.
+
+The Task 8 fixture in `studio/tests/graph.gd` selects an object with real keys
+at `0.0` and `1.0` and a saved graph, so the old assertion "a missing segment
+disables Assign graph" is no longer true: the playhead at `0.0` resolves a real
+segment. Replace that block so it asserts `resolve_assign_target().source ==
+"playhead"`, that Assign is enabled, and that `open_graph_picker()` succeeds.
+Keep the no-selection, no-segment, and one-undo assertions by driving them
+through the new resolver reasons (`Select an object first.`,
+`The channel has no segments.`); do not keep `Select a segment first` as the
+timeline tooltip.
+
+- [ ] **Step 5: Open the picker from the resolved target**
+
+`open_graph_picker()`:
+
+- resolves once, stores the dictionary in `_graph_picker_target`, and refuses
+  (returns false, toast with the exact reason) when `ok` is false or the library
+  is empty;
+- mounts `saved_graphs_panel.tscn` in the existing Scene overlay host, calls
+  `setup(doc)`, `set_picker_mode(true)`, connects `graph_selected` guarded, and
+  opens the overlay in `OVERLAY` mode with the host title `Assign graph`;
+- because it only continues with an `ok` target, calls
+  `SavedGraphsPanel.set_apply_enabled(true, "")` on the mounted picker; the
+  panel starts picker cards disabled, so a picker mounted without a captured
+  target cannot apply;
+- saves the previous content/mode/title/badge and restores them on close;
+- keeps the `_graph_picker_open` flag so a resize does not hide it.
+
+`_on_graph_picker_selected(id)` uses `_graph_picker_target`, never a fresh
+`selected_span()`. It calls `_apply_saved_graph(id, target)` once. On success it
+closes the picker; on failure it keeps the picker open and shows the document
+reason. Every close path (header, scrim, Back, success) runs the same cleanup,
+disconnects the transient signal exactly once, and clears
+`_graph_picker_target`.
+
+- [ ] **Step 6: Give the picker a real empty state**
+
+In picker mode the workspace overlay's `Assign graph` title is the only header;
+the panel's own `Saved Graphs` header stays hidden and its chevron is not shown.
+The cards list every graph. `GraphCard.apply_button()` returns the existing
+transparent select target (the `select_button()` node is fine), keeps its 44 dp
+height, and is relabeled `Apply`, not `Select`. `set_picker_mode(true)` leaves
+it disabled until `SavedGraphsPanel.set_apply_enabled(true, "")` runs for a
+captured target; `set_apply_enabled(false, reason)` disables it and shows the
+reason. The empty state uses the picker-specific sub-label above and the title
+`No saved graphs`. The panel remains read-only: no drag, Rename, Delete, or
+library mutation.
+
+- [ ] **Step 7: Route apply through the existing Document path**
+
+`_apply_saved_graph(id, span)` keeps its existing single call to
+`doc.apply_curve_graph`. Do not add a `begin_edit`/`end_edit` pair around it,
+do not snapshot history manually, and do not apply twice. The document owns the
+single undo. `close_graph_picker()` clears `_graph_picker_target` on every close
+path.
+
+- [ ] **Step 8: Run the suite and the regressions**
+
+```bash
+for suite in feedback_assign graph graph_library shell timeline_workspace smoke; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+Record the exact RED and GREEN counts.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add studio/src/app/editor.gd studio/src/ui/scenes/saved_graphs_panel.gd \
+  studio/src/ui/timeline.gd studio/src/core/document.gd studio/tests
+git commit -m "feat(assign): resolve timeline targets for saved graphs"
+```
+
+---
+
+## Task 12: Dock the timeline and rebuild the transport
+
+**Workstream:** A. **Branch:** `feedback/timeline`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-timeline`. **Depends on:** Task 11
+merged; merge second.
+
+**Files:**
+- Modify: `studio/src/app/scene_workspace.gd`,
+  `studio/src/app/scene_workspace.tscn`
+- Modify: `studio/src/ui/timeline.gd`
+- Modify: `studio/src/ui/components/transport_bar.gd`,
+  `studio/src/ui/scenes/transport_bar.tscn`
+- Modify: `studio/src/app/editor.gd` (timeline mount, context action removal,
+  duration/assign wiring)
+- Create: `studio/tests/feedback_timeline.gd`,
+  `studio/tests/feedback_timeline.tscn`
+- Modify: `studio/tests/shell.gd` (`SCENE_TOOLS` list after removing actions),
+  `studio/tests/graph.gd` (animate band/drawer assertions),
+  `studio/tests/timeline_workspace.gd` (band formula), `studio/tests/layout.gd`
+  (band prose and 120 dp default), `studio/tests/smoke.gd` (fit-mode
+  scrollbar and 8 dp thumb assertions)
+
+**Interfaces:**
+- Produces: `SceneWorkspace.timeline_docked() -> bool` (always true in Scene),
+  `SceneWorkspace.band_height() -> float`,
+  `SceneWorkspace.set_band_height(value: float, persist := true) -> void`,
+  `SceneWorkspace.band_drag_handle() -> Control`.
+- Produces: `Timeline.TRANSPORT_H := 44.0`, `DOPE_RULER_H := 28.0`,
+  `ROW_H := 32.0`, `ROW_HIT_H := 44.0`, `SCROLLBAR_TRACK_H := 8.0`,
+  `SCROLLBAR_HIT := 44.0`.
+- Produces: `Timeline.transport_action_ids() -> PackedStringArray`,
+  `channel_option() -> OptionButton`, `delete_key_button() -> Button`,
+  `assign_button() -> Button`, `scrollbar_track_rect() -> Rect2`,
+  `scrollbar_hit_rect() -> Rect2`.
+- Produces: `Timeline.begin_duration_scrub() -> void`,
+  `update_duration_scrub(value: float) -> void`,
+  `end_duration_scrub() -> bool`, `duration_preview() -> float`.
+- Produces: `TransportBar.expand_button() -> Button`; it is the first child of
+  the collapsed shell row. Rename the internal `_animate_button` to
+  `_expand_button` and keep `TransportBar.animate_button()` as an alias to the
+  same node so `layout.gd` and `shell.gd` keep passing.
+- Consumes: Task 11's `Timeline.set_assign_state_resolver`.
+
+- [ ] **Step 1: Write the failing dock, transport, and duration suite**
+
+Create `studio/tests/feedback_timeline.gd`. Boot the real shell at 915 × 412 and
+at 600 × 960. Assert all of these:
+
+```gdscript
+editor.set_workspace("scene")
+editor._set_timeline_expanded(true)
+await get_tree().process_frame
+var scene = editor._scene_workspace
+_check(not scene.has_node("%DrawerScrim"), "the Scene drawer scrim is gone")
+_check(scene.timeline_docked(), "the Scene timeline is always docked")
+_check(scene.band_height() >= 119.5 and scene.band_height() <= 120.5,
+	"the expanded band defaults to 120 dp")
+_check(editor._timeline.transport_action_ids() == PackedStringArray([
+	"collapse", "play", "skip", "time", "channel", "add_key",
+	"delete_key", "prev_segment", "next_segment", "assign",
+]), "the transport has the exact ordered tools")
+_check(editor._timeline.channel_option() != null,
+	"the transport has a real P/R/S option box")
+```
+
+Add the states:
+
+- At 360 × 640 and 1280 × 800: no scrim; the band is clamped to 120–35% of the
+  body; the stage remains at least 480 × 160 when the window can provide it.
+- Drag `band_drag_handle()` beyond both ends: `band_height()` clamps at 120 and
+  35%. Release persists `ui.timeline.band_height`; a fresh Scene workspace
+  restores it clamped.
+- Collapse: band returns 44 dp, the shell's first child is
+  `expand_button()`, and pressing it expands.
+- Expanded: the first transport control is the collapse chevron; it requests
+  collapse.
+- The ruler is 28 dp; the single channel row's draw rect is 32 dp and its hit
+  rect is 44 dp; no `Cube · Position` row and no per-channel control row exist.
+- A pointer press on the stage above the band reaches the viewport; a press on
+  the band does not leak into the viewport.
+- P/R/S option: choose Rotation then Scale; `timeline.channel()` and the
+  visible channel follow, object selection is unchanged, and
+  `ui.timeline.channel` persists.
+- Delete key: disabled with `Select a key to delete.`; enabled after selecting a
+  real key; pressing it deletes one key in one undo.
+- Previous/next: disabled at the ends with the real reasons; enabled with an
+  adjacent segment; pressing selects the adjacent span.
+- The Scene `ContextBar` has none of `channel`, `channel_position`,
+  `channel_rotation`, `channel_scale`, `delete_key`, `prev_segment`,
+  `next_segment`; their buttons are absent, not merely hidden. Update
+  `SCENE_TOOLS` in `shell.gd` to the surviving set.
+- Timeline mode tabs (`Dope`/`Graph` and the merged equivalents) use the same
+  active language: `SURFACE_ACTIVE` fill, a 2 dp `FOCUS_BRIGHT` bottom border,
+  light glyphs, and `FOCUS_NONE`; never a white fill with black text.
+- Horizontal scroll: with a duration that overflows,
+  `scrollbar_track_rect()` is visible with an 8 dp height and
+  `scrollbar_hit_rect()` is 44 dp high; dragging the thumb changes
+  `viewport_start()`; dragging the ruler changes the playhead but not
+  `viewport_start()`; a two-finger horizontal drag pans without moving the
+  playhead; at fit-to-duration no scrollbar is shown.
+- Duration row: 44 dp; `begin_duration_scrub()` + three `update_duration_scrub`
+  calls + `end_duration_scrub()` produce one history entry and the final value;
+  the preview alone writes no history. A typed commit is one entry. Shrinking
+  over keys emits `duration_confirmation_requested` and leaves the document
+  unchanged; cancel restores the field; confirm changes duration and deletes
+  keys in one undo. A no-change commit records nothing.
+- No per-frame `set_duration()` call exists in a scrub path (grep the diff).
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_timeline.tscn"
+```
+
+Expected RED: the drawer still exists, metrics are 44/44, and the transport
+lacks P/R/S, delete, prev, and next.
+
+- [ ] **Step 3: Remove the drawer path and dock the band**
+
+In `SceneWorkspace`:
+
+- Delete `DrawerScrim` from `scene_workspace.tscn`; delete `_drawer_scrim`,
+  `_on_scrim_input`, `drawer_open()`, `_is_short()`, `SHORT_MAX_HEIGHT`, and
+  every drawer branch. No replacement overlay.
+- Replace `BAND_MIN`, `BAND_MAX`, `BAND_FRACTION` with `BAND_MIN := 120.0`,
+  `BAND_FRACTION := 0.35`, and `BAND_COLLAPSED := 44.0`. `_band_height()` returns
+  44 collapsed, else `clampf(desired, 120, body_height * 0.35)`, capped so the
+  stage floor is respected when possible.
+- `_apply_geometry()` always reserves the band: set the band minimum/offsets and
+  set `_body.offset_bottom = -(band + gutter)`. Never set a scrim visible.
+- Add a 44 dp drag handle at the band's top edge. Drag updates a preview height,
+  release persists `ui.timeline.band_height`; restore clamps. Double-tap resets
+  to 120.
+- `TransportBar` and `Timeline` still swap at 44 dp; collapsed is the shell, not
+  a hidden band.
+- Remove the `drawer_open()` branch from `Editor.handle_back()`: a docked
+  timeline is not a Back target. Back still closes the picker, overlay, and
+  float in the existing order.
+- Replace the existing suite expectations that encode the drawer/180 dp band:
+  `graph.gd` `_test_animate_sizes` uses 120 dp at 915×412, 800×360, and
+  1280×800, asserts the stage shrinks instead of being covered, and no longer
+  calls `drawer_open()`; `timeline_workspace.gd` uses the 120 dp default and
+  the 35% ceiling; `layout.gd` uses 120 dp and the docked wording. Replace,
+  never delete.
+
+- [ ] **Step 4: Rebuild the transport row**
+
+In `Timeline._build_transport()` remove the spacer-based layout and build the
+exact order from `transport_action_ids()`. Keep every button 44 dp:
+
+- `collapse` first: chevron-down when expanded, tooltip `Collapse timeline`.
+- `play`, `skip`, `time`.
+- `channel`: a real `OptionButton` with Position/Rotation/Scale, not a popup
+  menu. Width 96–112 dp, text labels, 44 dp. Selecting calls
+  `set_visible_channel()` and `set_channel()`; it never changes the object.
+- `add_key`, `delete_key`.
+- `prev_segment`, `next_segment`: reuse `_step_segment()` and the real
+  `next_segment_span()` state.
+- `assign`: Task 11's control.
+- No other control is inserted into this row. The duration action stays in the
+  Scene top strip and opens its transient row.
+
+The chevron is the first child of both the expanded timeline transport and the
+collapsed shell. `TransportBar` reorders `Animate`/expand to index 0 and keeps
+the icon-only 44 dp affordance.
+
+Apply the one active language to `_mode_tab()` and its merged copies: a
+`SURFACE_ACTIVE` normal fill with a 2 dp `FOCUS_BRIGHT` bottom border, light
+text in every state, `hover_pressed` equal to the active fill, and
+`focus_mode = NONE`. Do not leave the old white fill/black glyph or a 1 px
+left edge.
+
+- [ ] **Step 5: Fix the timeline metrics and scrollbar**
+
+- Set `TRANSPORT_H = 44`, `DOPE_RULER_H = 28`, `ROW_H = 32`,
+  `ROW_HIT_H = 44`, `SCROLLBAR_TRACK_H = 8`, `SCROLLBAR_HIT = 44`.
+- `_ruler_height()` returns 28 in dope-only mode. In the Scene path force
+  `_row_h = ROW_H` instead of the 20–34 dp multi-channel calculation, draw one
+  32 dp row, and expand its hit rect symmetrically to 44 dp. The Graph strip and
+  standalone multi-row Timeline keep their dynamic row calculation.
+- Remove any object/channel information row from the Scene path. The one
+  visible channel is the whole sheet.
+- Draw the horizontal scrollbar whenever the viewport span is smaller than the
+  duration: 8 dp track, thumb at least 44 dp, 44 dp hit rect. Drag the thumb pans;
+  drag blank body pans; drag ruler seeks. Do not auto-hide during touch. At
+  fit-to-duration no bar is shown.
+- Replace `smoke.gd`'s fit-mode "track is painted even when the whole duration
+  fits" and full-width-thumb assertions with the no-bar contract, and replace
+  its `thumb.size.y <= 6.5` with the 8 dp track (`<= 8.5`). Keep the 44 dp hit
+  assertion.
+- Keep the vertical domain auto-fit; no new vertical scrollbar in the Scene
+  timeline.
+
+- [ ] **Step 6: Make duration one transaction**
+
+- Keep the 44 dp row but add a 44 dp scrub control beside `NumberField`.
+- `begin_duration_scrub()` snapshots `doc.duration`, opens no history.
+- `update_duration_scrub(value)` updates `_duration_preview` and the field
+  silently; it never calls `doc.set_duration()`.
+- `end_duration_scrub()` calls `request_duration(preview)` once. On confirmation
+  it leaves the preview visible and waits; on apply it calls `apply_duration`.
+- `apply_duration(value)` wraps exactly one `doc.begin_edit("Set duration")` /
+  `doc.set_duration()` / `doc.end_edit()` pair. A no-change value returns before
+  `begin_edit`.
+- The typed field uses the same `request_duration()` path. Shrink confirmation
+  is unchanged in wording and now applies in the same one undo.
+- Cancel restores the last committed value and clears the preview.
+
+- [ ] **Step 7: Remove the duplicated Scene top-strip actions**
+
+In `Editor._context_actions("scene")`, remove `channel`, `channel_position`,
+`channel_rotation`, `channel_scale`, `delete_key`, `prev_segment`, and
+`next_segment`. Keep loop, snap, fit, clip, fps, duration, frame, grid, view, and
+the Task 13 render action slot. Update `_sync_context_state()` to stop reading
+the removed buttons. Update `SCENE_TOOLS` in `shell.gd` and replace any
+assertion that expected the duplicates with one that asserts their absence.
+
+- [ ] **Step 8: Run the suite and regressions**
+
+```bash
+for suite in feedback_timeline feedback_assign graph shell timeline_workspace layout smoke; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add studio/src/app/scene_workspace.gd studio/src/app/scene_workspace.tscn \
+  studio/src/ui/timeline.gd studio/src/ui/components/transport_bar.gd \
+  studio/src/ui/scenes/transport_bar.tscn studio/src/app/editor.gd studio/tests
+git commit -m "feat(timeline): dock the timeline and rebuild the transport"
+```
+
+---
+
+## Task 13: Scroll the toolbar, restyle states, move HUD, resize the tree
+
+**Workstream:** B. **Branch:** `feedback/chrome`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-chrome`. **Depends on:** Task 12
+merged; merge third.
+
+**Files:**
+- Modify: `studio/src/ui/components/workspace_bar.gd`,
+  `studio/src/ui/scenes/workspace_bar.tscn`
+- Modify: `studio/src/ui/components/context_bar.gd`,
+  `studio/src/ui/scenes/context_bar.tscn`
+- Modify: `studio/basalt_ui/controls/bs_segmented.gd` (additive selected/hover
+  properties only; default behavior stays the same for other call sites)
+- Modify: `studio/src/ui/kit.gd` (scrollbar style only)
+- Modify: `studio/src/viewport/editor_view.gd` (HUD/FPS only)
+- Modify: `studio/src/app/editor.gd` (render action, FPS wiring, tree
+  persistence)
+- Modify: `studio/src/app/scene_workspace.gd`,
+  `studio/src/app/scene_workspace.tscn` (right-column splitter only)
+- Create: `studio/tests/feedback_chrome.gd`,
+  `studio/tests/feedback_chrome.tscn`
+- Modify: `studio/tests/shell.gd`, `studio/tests/capture.gd`,
+  `studio/tests/smoke.gd`, and `studio/tests/layout.gd` only where the HUD or
+  tree contracts changed; replace assertions, never delete them without a
+  stronger replacement.
+
+**Interfaces:**
+- Produces: `WorkspaceBar.tool_host() -> ScrollContainer` (already exists; the
+  strip it returns gains the real scroll behavior),
+  `tool_scroll_left() -> Button`, `tool_scroll_right() -> Button`,
+  `scroll_tools_by(delta: float) -> void`,
+  `tool_scroll_at_end(side: String) -> bool`,
+  `set_touch_mode(enabled: bool) -> void`.
+- Produces: `BSSegmented.selected_fill`, `selected_text`, `selected_underline`,
+  `hover_enabled` (additive exported properties; defaults keep the current
+  accent/on-accent/zero-underline behavior).
+- Produces: `ContextBar.set_touch_mode(enabled: bool) -> void`,
+  `ContextBar.button_style(id: String, state: String) -> StyleBoxFlat`,
+  `ContextBar.button_focus_mode(id: String) -> Control.FocusMode`.
+- Produces: `EditorView.fps_label() -> Label`,
+  `EditorView.FPS_SAMPLE_INTERVAL := 0.25`,
+  `EditorView.set_fps_visible(on: bool) -> void`; removes
+  `performance_requested`, `quick_render_requested`, `_fps_chip`, and
+  `_quick_render_button`.
+- Produces: `Editor.set_render_preview(enabled: bool) -> void`,
+  `Editor.render_preview_active() -> bool`, and the Scene action
+  `render_preview` (icon `clapperboard`, toggle).
+- Produces: `SceneWorkspace.set_column_width(value: float, persist := true)`,
+  `column_width() -> float`, `column_splitter() -> Control`,
+  `COLUMN_DEFAULT := 240.0`, `COLUMN_MIN := 180.0`, `COLUMN_MAX_FRACTION := 0.40`.
+- Consumes: Task 12's docked Scene geometry and surviving context actions.
+
+- [ ] **Step 1: Write the failing chrome suite**
+
+Create `studio/tests/feedback_chrome.gd`. Boot the real shell at 915 × 412,
+1280 × 800, and 360 × 640. Assert:
+
+```gdscript
+var bar = editor._workspace_bar
+var host: ScrollContainer = bar.tool_host()
+_check(host != null and host.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO,
+	"the top tools live in a real horizontal scroller")
+_check(bar.tool_scroll_left() != null and bar.tool_scroll_right() != null,
+	"the toolbar has both edge arrows")
+var before := host.scroll_horizontal
+bar.scroll_tools_by(160.0)
+await get_tree().process_frame
+_check(host.scroll_horizontal > before, "the toolbar scrolls by a real offset")
+```
+
+Add the states:
+
+- With more actions than fit, the scrollbar is visible, its track is 8 dp and
+  its hit rect 44 dp; the right arrow is visible at the start and the left arrow
+  at the end; both hide at their boundary; `more` is not visible; the last
+  action is reachable and its 44 dp rect is not clipped.
+- Simulate a touch press/drag/release across the tool strip: the host scrolls
+  by the drag delta and no tool fires from the drag. A clean tap still fires.
+- Active style: `set_action_active("loop", true)` yields
+  `SURFACE_ACTIVE` normal, a 2 dp `FOCUS_BRIGHT` bottom border, `TEXT` glyphs,
+  and no `Color(0,0,0)` override. `hover_pressed` equals active. `focus_mode`
+  is `NONE`. `set_action_active(false)` removes all overrides.
+- Touch hover: call `editor._context_bar.set_touch_mode(true)` and
+  `bar.set_touch_mode(true)` on the WorkspaceBar, press and release a toggle
+  off;
+  `button_style(id, "hover").bg_color == button_style(id, "normal").bg_color`
+  and neither is `SURFACE_HOVER`. A desktop-mode bar still uses
+  `SURFACE_HOVER` on hover. The workspace segments report
+  `selected_fill == SURFACE_ACTIVE`, `selected_text == TEXT`,
+  `selected_underline == FOCUS_BRIGHT`, `hover_enabled == false`, and
+  `focus_mode == NONE`; their selected text is never black on white.
+- No top-strip button has a pure black font/icon override or a pure white fill
+  with black glyphs. Scan every `Button` in the workspace/context bars and the
+  segment control's selected properties.
+- HUD: `editor._view.get("_fps_chip") == null`,
+  `editor._view.get("_quick_render_button") == null`; `fps_label()` exists, uses
+  `Kit.font_mono`, 11 sp, no panel style, no `pressed` connection, and sits in
+  the top-right 8 dp margin. `set_fps_value()` updates it; the sample interval
+  is 0.25 s; it hides in render mode, look-through, and `show_fps=false`.
+- Toolbar render: Scene actions contain `render_preview`; pressing it enters
+  render mode; `render_preview_active()` and the action's active state are true;
+  pressing again exits. The performance overlay action still exists in the
+  project menu.
+- Tree at 1280 × 800: default `column_width() == 240`; `set_column_width(120)`
+  clamps to 180; `set_column_width(9999)` clamps to 40% of the body; a drag
+  through the splitter persists `ui.scene.column_width`; a fresh Scene
+  workspace restores it clamped. Hiding both panels sets the column width to 0;
+  restoring uses the stored value. Splitter hit width is 44 dp.
+- At 360 dp, the tree uses the existing overlay path and does not reserve a
+  column; no clipped splitter remains.
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_chrome.tscn"
+```
+
+Expected RED: tools still clip, the active style is a white fill with black
+glyphs, and the HUD still has both floating buttons.
+
+- [ ] **Step 3: Make the toolbar a real scroller**
+
+- Keep the one-row shape from Task 9: workspace selector, 1 px divider,
+  `ToolHost`, Undo/Redo/Save/Menu.
+- `ToolHost` is the existing horizontal `ScrollContainer` with vertical
+  scrolling disabled; keep it and add `follow_focus = true`, a small deadzone,
+  and the 8 dp track / 44 dp grab style. Update
+  `Kit.style_scroll_container()` itself from 6 dp to 8 dp and add the 44 dp grab
+  constant in this task; Task 16 reuses the same helper. `ContextBar` keeps its
+  natural width; call `set_available_width(-1.0)` so it never collapses Scene
+  actions into `More`.
+- Add left/right 44 dp icon buttons (chevron-left/right) on the tool strip's
+  outer edges, only when overflow exists on that side. `scroll_tools_by(delta)`
+  is the single scroll path used by arrows, wheel, and touch drag.
+- Add a 44 dp transparent touch capture over the tool viewport that converts a
+  horizontal drag over threshold into `scroll_tools_by(-delta.x)` and suppresses
+  the pending button press; a tap under threshold still reaches the button.
+  Do not require a blank gutter to scroll.
+- Keep the visible scrollbar: 8 dp track, 44 dp hit, thumb at least 44 dp.
+- At 360 dp, the workspace selector stays narrow and the tool strip remains
+  scrollable; no tool is clipped by the right cluster.
+
+- [ ] **Step 4: Fix active, hover, and focus styles**
+
+- In `ContextBar`, delete the `FOCUS` fill and all `Color(0,0,0)` font/icon
+  overrides from `set_action_active()`. Use `SURFACE_ACTIVE` with a 2 dp
+  `FOCUS_BRIGHT` bottom border (a `StyleBoxFlat` with `border_width_bottom = 2`).
+  Text and icons stay `TEXT` (or `FOCUS_BRIGHT`) in normal/hover/pressed.
+- `hover_pressed` uses the same active fill; `pressed` uses `SURFACE_ACTIVE`.
+  `set_action_active(false)` removes every override so the theme state returns.
+- Add `set_touch_mode(true/false)`. In touch mode every ContextBar/WorkspaceBar
+  button's `hover` style equals its `normal`; `hover_pressed` equals `pressed`.
+  Desktop keeps `SURFACE_HOVER`. Apply the mode from
+  `DisplayServer.is_touchscreen_available()` at editor boot, while leaving the
+  method public for tests.
+- Set `focus_mode = Control.FOCUS_NONE` on every button built by `ContextBar`
+  and `WorkspaceBar`, including text actions and `More`. In
+  `Editor._build_shell`, call `_context_bar.set_touch_mode(touch)` and
+  `_workspace_bar.set_touch_mode(touch)` with
+  `DisplayServer.is_touchscreen_available()`.
+- Workspace segments: add the four additive `BSSegmented` properties and set
+  `selected_fill = SURFACE_ACTIVE`, `selected_text = TEXT`,
+  `selected_underline = FOCUS_BRIGHT`, `hover_enabled = not touch`; also set the
+  control's `focus_mode = NONE`. Defaults on other `BSSegmented` call sites stay
+  untouched. Timeline mode tabs are Task 12's responsibility; do not edit
+  `timeline.gd` here.
+
+- [ ] **Step 5: Move render into the toolbar and FPS to a label**
+
+- Delete `_fps_chip` and `_quick_render_button` from `EditorView`, their
+  `_override_hud_button` calls, their `pressed` connections, and the
+  `performance_requested` / `quick_render_requested` signals their buttons
+  emitted. Keep `_toggle_performance_overlay()` and the project-menu action.
+  Replace the smoke assertions at the old quick-render/FPS chip points with
+  assertions that the nodes and signals are gone, that `fps_label()` samples
+  live values, and that the toolbar `render_preview` toggle owns render mode.
+- Add `_fps_label = Label.new()` under the existing top-right HUD host:
+  `Kit.font_mono`, 11 sp, `TEXT` or `TEXT_MUTED`, no `PanelContainer`, no
+  stylebox, `mouse_filter = IGNORE`, `focus_mode = NONE`, text `—` until the
+  first sample. Position it with 8 dp top/right margin. It is not a Button and
+  has no tooltip requirement.
+- `set_fps_value(fps, frame_ms)` updates the label; ignore samples inside
+  `FPS_SAMPLE_INTERVAL` unless forced by the editor's existing 0.25 s timer.
+  `set_fps_visible(on)` is the one visibility switch; it also returns false in
+  `render_mode` and `look_through`.
+- Add `render_preview` to `_context_actions("scene")` as a toggle icon action
+  with `clapperboard`. Route it to `set_render_preview()`; the active state is
+  `_render_mode`. Entering render hides the FPS label and overlays; exiting
+  restores the previous label visibility. Remove the old view signal
+  connection in `Editor._build_shell`, and replace the existing
+  `_view.set_fps_chip_visible(...)` call with `_view.set_fps_visible(...)`.
+
+- [ ] **Step 6: Make the Scene tree column adjustable**
+
+- Add a vertical splitter between the stage and `RightColumn`: 12 dp visual
+  line, 44 dp hit width, cursor resize. It is hidden when the column is not
+  docked.
+- `COLUMN_DEFAULT = 240`, `COLUMN_MIN = 180`,
+  `COLUMN_MAX_FRACTION = 0.40`; clamp to the body width at drag time and on
+  resize. `set_column_width()` updates `custom_minimum_size.x` and persists
+  `ui.scene.column_width` on drag release or explicit set.
+- On ready, restore the stored width clamped to the current body. Hiding both
+  panels still sets width 0 and releases the space; restoring uses the stored
+  width. Double-tap the splitter resets to 240. Replace `Editor`'s
+  `RIGHT_COLUMN_WIDTH` use in `_apply_shell()` with
+  `_scene_workspace.column_width()` so the timeline budget follows the live
+  column.
+- Replace the `300 dp` right-column assertions in `layout.gd`, `shell.gd`, and
+  `smoke.gd` with the 240 dp default plus the 180–40% clamp. Keep the
+  collapse/release assertions.
+- Keep the 360 dp overlay path untouched; do not reserve a column there.
+
+- [ ] **Step 7: Run the suite and regressions**
+
+```bash
+for suite in feedback_chrome feedback_timeline feedback_assign shell layout ui_scenes capture smoke; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add studio/src/ui/components/workspace_bar.gd \
+  studio/src/ui/scenes/workspace_bar.tscn \
+  studio/src/ui/components/context_bar.gd \
+  studio/src/ui/scenes/context_bar.tscn \
+  studio/basalt_ui/controls/bs_segmented.gd studio/src/ui/kit.gd \
+  studio/src/viewport/editor_view.gd \
+  studio/src/app/editor.gd studio/src/app/scene_workspace.gd \
+  studio/src/app/scene_workspace.tscn studio/tests
+git commit -m "feat(chrome): scroll the toolbar and move render controls"
+```
+
+---
+
+## Task 14: Deepen the Graph Editor
+
+**Workstream:** D. **Branch:** `feedback/graph`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-graph`. **Depends on:** Tasks 11 and 12
+merged; merge fourth.
+
+**Files:**
+- Modify: `studio/src/ui/segment_graph.gd`
+- Modify: `studio/src/app/graph_workspace.gd`,
+  `studio/src/app/graph_workspace.tscn`
+- Modify: `studio/src/ui/scenes/saved_graphs_panel.gd`
+- Modify: `studio/src/app/editor.gd`
+- Modify: `studio/src/core/document.gd`,
+  `studio/src/core/animation_system.gd`
+- Create: `studio/tests/feedback_graph.gd`,
+  `studio/tests/feedback_graph.tscn`
+- Modify: `studio/tests/graph_library.gd`, `studio/tests/graph.gd` for the
+  card/action contract; replace assertions.
+
+**Interfaces:**
+- Produces: `GraphWorkspace.CANVAS_MIN := 160.0`,
+  `GraphWorkspace.STRIP_MIN := 44.0`, `canvas_height() -> float`,
+  `set_canvas_height(value: float, persist := true) -> void`,
+  `splitter() -> Control`.
+- Produces: `SegmentGraph.zoom_view(factor: float, focus: Vector2) -> void`,
+  `pan_view(delta: Vector2) -> void`, `reset_view() -> void`,
+  `view_scale() -> float`, `view_start() -> float`,
+  `handle_hit_radius() -> float` (22), `handle_points() -> Dictionary`,
+  `key_points() -> Array`, `handle_drag(out_position, in_position) -> bool`.
+- Produces: `SavedGraphsPanel.card(id).edit_button() -> Button`,
+  `SavedGraphsPanel.set_editing(graph_id: String, name: String) -> void`,
+  `SavedGraphsPanel.clear_editing() -> void`.
+- Produces: `Editor.edit_saved_graph(id: String) -> Dictionary`,
+  `Editor.update_saved_graph() -> Dictionary`,
+  `Editor.save_saved_graph_as(name: String) -> Dictionary`,
+  `Editor.editing_graph_id() -> String`.
+- Produces: `Document.update_curve_graph(id, object_id, channel, start, end) ->
+  Dictionary`; `AnimationSystem.replace_graph(id, object_id, channel, start,
+  end) -> Dictionary`. Both validate before mutating and preserve id/name.
+- Consumes: Task 11's `resolve_assign_target()`, the existing
+  `GraphWorkspace.saved_graphs_panel()`, and the real Document bake APIs. No
+  synthetic graph records.
+
+- [ ] **Step 1: Write the failing graph suite**
+
+Create `studio/tests/feedback_graph.gd`. Boot the shell at 915 × 412, set the
+Graph context to a seeded real segment, save a cubic graph from it, and assert:
+
+```gdscript
+editor.set_workspace("graph")
+await get_tree().process_frame
+var graph = editor._graph_workspace
+_check(graph.splitter() != null, "the graph has a real height splitter")
+graph.set_canvas_height(200.0)
+await get_tree().process_frame
+_check(is_equal_approx(graph.canvas_height(), 200.0),
+	"the canvas height is settable")
+_check(is_equal_approx(float(Prefs.get_value("ui.graph.canvas_height", 0.0)), 200.0),
+	"the canvas height persists")
+var card = graph.saved_graphs_panel().card(saved_id)
+var edit_button: Button = card.call("edit_button")
+_check(edit_button != null and edit_button.text == "Edit",
+	"the saved card exposes Edit, not Select")
+```
+
+Add the states:
+
+- Splitter: drag below 160 clamps at 160; drag until the strip would fall below
+  44 clamps there; release persists; a fresh workspace restores clamped. The
+  splitter hit is 44 dp and the visible line is 1 px.
+- Zoom/pan: `zoom_view(2.0, focus)` doubles `view_scale()` while the time under
+  `focus` stays put (within 1 px); clamp to 0.25–8.0. `pan_view()` shifts
+  `view_start()` without document mutation. `reset_view()` restores the
+  selected span. Pinch and two-finger drag on the canvas use these same paths.
+  All three write no history.
+- Handles: apply a cubic graph to a real segment; `handle_points()` returns two
+  points; `handle_drag()` previews then commits one undo; cancel/no-op writes
+  nothing. Hit radius is 22 dp (44 dp diameter). The Value tab's key drag
+  still works and is one undo per release.
+- `Edit`: disabled with no target and the resolver's exact reason
+  (`Select an object first.` with no object, `The channel has no segments.`
+  with an object but no keys); enabled when a segment resolves; pressing applies
+  the saved graph to that segment (one undo), switches to Graph, selects the
+  span, and sets `editing_graph_id()`. The card and panel header show the
+  editing name.
+- `Update`: enabled only while the edited span is still the resolved selection;
+  copies the current segment shape into the same record, preserves id and name,
+  pushes one undo, and updates the card. Moving away disables it with
+  `The edited segment is no longer selected.`. A generated family is refused
+  with the existing baked-save reason; its Value keys stay editable and no
+  record changes.
+- `Save As`: prompts a name, creates one new record, one undo, selects the new
+  card, and keeps the original intact. Empty/long names use the existing
+  Document reasons.
+- Presets after apply: every preset chip remains enabled. Cubic presets show
+  handles immediately. Bounce/Elastic/Spring apply as generated families, show
+  their baked keys in Value, and do not silently become cubic. `Save As` is
+  offered; for a generated family it reports the existing baked-save reason and
+  creates no record.
+- Save/reload preserves the updated record and the canvas height.
+- The preset rail scrolls and every preset is reachable at 915 × 412 and
+  600 × 960; no clipped chip.
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_graph.tscn"
+```
+
+Expected RED: no splitter, no zoom/pan, card says `Select`, and there is no
+`Update`/`Save As` path.
+
+- [ ] **Step 3: Add the graph splitter**
+
+- In `GraphWorkspace`, place a 44 dp hit / 1 px visible splitter between `Body`
+  (canvas) and `StripMount`. The splitter is a real control, not a drawn line.
+- On drag, set a preview canvas height; release persists
+  `ui.graph.canvas_height`. Restore on ready and clamp to 160 dp and to
+  `body_height - 44`.
+- `canvas_height()` returns the live canvas/body height. `set_canvas_height()`
+  persists by default. A short window keeps the 160/44 floors and lets the
+  workspace itself scroll only if the window cannot provide both; do not overlap
+  the strip on the canvas.
+- The Graph strip remains Task 12's timeline, so the splitter must not replace
+  or rebuild it.
+
+- [ ] **Step 4: Add graph viewport zoom and pan**
+
+- Keep the selected span as the reset window. Add a view transform on top:
+  `_view_scale` 0.25–8.0 and `_view_start`, both view-only.
+- `zoom_view(factor, focus)` anchors the time under `focus`; `pan_view(delta)`
+  converts pixel delta to time; `reset_view()` returns to the selected span.
+- Touch: `InputEventMagnifyGesture` and two-finger distance change zoom;
+  two-finger drag pans. Mouse: wheel pans, Ctrl+wheel zooms. Ignore single-finger
+  drags that are already key/handle gestures.
+- Clamp the window to the real clip range with a small margin; never fabricate
+  keys. Zoom/pan write no history and do not move the playhead.
+- Draw a 44 dp `Fit`/reset control in the graph rail; it calls `reset_view()`.
+
+- [ ] **Step 5: Make handles and keys first-class**
+
+- Keep `HIT_RADIUS = 22` for handles and keys; draw 8 dp visible knobs with a
+  44 dp hit circle.
+- A handle press previews both handles; release calls `_bake_handles()` once.
+  A no-move release writes nothing. Key drag keeps its one-undo release path.
+- Draw the out/in handles and their tangent lines for every cubic record,
+  including one produced by a cubic preset or a saved graph. Do not hide them
+  behind the Ease tab state.
+- Value tab key editing remains available for generated families. No preset is
+  disabled after application.
+
+- [ ] **Step 6: Add Edit / Update / Save As**
+
+- `GraphCard` in library mode changes its primary label from `Select` to `Edit`.
+  In picker mode Task 11's `Apply` label stays. The card keeps emitting
+  `graph_selected`.
+- Connect the Graph workspace library's `graph_selected` to
+  `_on_graph_library_edit_requested(id)` guarded; it calls
+  `edit_saved_graph(id)`. The picker's separate transient connection stays
+  Task 11's.
+- `Editor.edit_saved_graph(id)` resolves a target through Task 11's resolver.
+  It applies the graph to the target through `Document.apply_curve_graph`
+  (one undo), selects the span, switches to Graph, stores `_editing_graph_id`,
+  `_editing_name`, and the captured `_editing_target`, and refreshes the
+  card/header. No target returns the reason and mutates nothing.
+- Add `Document.update_curve_graph()` and
+  `AnimationSystem.replace_graph()`: validate the edited span exactly like
+  `save_graph`, replace the existing record's shape/family/preset, keep the id
+  and name, and wrap one `begin_edit`/`end_edit` in Document. A refusal writes
+  nothing. `save_graph`'s baked-record refusal applies here too: never rewrite
+  a generated family as a cubic approximation.
+- `Editor.update_saved_graph()` checks the edited target still resolves to the
+  same object/channel/start/end; then calls the new document API once. On
+  success it refreshes the library and keeps editing. On failure it shows the
+  reason.
+- `Editor.save_saved_graph_as(name)` uses the existing save path and name
+  prompt; it creates a new id, one undo, and leaves the source record untouched.
+- `SavedGraphsPanel` shows `Update` and `Save As` only while editing; the normal
+  overflow keeps Rename/Delete. `Update` is disabled with the exact stale-span
+  reason when the target moved.
+- No direct library record editing. A saved graph is a shape; editing always
+  starts from a real segment so handles and keys are real.
+
+- [ ] **Step 7: Run the suite and regressions**
+
+```bash
+for suite in feedback_graph graph graph_library feedback_assign feedback_timeline shell smoke; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add studio/src/ui/segment_graph.gd studio/src/app/graph_workspace.gd \
+  studio/src/app/graph_workspace.tscn \
+  studio/src/ui/scenes/saved_graphs_panel.gd studio/src/app/editor.gd \
+  studio/src/core/document.gd studio/src/core/animation_system.gd studio/tests
+git commit -m "feat(graph): deepen graph editing and resizing"
+```
+
+---
+
+## Task 15: Draw Blender-style camera and light helpers
+
+**Workstream:** E. **Branch:** `feedback/gizmos`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-gizmos`. **Depends on:** Task 13
+merged; merge fifth.
+
+**Files:**
+- Modify: `studio/src/viewport/editor_view.gd` (helper geometry and drawing
+  only; do not touch HUD/FPS sections)
+- Create: `studio/tests/feedback_gizmos.gd`,
+  `studio/tests/feedback_gizmos.tscn`
+- Modify: `studio/tests/object_visuals.gd` where the old flat helper assertions
+  are replaced by stronger 3D-contract assertions.
+
+**Interfaces:**
+- Produces: `EditorView.camera_helper_segments(id: String) -> Array`,
+  `directional_helper_segments(id: String) -> Array`,
+  `omni_helper_segments(id: String) -> Array`,
+  `marker_helper_segments(id: String) -> Array`,
+  `helper_color(id: String) -> Color`, `helpers_visible() -> bool`.
+- Produces: `EditorView.LIGHT_HELPER_TYPES := ["directional", "omni"]`.
+- Keeps: `camera_frustum_segments`, `light_arrow_segments`,
+  `footprint_segments`, `_marker_overlay_segments` as compatibility wrappers or
+  thin aliases; the hit test and drawing must use the new helpers so a visible
+  line is a hittable line.
+- Does not add: spot/area light types, light sheet entries, document fields, or
+  fake geometry for unsupported data.
+
+- [ ] **Step 1: Write the failing helper suite**
+
+Create `studio/tests/feedback_gizmos.gd`. Boot the shell, add one camera, one
+directional light, and one omni light through the real document API, and select
+each in turn. Assert:
+
+```gdscript
+var view = editor._view
+var camera_segments: Array = view.camera_helper_segments(camera_id)
+_check(camera_segments.size() >= 13,
+	"the camera helper has a body, frustum, near rectangle, axis, and target cross")
+_check(view.helper_color(camera_id) == Kit.FOCUS_BRIGHT,
+	"the selected helper uses the bright focus color")
+```
+
+Add the states:
+
+- Camera: lens-to-far edges, far rectangle, near-plane rectangle, body/local
+  axis, and target cross are all present. The near rectangle lies between the
+  lens and the far plane; the target cross sits at the forward point on the
+  camera's local `-Z` at the display depth (the document stores no separate look
+  target). No segment is a flat screen-space constant. At a grazing angle every
+  point is projected 3D and finite.
+- Directional: sun disk ring, at least four spokes, a direction shaft along the
+  real `-Z` light direction, an arrowhead, and a dashed axis/ground line. If the
+  light points away from the ground, no fake ground hit/ring appears. The arrow
+  stays finite for upward lights.
+- Omni: three orthogonal great circles at the real `light_range`, plus a center
+  dot and radius spokes. The sphere is drawn even when the light is below the
+  ground plane; no fake ground intersection. The displayed radius equals
+  `footprint_radius()`.
+- Selected helper color is `FOCUS_BRIGHT`; unselected is `TIME`; every helper
+  has a dark underlay at least 3 dp wide and a bright line 1.2 dp wide.
+- `helpers_visible()` is false in render mode and look-through; `_draw()` then
+  skips all helpers. It is true in normal editing.
+- The light add sheet still exposes exactly `Key light` (directional) and
+  `Omni light`; `EditorView.LIGHT_HELPER_TYPES` equals `["directional",
+  "omni"]`. No spot/area helper, sheet row, or document type is added.
+- The old `camera_frustum_segments()` / `light_arrow_segments()` wrappers return
+  the new geometry or a strict subset, so hit testing and existing callers stay
+  coherent.
+- The helper hit test still picks the visible line at its midpoint and does not
+  pick an empty area inside the sun disk.
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_gizmos.tscn"
+```
+
+Expected RED: the camera has no near rectangle/body/axis/target cross, the sun
+has no disk/spokes/dashes, and omni has only ground rings.
+
+- [ ] **Step 3: Build the camera helper**
+
+- Keep the real FOV/aspect/depth. Add the four near-plane corners at a near
+  display depth (minimum 0.02 or a small fraction of the frustum) and connect
+  them as a rectangle.
+- Draw the camera body: a small rectangular back plate around the lens plus the
+  four lens-to-far edges and the far rectangle.
+- Draw the local `-Z` axis from the body to the far center, with a short
+  target cross at the forward point on that axis.
+- Project every point through `_camera.unproject_position`; cull segments with
+  either endpoint behind the camera. Do not draw a fixed 2D glyph.
+- Keep the helper depth clamped to the existing display scale so it stays
+  legible without covering the stage.
+
+- [ ] **Step 4: Build the sun helper**
+
+- Replace the single arrow/ground ring with a Blender-like sun: a ring around
+  the light origin, four to eight radial spokes, a direction shaft along
+  `-_light_direction()`, an arrowhead, and a dashed line on the ground/axis when
+  a real ground hit exists.
+- The dashed line is a sequence of short projected segments with gaps; do not
+  fake a ground hit for an upward/horizontal light.
+- Keep the real arrow endpoint clamp so the shaft stays on-screen.
+- The hit test uses the same ring/spokes/shaft segments.
+
+- [ ] **Step 5: Build the omni helper**
+
+- Replace the ground footprint-only display with a range sphere: three great
+  circles in the XY, XZ, and YZ planes at `footprint_radius()`, plus a center dot
+  and radius spokes. Project all points in 3D.
+- Keep a subtle ground ellipse only when the sphere actually intersects the
+  ground plane; it is an additional aid, not the whole helper.
+- The radius is the real `light_range`; no arbitrary constant.
+- Keep `footprint_segments()` as the ground-intersection subset for compatibility
+  and hit testing.
+
+- [ ] **Step 6: Apply the common visual contract**
+
+- In `_draw_object_overlays()`, draw every helper twice: dark underlay
+  `MARKER_OVERLAY_DARK` at width + 1.8 and the bright helper color at 1.2. The
+  selected object uses `FOCUS_BRIGHT`; others use `TIME`.
+- Do not draw helpers for hidden nodes, render mode, or look-through. The
+  existing `_draw()` early return already covers render/look-through; add the
+  `helpers_visible()` guard so tests and future callers share it.
+- Keep the existing marker bodies and selection feedback untouched.
+- Update `object_visuals.gd` assertions to the stronger geometry contract, never
+  to a weaker "not empty".
+
+- [ ] **Step 7: Run the suite and regressions**
+
+```bash
+for suite in feedback_gizmos object_visuals graphics shell capture smoke; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add studio/src/viewport/editor_view.gd studio/tests
+git commit -m "feat(viewport): draw Blender-style camera and light helpers"
+```
+
+---
+
+## Task 16: Route every scroll surface through one Kit helper
+
+**Workstream:** F. **Branch:** `feedback/scroll`. **Worktree:**
+`/root/kinema/.worktrees/kinema-feedback-scroll`. **Depends on:** Tasks 12, 13,
+and 14 merged; merge last.
+
+**Files:**
+- Modify: `studio/src/ui/kit.gd` (the one scroll helper)
+- Modify every scroll call site in `studio/src/ui/` and `studio/src/app/`:
+  `outliner.gd`, `inspector.gd`, `workspace_panel.gd`, `settings_panel.gd`,
+  `saved_graphs_panel.gd`, `graph_tracks_panel.gd`, `material_library_panel.gd`,
+  `material_editor_panel.gd`, `shading_panel.gd`, `rig_panel.gd`,
+  `render_panel.gd`, `menu_panel.gd`, `media_lanes.gd`, `overlay.gd`,
+  `segment_graph.gd`, `float_panel.gd`, `home.gd`, `timeline.gd`
+  (rail/duration if any), `workspace_bar.gd` (tool host), and any other
+  `ScrollContainer` found by the audit.
+- Create: `studio/tests/feedback_scroll.gd`,
+  `studio/tests/feedback_scroll.tscn`
+- Modify: `studio/tests/smoke.gd` to assert the one-helper contract.
+
+**Interfaces:**
+- Produces: `Kit.make_scroll(axis := "vertical") -> ScrollContainer`,
+  `Kit.configure_scroll(scroll: ScrollContainer, axis := "vertical") -> void`,
+  `Kit.is_scroll_configured(scroll: ScrollContainer) -> bool`,
+  `Kit.scroll_metrics(scroll: ScrollContainer) -> Dictionary` (at least
+  `track` and `hit`), `Kit.scroll_track_width() -> float` (8),
+  `Kit.scroll_hit_width() -> float` (44).
+- Produces: meta `kinema_scroll = true` and `kinema_scroll_axis` on every
+  configured scroll container.
+- Produces: touch drag via a captured press/drag/release over the scroll
+  viewport, with direction locking; taps under 8 dp still reach the child.
+- Consumes: Task 13's toolbar scroll and Task 12's timeline scrollbar behavior;
+  those may call the helper but keep their specialized arrows/thumb drawing.
+
+- [ ] **Step 1: Write the failing audit suite**
+
+Create `studio/tests/feedback_scroll.gd`. Boot the real shell, open Scene, Graph,
+Material, the Rig float, the Render float, Settings, and the saved-graph
+library, then recursively collect every `ScrollContainer` in the live tree:
+
+```gdscript
+var scrolls := _find_scrolls(main)
+for scroll in scrolls:
+	_check(Kit.is_scroll_configured(scroll),
+		"every live ScrollContainer uses the Kit helper: " + str(scroll.get_path()))
+	var metrics := Kit.scroll_metrics(scroll)
+	_check(metrics.get("track", 0.0) >= 8.0,
+		"the scroll track is at least 8 dp")
+	_check(metrics.get("hit", 0.0) >= 44.0,
+		"the scroll grab is at least 44 dp")
+```
+
+Add the states:
+
+- A simulated touch drag on each vertical scroller changes
+  `scroll_vertical`; a horizontal drag on a vertical-only scroller does not
+  move it; the direction locks after the first 8 dp.
+- A tap under 8 dp still activates the child button/row; a drag over 8 dp does
+  not fire the child.
+- For every scroller with overflow, scroll to max and assert the last child's
+  bottom is inside the viewport and at least 8 dp above the edge; no row is
+  hidden behind the scrollbar.
+- Scene outliner and inspector scroll independently; opening the inspector does
+  not reset the outliner's position.
+- Saved Graphs (library and picker), Graph Tracks, Material library/editor,
+  Settings, Rig/Render floats, the project menu, and the workspace panel all
+  scroll to their last row.
+- No horizontal overflow appears in a vertical-only panel; long labels wrap or
+  ellipsize.
+- Static audit: no file under `studio/src` except `kit.gd` calls
+  `ScrollContainer.new()`. A `DirAccess` scan enforces that. A second scan
+  rejects a local generic wheel/drag scroller; the only allowlisted
+  `_gui_input` handlers are `timeline.gd` (ruler seek/body pan) and
+  `workspace_bar.gd` (edge-arrow paging), and both must use the shared metrics
+  and drag lock, not a private scrollbar or drag implementation.
+- The toolbar and timeline still show their specialized 8/44 affordances after
+  switching to the helper.
+
+- [ ] **Step 2: Run it and verify it fails**
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+  --headless --path studio "res://tests/feedback_scroll.tscn"
+```
+
+Expected RED: raw `ScrollContainer.new()` nodes exist, several panels cannot be
+dragged by touch, and some last rows are clipped.
+
+- [ ] **Step 3: Write the one Kit helper**
+
+- `make_scroll(axis)` creates the container, calls `configure_scroll()`, and
+  returns it.
+- `configure_scroll()`:
+  - sets horizontal/vertical scroll modes by axis, `follow_focus = true`, a
+    small `scroll_deadzone`, `mouse_filter = STOP`, and `clip_contents = true`;
+  - applies `Kit.style_scroll_container()` so the track is 8 dp and the grab
+    target 44 dp;
+  - adds 8 dp bottom/right content padding so the last row is not under the
+    bar;
+  - installs the touch drag capture: press starts a candidate, drag over 8 dp
+    chooses the dominant axis, locks it, and scrolls; release under threshold
+    passes through;
+  - sets `kinema_scroll`/`kinema_scroll_axis` meta and connects resize/content
+    changes guarded.
+- `is_scroll_configured()` checks the meta and the live bar metrics.
+- The helper must not swallow wheel events, keyboard focus, or nested
+  horizontal gestures. A vertical scroller ignores horizontal deltas; a
+  horizontal scroller ignores vertical deltas.
+
+- [ ] **Step 4: Replace every hand-rolled scroll**
+
+- Replace each `ScrollContainer.new()` with `Kit.make_scroll("vertical")` or
+  `Kit.make_scroll("horizontal")`.
+- Replace each authored `ScrollContainer` node's ad-hoc setup with
+  `Kit.configure_scroll(node, axis)` in `_bind()`/`_ready()`.
+- Remove duplicated drag handlers and local scrollbar styling. If a panel needs
+  a specialized bar (toolbar, timeline), it keeps the specialized drawing but
+  uses the shared metrics and drag lock.
+- Do not change panel content, ordering, persistence, or signals. This is a
+  scroll implementation change only.
+- Ensure containers that were previously non-scrolling but clipped (e.g. a
+  fixed-height settings section, menu, or float body) now either scroll or are
+  explicitly sized so nothing is clipped. Add the scroll, not a hidden overflow.
+
+- [ ] **Step 5: Run the audit and regressions**
+
+```bash
+for suite in feedback_scroll smoke ui_scenes shell graph_library materials rig capture; do
+  XDG_DATA_HOME=$(mktemp -d) /tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
+    --headless --path studio "res://tests/$suite.tscn" || exit 1
+done
+```
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add studio/src/ui studio/src/app studio/tests
+git commit -m "fix(panels): route every scroll through one Kit helper"
+```
+
+---
+
+## Task 17: Author the Material Editor workspace
 
 **Files:**
 - Create: `studio/src/ui/scenes/shading_panel.tscn`
@@ -2053,7 +3358,7 @@ git commit -m "feat(material): author the Material Editor workspace"
 
 ---
 
-## Task 12: Migrate the remaining panels and finish float behavior
+## Task 18: Migrate the remaining panels and finish float behavior
 
 **Files:**
 - Create: `studio/src/ui/scenes/rig_panel.tscn`, `render_panel.tscn`,
@@ -2124,8 +3429,10 @@ tests. Add the scene to `scene_checks.gd`.
 - Back precedence: menu → overlay/drawer → float → camera → workspace/home.
 - The project menu gains `Reset layout`: clear panel geometry/expanded
   preferences (`ui.rig_float.*`, `ui.render_float.*`, `ui.scene.*`,
-  `ui.graph_strip_expanded`, material/graph panel widths) and restore defaults
-  without touching the document. Test it from the project menu.
+  `ui.timeline.band_height`, `ui.scene.column_width`,
+  `ui.graph.canvas_height`, `ui.graph_strip_expanded`, material/graph panel
+  widths) and restore defaults without touching the document. Test it from the
+  project menu.
 
 Rewrite the `capture.gd` actions for the new shells:
 
@@ -2158,7 +3465,7 @@ git commit -m "feat(floats): finish Rig and Render floating panels"
 
 ---
 
-## Task 13: Full gate, visual pass, version 0.2.0, CI
+## Task 19: Full gate, visual pass, version 0.2.0, CI
 
 **Files:**
 - Modify: `/tmp/opencode/kinema-gates.sh` (local gate runner; add new suites)
@@ -2169,7 +3476,10 @@ git commit -m "feat(floats): finish Rig and Render floating panels"
 
 - [ ] **Step 1: Add the new suites to the gate runner**
 
-In `/tmp/opencode/kinema-gates.sh`, add `ui_scenes basalt graph_library class_cache` to the suite loop.
+In `/tmp/opencode/kinema-gates.sh`, add `ui_scenes basalt graph_library class_cache
+feedback_assign feedback_timeline feedback_chrome feedback_graph feedback_gizmos
+feedback_scroll` to the suite loop. These six suites are the F1–F12 evidence; the
+gate is not complete without them.
 
 - [ ] **Step 2: Bump the version**
 
@@ -2185,7 +3495,7 @@ const APP_VERSION := "0.2.0"
 
 ```bash
 GODOT=/tmp/onyx-godot/Godot_v4.7.2-stable_linux.arm64 \
-  /tmp/opencode/kinema-gates.sh /root/kinema/.worktrees/kinema-professional-rebuild \
+  /tmp/opencode/kinema-gates.sh /root/kinema/.worktrees/kinema-feedback-integration \
   /tmp/opencode/gates-0.2.0 --with-xvfb
 ```
 
@@ -2197,6 +3507,8 @@ Before accepting the gate, prove no removed hook survived in code or tests:
 ! git grep -nE "_animate_pane|_panel_spacer|_workspace_menu|workspace_tab\(|more_button\(|more_workspaces_requested" \
   -- studio/src studio/tests
 ! git grep -nE "(editor|_editor)\._center\b" -- studio/src studio/tests
+! git grep -nE "_fps_chip|_quick_render_button|performance_requested|quick_render_requested" \
+  -- studio/src studio/tests
 ```
 
 The removed names must not appear in `studio/src` or `studio/tests`; docs may
@@ -2204,7 +3516,7 @@ mention them as history.
 
 - [ ] **Step 4: Capture the visual evidence**
 
-At 360 × 640, 600 × 960, 915 × 412 and 1280 × 800, capture Scene, Graph, Material, Rig float and Render float. Inspect each image for: no clipped 44 dp target, stage ≥480 × 160 dp, pure black background, no colored chrome, no panel covering the whole stage, no fake rows. Record paths.
+At 360 × 640, 600 × 960, 915 × 412 and 1280 × 800, capture Scene, Graph, Material, Rig float and Render float. Include the expanded Scene timeline with a saved graph in the Assign picker, the scrolled top toolbar at its right edge, the editing Graph canvas at the 160 dp floor, and selected camera/sun/omni helpers. Inspect each image for: no clipped 44 dp target, stage ≥480 × 160 dp, pure black background, no colored chrome, no panel covering the whole stage, no fake rows, no white/black toggle, no residual gray hover, docked timeline with a selectable stage, and 3D helper lines rather than flat 2.5D doodles. Record paths.
 
 - [ ] **Step 5: Verify the class cache is fresh and the staging is correct**
 
@@ -2225,7 +3537,19 @@ Push the branch, dispatch the workflow, wait for success, download `Kinema-Studi
 
 - [ ] **Step 7: Final review**
 
-Run a fresh review of the whole branch against the spec's §13 feature map. Confirm every row is reachable, every panel collapses, every float takes over the context, saved graphs apply/undo/persist, and no 0.1.5 test assertion was deleted without a stronger replacement. List device-only unverified items in the report.
+Run a fresh review of the whole branch against the spec's §13 feature map and
+`docs/superpowers/specs/2026-11-16-post-task-10-feedback.md`. Confirm:
+
+- F1–F12 each have a passing assertion in its `feedback_*` suite and a visual or
+  device-only check where the finding is not headless-testable.
+- Every row is reachable, every panel collapses, every float takes over the
+  context, saved graphs apply/edit/update/save-as/undo/persist.
+- The timeline is docked at 360/600/915/1280, the toolbar reaches its last tool,
+  the tree and graph splitters persist, and the HUD has no FPS/render buttons.
+- No 0.1.5 test assertion was deleted without a stronger replacement.
+- The merge order C → A → B → D → E → F is recorded, and every merge gate ran.
+
+List device-only unverified items in the report; do not claim them as passed.
 
 - [ ] **Step 8: Commit**
 
