@@ -16,6 +16,9 @@ const SpeedCurveScript = preload("res://src/core/speed_curve.gd")
 const MenuPanelScript = preload("res://src/ui/components/menu_panel.gd")
 
 const ROW_HEIGHT := 44.0
+const EMPTY_TITLE := "No saved graphs"
+const EMPTY_SUB_LIBRARY := "Save a cubic or preset segment to reuse its shape."
+const EMPTY_SUB_PICKER := "Save a curve in the Graph Editor, then assign it here."
 
 var doc: DocumentScript = null
 
@@ -27,6 +30,7 @@ var _body: Control
 var _list: VBoxContainer
 var _empty: Control
 var _empty_title: Label
+var _empty_sub: Label
 var _menu: Control
 var _menu_graph_id := ""
 var _cards: Dictionary = {}
@@ -36,6 +40,8 @@ var _selected_id := ""
 var _drop_available := false
 var _drop_reason := ""
 var _picker_mode := false
+var _apply_enabled := false
+var _apply_reason := ""
 
 
 ## The mini graph plots the record's real easing shape. Cubic handles use
@@ -156,7 +162,10 @@ class GraphCard extends PanelContainer:
 			return
 		_name_label.text = str(_record.get("name", "Curve"))
 		_name_label.tooltip_text = _name_label.text
-		_select.tooltip_text = "Select " + _name_label.text
+		_select.text = "Apply" if _picker_mode else "Select"
+		if not _select.disabled:
+			_select.tooltip_text = ("Apply " if _picker_mode else "Select ") \
+				+ _name_label.text
 		if _mini != null:
 			_mini.set("record", _record)
 			_mini.queue_redraw()
@@ -177,6 +186,11 @@ class GraphCard extends PanelContainer:
 		if _overflow != null:
 			# Rename/Delete mutate the library; the assign picker is read-only.
 			_overflow.visible = not enabled
+		if _select != null:
+			_select.text = "Apply" if enabled else "Select"
+			if not _select.disabled:
+				_select.tooltip_text = ("Apply " if enabled else "Select ") \
+					+ _name_label.text
 
 	func _get_drag_data(_at_position: Vector2) -> Variant:
 		if not _drag_available or _picker_mode or _id == "":
@@ -213,13 +227,19 @@ class GraphCard extends PanelContainer:
 
 	func set_apply_enabled(enabled: bool, reason := "") -> void:
 		_select.disabled = not enabled
-		_select.tooltip_text = reason if (not enabled and reason != "") else "Select " + _name_label.text
+		_select.tooltip_text = reason if (not enabled and reason != "") \
+			else ("Apply " if _picker_mode else "Select ") + _name_label.text
 
 	func set_selected(value: bool) -> void:
 		add_theme_stylebox_override("panel",
 			Kit.panel_style(Kit.SURFACE_ACTIVE if value else Kit.SURFACE_2))
 		_select.add_theme_color_override("font_color",
 			Kit.TEXT if value else Kit.TEXT_MUTED)
+
+	## The existing transparent select target is the apply target in picker
+	## mode. It keeps its 44 dp height and its stable node identity.
+	func apply_button() -> Button:
+		return _select
 
 	func select_button() -> Button:
 		return _select
@@ -287,15 +307,14 @@ func _ensure_built() -> void:
 	_empty.visible = false
 	_empty.add_theme_constant_override("separation", 4)
 	_body.add_child(_empty)
-	_empty_title = Kit.label("No saved graphs", Kit.TYPE_BODY, Kit.TEXT_MUTED, 500)
+	_empty_title = Kit.label(EMPTY_TITLE, Kit.TYPE_BODY, Kit.TEXT_MUTED, 500)
 	_empty_title.name = "EmptyTitle"
 	_empty_title.unique_name_in_owner = true
 	_empty.add_child(_empty_title)
-	var empty_sub := Kit.label("Save a cubic or preset segment to reuse its shape.",
-		Kit.TYPE_CAPTION, Kit.TEXT_DIM)
-	empty_sub.name = "EmptySub"
-	empty_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_empty.add_child(empty_sub)
+	_empty_sub = Kit.label(EMPTY_SUB_LIBRARY, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	_empty_sub.name = "EmptySub"
+	_empty_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty.add_child(_empty_sub)
 
 
 func _bind() -> void:
@@ -310,6 +329,9 @@ func _bind() -> void:
 	_list = get_node_or_null("%List") as VBoxContainer
 	_empty = get_node_or_null("%Empty") as Control
 	_empty_title = get_node_or_null("%EmptyTitle") as Label
+	_empty_sub = null
+	if _empty != null:
+		_empty_sub = _empty.get_node_or_null("EmptySub") as Label
 	if _chevron != null:
 		Kit.style_icon_button(_chevron, "chevron-up", 44, 18)
 		if not _chevron.pressed.is_connected(_on_chevron_pressed):
@@ -396,13 +418,18 @@ func drop_available() -> bool:
 
 
 ## The picker is a read-only assign view: no panel header, no drag, no
-## Rename/Delete. It keeps the same real cards and the same empty state.
+## Rename/Delete. It lists every real card and starts them disabled until the
+## editor forwards the captured target. The empty state names the real path.
 func set_picker_mode(enabled: bool) -> void:
 	_picker_mode = enabled
+	if enabled:
+		_apply_enabled = false
+		_apply_reason = ""
 	if _header != null:
 		_header.visible = not enabled
 	if _body != null:
 		_body.visible = true if enabled else _expanded
+	set_empty_text(EMPTY_TITLE, EMPTY_SUB_PICKER if enabled else EMPTY_SUB_LIBRARY)
 	for raw in _cards.values():
 		var card = raw
 		if card != null and is_instance_valid(card):
@@ -413,9 +440,24 @@ func is_picker_mode() -> bool:
 	return _picker_mode
 
 
+## The editor forwards one captured-target decision to every real card. The
+## library view stays selectable and never reads this picker-only state.
+func set_apply_enabled(enabled: bool, reason := "") -> void:
+	_apply_enabled = enabled
+	_apply_reason = reason
+	for raw in _cards.values():
+		var card = raw
+		if card != null and is_instance_valid(card):
+			card.call("set_apply_enabled", enabled, reason)
+
+
 func _apply_card_state(card: Control) -> void:
 	card.call("set_picker_mode", _picker_mode)
 	card.call("set_drag_available", _drop_available and not _picker_mode)
+	if _picker_mode:
+		card.call("set_apply_enabled", _apply_enabled, _apply_reason)
+	else:
+		card.call("set_apply_enabled", true, "")
 
 
 func menu() -> Control:
@@ -428,6 +470,17 @@ func empty_visible() -> bool:
 
 func empty_text() -> String:
 	return _empty_title.text if _empty_title != null else ""
+
+
+func empty_sub_text() -> String:
+	return _empty_sub.text if _empty_sub != null else ""
+
+
+func set_empty_text(title: String, sub: String) -> void:
+	if _empty_title != null:
+		_empty_title.text = title
+	if _empty_sub != null:
+		_empty_sub.text = sub
 
 
 func expanded() -> bool:

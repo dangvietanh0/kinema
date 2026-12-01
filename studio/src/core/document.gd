@@ -2787,6 +2787,11 @@ func can_undo() -> bool:
 func can_redo() -> bool:
 	return not _redo_stack.is_empty()
 
+## Read-only history depth. It never pushes, pops, trims or opens an edit, and
+## it exposes no array; suites use it to prove one action is one undo entry.
+func history_size() -> int:
+	return _undo_stack.size()
+
 func undo_label() -> String:
 	return str(_undo_stack.back().get("label", "Action")) if not _undo_stack.is_empty() else ""
 
