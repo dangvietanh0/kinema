@@ -294,7 +294,10 @@ func _max_canvas_height() -> float:
 	var strip_floor := STRIP_MIN
 	if _timeline_mount != null:
 		strip_floor = maxf(STRIP_MIN, _timeline_mount.get_combined_minimum_size().y)
-	return _layout.size.y - SPLITTER_H - strip_floor - float(gaps)
+	var narrow := 0.0
+	if _narrow_bar != null and _narrow_bar.visible:
+		narrow = _narrow_bar.get_combined_minimum_size().y
+	return _layout.size.y - SPLITTER_H - narrow - strip_floor - float(gaps)
 
 
 func _apply_explicit_height(height: float) -> void:

@@ -327,9 +327,9 @@ func _ensure_built() -> void:
 	_empty.add_child(empty_sub)
 
 
-## The editing actions are built here rather than in the authored scene so a
-## panel instance created by `Script.new()` and the real `.tscn` expose the same
-## Update/Save As contract. Visible only while a saved graph is being edited.
+## The editing actions are authored in `saved_graphs_panel.tscn`. A panel built
+## by `Script.new()` without that scene still gets the same Update/Save As
+## contract here; the shipped editor always uses the authored bar.
 func _ensure_edit_bar() -> void:
 	if _edit_bar == null:
 		_edit_bar = get_node_or_null("%EditBar") as HBoxContainer

@@ -26,7 +26,7 @@ const TAB_VALUE := "value"
 const TAB_SPEED := "speed"
 
 const RULER_H := 44.0
-const RAIL_H := 56.0
+const RAIL_H := 44.0
 const RESET_LANE := 48.0
 const PAD_X := 16.0
 const BOTTOM_GUTTER := 28.0
@@ -368,8 +368,10 @@ func handle_positions() -> Dictionary:
 	return {"out": pair[0], "in": pair[1]}
 
 
+## The public handle contract. The returned dictionary is owned by the caller,
+## so mutating it never disturbs the live drag preview or the next draw.
 func handle_points() -> Dictionary:
-	return handle_positions()
+	return handle_positions().duplicate(true)
 
 
 func selected_key_index() -> int:
@@ -771,7 +773,7 @@ func _layout_controls() -> void:
 	_rail_scroll.queue_sort()
 	if _reset_button != null:
 		_reset_button.visible = visible_rail
-		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H + 4.0)
+		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H)
 		_reset_button.size = Vector2(44.0, 44.0)
 	if _baked_badge != null:
 		_baked_badge.position = Vector2(maxf(PAD_X, size.x - 160.0), 4.0)
@@ -1565,10 +1567,7 @@ func _gui_input(event: InputEvent) -> void:
 		if button.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if button.pressed:
-			if button.double_click:
-				_double_tap(button.position)
-			else:
-				_press(button.position)
+			_press(button.position)
 		else:
 			_release(button.position)
 		accept_event()
@@ -1584,31 +1583,27 @@ func _gui_input(event: InputEvent) -> void:
 
 func _touch_event(touch: InputEventScreenTouch) -> void:
 	if touch.pressed:
-		if touch.double_tap and _touches.is_empty():
-			_double_tap(touch.position)
-			accept_event()
-			return
 		_touches[touch.index] = touch.position
 		if _touches.size() == 1:
 			_touch_start = touch.position
 			_touch_pending = true
 			_two_finger = false
 			_pinch_distance = -1.0
+			# Press on touch-down so a handle drag previews under the finger.
+			_press(touch.position)
 		else:
-			# A second finger cancels the pending single-finger press before it
-			# can start a key or handle gesture.
-			_touch_pending = false
+			# A second finger cancels the single-finger gesture before it can
+			# commit a key or a handle, then the pinch/pan takes over.
+			_cancel_single_touch()
 			_two_finger = true
 			_pinch_distance = _touch_distance()
 			_pan_mid = _touch_mid()
 		accept_event()
 		return
-	var pending := _touch_pending and _touches.size() == 1 and _touches.has(touch.index)
-	var start := _touch_start
+	var was_pending := _touch_pending and _touches.size() == 1 and _touches.has(touch.index)
 	_touches.erase(touch.index)
 	if _touches.is_empty():
-		if pending and not _two_finger:
-			_press(start)
+		if was_pending and not _two_finger:
 			_release(touch.position)
 		_touch_pending = false
 		_two_finger = false
@@ -1617,6 +1612,14 @@ func _touch_event(touch: InputEventScreenTouch) -> void:
 		_pinch_distance = -1.0
 		_pan_mid = _touch_mid()
 	accept_event()
+
+
+func _cancel_single_touch() -> void:
+	_touch_pending = false
+	_dragging_handle = ""
+	_press_key = -1
+	_preview_handles = {}
+	queue_redraw()
 
 
 func _touch_drag(drag: InputEventScreenDrag) -> void:
@@ -1632,6 +1635,11 @@ func _touch_drag(drag: InputEventScreenDrag) -> void:
 			pan_view(mid - _pan_mid)
 		_pinch_distance = distance
 		_pan_mid = mid
+	elif _dragging_handle != "":
+		# 0.1.5 single-finger behavior: the knob follows the finger and the
+		# release commits once.
+		_preview_handles = _preview_for_drag(drag.position)
+		queue_redraw()
 	accept_event()
 
 
@@ -1649,36 +1657,6 @@ func _touch_mid() -> Vector2:
 		total += value as Vector2
 		count += 1
 	return total / float(maxi(1, count))
-
-
-func _double_tap(position: Vector2) -> void:
-	if doc == null or _object_id == "":
-		return
-	if not plot_rect().has_point(position):
-		return
-	var hit := _key_at(position)
-	if hit >= 0:
-		_selected_key = hit
-		_press_key = -1
-		delete_selected_key()
-		return
-	var time := clampf(point_to_time(position), 0.0, doc.duration)
-	var sampled: Variant = doc.sample_channel(_object_id, _channel, time)
-	if sampled == null:
-		_notify("No keys on this channel. Insert a key at the playhead.")
-		return
-	var result: Dictionary = doc.apply_key_edits(_object_id, _channel, [
-		{"index": -1, "time": time, "value": sampled},
-	], "Add key")
-	if not bool(result.get("ok", false)):
-		_notify(str(result.get("error", "Could not insert the key.")))
-		return
-	var indices: Array = result.get("indices", [])
-	_selected_key = int(indices[0]) if not indices.is_empty() else -1
-	refresh()
-	if _selected_key >= 0:
-		key_selected.emit(_selected_key)
-	span_changed.emit()
 
 
 func _press(position: Vector2) -> void:

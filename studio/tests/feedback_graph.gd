@@ -33,6 +33,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	Prefs.clear_value("ui.graph.canvas_height", false)
 	await _test_splitter_and_persistence()
+	await _test_narrow_canvas_fit()
 	await _test_zoom_pan_and_reset()
 	await _test_handles_and_keys()
 	await _test_preset_rail()
@@ -165,6 +166,11 @@ func _test_splitter_and_persistence() -> void:
 		"the strip floor is 44 dp")
 	var splitter = graph.call("splitter") as Control
 	_check(splitter != null, "the graph has a real height splitter")
+	_check(splitter != null and splitter.mouse_filter == Control.MOUSE_FILTER_STOP,
+		"the splitter owns the pointer instead of letting it through")
+	_check(splitter != null \
+			and splitter.mouse_default_cursor_shape == Control.CURSOR_VSIZE,
+		"the splitter advertises the resize cursor")
 	_check(splitter != null and is_equal_approx(splitter.size.y, 44.0),
 		"the splitter hit line is 44 dp")
 	var line: Control = splitter.find_child("SplitterLine", true, false) as Control \
@@ -238,6 +244,26 @@ func _test_splitter_and_persistence() -> void:
 	_check(is_equal_approx(float(Prefs.get_value("ui.graph.canvas_height", 0.0)), low),
 		"the strip-floor release persists its clamped canvas height")
 
+	# A real pointer drag through the viewport, not a direct virtual call: the
+	# control must receive the press, report motion and resize on release.
+	graph.call("set_canvas_height", 200.0)
+	await _frames(2)
+	var drag_moved := [false]
+	splitter.connect("drag_moved", func(_y: float) -> void: drag_moved[0] = true)
+	var viewport := get_viewport()
+	var center: Vector2 = splitter.get_global_rect().get_center()
+	var real_start: float = float(graph.call("canvas_height"))
+	viewport.push_input(_mouse_button(center, true))
+	var real_motion := InputEventMouseMotion.new()
+	real_motion.position = center + Vector2(0, 40)
+	real_motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	viewport.push_input(real_motion)
+	viewport.push_input(_mouse_button(center + Vector2(0, 40), false))
+	await _frames(2)
+	_check(drag_moved[0], "a real pointer drag emits drag_moved")
+	_check(absf(float(graph.call("canvas_height")) - (real_start + 40.0)) < 2.0,
+		"a real pointer drag resizes the canvas by the pointer delta")
+
 	# A double-tap returns to the automatic fill and forgets the explicit key.
 	splitter.call("_gui_input", _mouse_button(Vector2(20, 22), true, true))
 	await _frames(2)
@@ -267,6 +293,53 @@ func _test_splitter_and_persistence() -> void:
 		await _frames(2)
 	restored.queue_free()
 	await _frames(2)
+
+
+# -------------------------------------------------------------------------
+# Narrow-window canvas fit
+# -------------------------------------------------------------------------
+
+func _test_narrow_canvas_fit() -> void:
+	print("GRAPH EDITOR STEP: narrow canvas fit")
+	var main = await _boot_main(600, 960)
+	var editor = main._editor
+	var doc = editor.doc
+	var id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_fps(30)
+	doc.set_selection(id)
+	doc.apply_key_edits(id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
+	], "Seed narrow keys")
+	editor.set_workspace("graph")
+	await _frames(2)
+	var graph = editor._graph_workspace
+	# The 44 dp narrow bar only appears below 600 dp. Force that branch at the
+	# same 600x960 window so the clamp is measured with the bar in the layout.
+	graph.call("_apply_responsive", 599.0)
+	await _frames(2)
+	graph.call("set_canvas_height", 9999.0)
+	await _frames(2)
+	var narrow_canvas: float = float(graph.call("canvas_height"))
+	var layout: Control = graph.get_node("Layout") as Control
+	var strip: Control = graph.get_node("Layout/StripMount") as Control
+	var narrow: Control = graph.get_node_or_null("Layout/NarrowBar") as Control
+	var stored: float = float(Prefs.get_value("ui.graph.canvas_height", 0.0))
+	_check(is_equal_approx(stored, narrow_canvas),
+		"the clamped canvas height is the height the canvas actually gets")
+	_check(narrow != null and narrow.visible,
+		"the narrow bar is visible at 600 dp")
+	_check(strip != null and strip.size.y >= 43.5,
+		"the strip keeps its 44 dp floor at 600x960")
+	var layout_rect: Rect2 = layout.get_global_rect()
+	var strip_rect: Rect2 = strip.get_global_rect() if strip != null else Rect2()
+	_check(strip_rect.position.y >= layout_rect.position.y - 0.5 \
+			and strip_rect.end.y <= layout_rect.end.y + 0.5,
+		"the strip sits inside the Layout at 600x960")
+	_check(float(graph.call("canvas_height")) >= 160.0,
+		"the canvas keeps its 160 dp floor at 600x960")
+	main.queue_free()
+	await _frames(1)
 
 
 # -------------------------------------------------------------------------
@@ -451,6 +524,20 @@ func _test_handles_and_keys() -> void:
 		"a cubic record exposes both real handle points on the Value tab")
 	_check(is_equal_approx(float(graph.call("handle_hit_radius")), 22.0),
 		"handles keep a 22 dp hit radius")
+	# 0.1.5 touch behavior: one finger on a knob previews it under the finger.
+	var touch_start: Vector2 = handle_points["out"]
+	var touch_undo: int = (doc._undo_stack as Array).size()
+	graph.call("_gui_input", _touch(touch_start, true, 0))
+	graph.call("_gui_input", _touch_drag(touch_start + Vector2(0, -20),
+		Vector2(0, -20), 0))
+	var touch_preview: Dictionary = graph.call("handle_points")
+	_check(touch_preview.get("out", Vector2.ZERO).distance_to(touch_start) > 1.0,
+		"a single-finger drag previews the handle under the finger")
+	_check((doc._undo_stack as Array).size() == touch_undo,
+		"the single-finger handle preview writes no history")
+	graph.call("_gui_input", _touch(touch_start, false, 0))
+	_check((doc._undo_stack as Array).size() == touch_undo,
+		"a single-finger press without a move writes nothing")
 	_check(graph.key_points().size() > 2,
 		"the Value tab exposes the record's real baked keys")
 	# Handles are a property of the cubic record, not of the active tab. Ease,
@@ -535,40 +622,6 @@ func _test_handles_and_keys() -> void:
 	doc.queue_free()
 	await _frames(1)
 
-	# Add a key on the curve and delete it with a double tap.
-	ctx = await _host_graph(600, 400, "value")
-	doc = ctx["doc"]
-	graph = ctx["graph"]
-	timeline = ctx["timeline"]
-	id = ctx["id"]
-	# A plain segment gives the 22 dp key hit-test unambiguous endpoints. A
-	# dense baked record would put dozens of keys under the same finger.
-	var cleared: Dictionary = doc.clear_curve_segment(id, "position", 0.0, 1.0)
-	_check(bool(cleared.get("ok", false)),
-		"the add-key fixture clears to a plain segment")
-	graph.refresh()
-	var count_before: int = doc.get_channel_keys(id, "position").size()
-	var add_point: Vector2 = graph.time_to_point(0.5)
-	add_point.y = graph.plot_rect().get_center().y
-	undo_before = (doc._undo_stack as Array).size()
-	graph.call("_gui_input", _mouse_button(add_point, true, true))
-	_check(doc.get_channel_keys(id, "position").size() == count_before + 1,
-		"double-tapping the curve inserts a real key")
-	_check((doc._undo_stack as Array).size() == undo_before + 1,
-		"adding a key is one undo entry")
-	var added_index: int = graph.selected_key_index()
-	_check(added_index >= 0, "the added key becomes the selected key")
-	var added_point: Vector2 = graph.time_to_point(
-		float(doc.get_channel_keys(id, "position")[added_index]["time"]))
-	graph.call("_gui_input", _mouse_button(added_point, true, true))
-	_check(doc.get_channel_keys(id, "position").size() == count_before,
-		"double-tapping a key deletes it")
-	_check((doc._undo_stack as Array).size() == undo_before + 2,
-		"deleting a key is one undo entry")
-	timeline.queue_free()
-	doc.queue_free()
-	await _frames(1)
-
 
 # -------------------------------------------------------------------------
 # Preset rail after apply
@@ -594,6 +647,12 @@ func _test_preset_rail() -> void:
 	await _frames(1)
 	var rail: ScrollContainer = graph.get("_rail_scroll") as ScrollContainer
 	_check(rail != null and rail.visible, "the preset rail is visible at 915x412")
+	var rail_constants: Dictionary = graph.get_script().get_script_constant_map()
+	_check(is_equal_approx(float(rail_constants.get("RAIL_H", 0.0)), 44.0),
+		"the preset rail is 44 dp, matching its chips")
+	_check(graph.preset_chip("spring") != null \
+			and graph.preset_chip("spring").size.y >= 43.5,
+		"each preset chip keeps a 44 dp target")
 	_check(rail != null and rail.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_SHOW_ALWAYS,
 		"the preset rail exposes a real horizontal scrollbar")
 	_check(_all_chips_enabled(graph), "every preset chip is present and enabled")
@@ -790,16 +849,29 @@ func _test_edit_update_save_as() -> void:
 		return
 
 	var undo_before: int = (doc._undo_stack as Array).size()
-	var applied: Dictionary = editor.edit_saved_graph(graph_id)
+	# Start in Scene, exactly like a user who came from the Assign picker.
+	editor.set_workspace("scene")
 	await _frames(2)
-	_check(bool(applied.get("ok", false)),
-		"Edit applies the saved graph to the resolved real segment")
+	var scene_card = library.card(graph_id)
+	if scene_card == null:
+		_check(false, "the saved card survives leaving the Graph workspace")
+		main.queue_free()
+		return
+	scene_card.call("edit_button").pressed.emit()
+	await _frames(2)
+	_check(editor.workspace() == "graph",
+		"Edit from Scene lands in the Graph workspace")
+	var selected: Dictionary = editor._timeline.selected_span()
+	_check(str(selected.get("object", "")) == id
+			and str(selected.get("channel", "")) == "position"
+			and absf(float(selected.get("start", -1.0))) < 0.001
+			and absf(float(selected.get("end", -1.0)) - 1.0) < 0.001,
+		"Edit selects the resolved segment in the Graph Editor")
 	var edited: Dictionary = doc.curve_segment_at(id, "position", 0.5)
 	_check(absf(float(edited.get("x1", -1.0)) - 0.2) < 0.000001,
 		"Edit bakes the saved shape, not a fabricated curve")
 	_check((doc._undo_stack as Array).size() == undo_before + 1,
 		"Edit is exactly one undo entry")
-	_check(editor.workspace() == "graph", "Edit stays in the Graph workspace")
 	_check(editor.editing_graph_id() == graph_id,
 		"Edit records the graph id being edited")
 	_check(library.editing_graph_id() == graph_id,

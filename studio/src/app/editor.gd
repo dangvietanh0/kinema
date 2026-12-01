@@ -2707,6 +2707,14 @@ func edit_saved_graph(id: String) -> Dictionary:
 	_graph_edit_id = id
 	_graph_edit_name = str(saved.get("name", "Curve"))
 	_graph_edit_target = _graph_target_snapshot(target)
+	# Land the user in the editor that owns the graph and select the span the
+	# Edit resolved, not only the workspace's remembered context.
+	set_workspace("graph")
+	var span: Dictionary = doc.segment_span_at(str(target.get("object", "")),
+		str(target.get("channel", "")),
+		(float(target.get("start", 0.0)) + float(target.get("end", 0.0))) * 0.5)
+	select_graph_context(str(target.get("object", "")),
+		str(target.get("channel", "")), span)
 	_sync_graph_edit_state()
 	if _overlay != null:
 		_overlay.toast("Editing " + _graph_edit_name, "pencil", Kit.SUCCESS)

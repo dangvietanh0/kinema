@@ -12,6 +12,12 @@ signal drag_reset
 var _pressed := false
 
 
+## A stable basis: the pointer's viewport y, independent of this control moving
+## under it while the canvas height changes mid-drag.
+func _pointer_y(local_y: float) -> float:
+	return get_global_rect().position.y + local_y
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
@@ -22,10 +28,10 @@ func _gui_input(event: InputEvent) -> void:
 				drag_reset.emit()
 			else:
 				_pressed = true
-				drag_started.emit(mouse.position.y)
+				drag_started.emit(_pointer_y(mouse.position.y))
 		elif _pressed:
 			_pressed = false
-			drag_finished.emit(mouse.position.y)
+			drag_finished.emit(_pointer_y(mouse.position.y))
 		accept_event()
 	elif event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
@@ -34,14 +40,14 @@ func _gui_input(event: InputEvent) -> void:
 				drag_reset.emit()
 			else:
 				_pressed = true
-				drag_started.emit(touch.position.y)
+				drag_started.emit(_pointer_y(touch.position.y))
 		elif _pressed:
 			_pressed = false
-			drag_finished.emit(touch.position.y)
+			drag_finished.emit(_pointer_y(touch.position.y))
 		accept_event()
 	elif event is InputEventMouseMotion and _pressed:
-		drag_moved.emit((event as InputEventMouseMotion).position.y)
+		drag_moved.emit(_pointer_y((event as InputEventMouseMotion).position.y))
 		accept_event()
 	elif event is InputEventScreenDrag and _pressed:
-		drag_moved.emit((event as InputEventScreenDrag).position.y)
+		drag_moved.emit(_pointer_y((event as InputEventScreenDrag).position.y))
 		accept_event()
