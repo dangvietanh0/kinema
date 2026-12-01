@@ -26,7 +26,7 @@ const TAB_VALUE := "value"
 const TAB_SPEED := "speed"
 
 const RULER_H := 44.0
-const RAIL_H := 44.0
+const RAIL_H := 56.0
 const RESET_LANE := 48.0
 const PAD_X := 16.0
 const BOTTOM_GUTTER := 28.0
@@ -73,6 +73,7 @@ var _view_start := NAN
 
 var _touches: Dictionary = {}
 var _touch_start := Vector2.ZERO
+var _touch_span_before: Dictionary = {}
 var _touch_pending := false
 var _two_finger := false
 var _pinch_distance := -1.0
@@ -372,10 +373,6 @@ func handle_positions() -> Dictionary:
 ## so mutating it never disturbs the live drag preview or the next draw.
 func handle_points() -> Dictionary:
 	return handle_positions().duplicate(true)
-
-
-func selected_key_index() -> int:
-	return _selected_key
 
 
 func handle_hit_radius() -> float:
@@ -773,7 +770,7 @@ func _layout_controls() -> void:
 	_rail_scroll.queue_sort()
 	if _reset_button != null:
 		_reset_button.visible = visible_rail
-		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H)
+		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H + 4.0)
 		_reset_button.size = Vector2(44.0, 44.0)
 	if _baked_badge != null:
 		_baked_badge.position = Vector2(maxf(PAD_X, size.x - 160.0), 4.0)
@@ -1589,6 +1586,7 @@ func _touch_event(touch: InputEventScreenTouch) -> void:
 			_touch_pending = true
 			_two_finger = false
 			_pinch_distance = -1.0
+			_touch_span_before = _span.duplicate(true)
 			# Press on touch-down so a handle drag previews under the finger.
 			_press(touch.position)
 		else:
@@ -1619,6 +1617,12 @@ func _cancel_single_touch() -> void:
 	_dragging_handle = ""
 	_press_key = -1
 	_preview_handles = {}
+	# A pinch must not re-target the graph: the finger-down press may have
+	# selected another span, so put the edited span back before the gesture.
+	if _span != _touch_span_before:
+		_span = _touch_span_before.duplicate(true)
+		refresh()
+		span_selected.emit(_span.duplicate(true))
 	queue_redraw()
 
 

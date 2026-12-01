@@ -318,13 +318,22 @@ func _test_narrow_canvas_fit() -> void:
 	# same 600x960 window so the clamp is measured with the bar in the layout.
 	graph.call("_apply_responsive", 599.0)
 	await _frames(2)
-	graph.call("set_canvas_height", 9999.0)
-	await _frames(2)
-	var narrow_canvas: float = float(graph.call("canvas_height"))
+	# Measure the siblings *before* the clamp runs: the strip's own minimum is
+	# what the clamp must leave room for, and it changes with the narrow layout.
 	var layout: Control = graph.get_node("Layout") as Control
 	var strip: Control = graph.get_node("Layout/StripMount") as Control
 	var narrow: Control = graph.get_node_or_null("Layout/NarrowBar") as Control
+	var splitter_node: Control = graph.call("splitter") as Control
+	var layout_h: float = layout.size.y
+	var bar_h: float = narrow.size.y
+	var splitter_h: float = splitter_node.size.y
+	var strip_h: float = strip.get_combined_minimum_size().y
+	graph.call("set_canvas_height", 9999.0)
+	await _frames(2)
+	var narrow_canvas: float = float(graph.call("canvas_height"))
 	var stored: float = float(Prefs.get_value("ui.graph.canvas_height", 0.0))
+	_check(stored <= layout_h - bar_h - splitter_h - strip_h + 0.5,
+		"the stored canvas height leaves room for the 44 dp narrow bar")
 	_check(is_equal_approx(stored, narrow_canvas),
 		"the clamped canvas height is the height the canvas actually gets")
 	_check(narrow != null and narrow.visible,
@@ -449,8 +458,13 @@ func _test_zoom_pan_and_reset() -> void:
 
 	# A two-finger distance change (a real pinch) zooms around the midpoint,
 	# not only the desktop magnify event.
+	# A window that spans more than the real record: the pinch starts over a
+	# time the selected span does not own, which is exactly the re-target bug.
+	graph.set_selection({"object": ctx["id"], "channel": "position",
+		"start": 0.0, "end": 3.0, "kind": "span"})
 	graph.call("reset_view")
 	var pinch_scale_before: float = float(graph.call("view_scale"))
+	var pinch_span_before: Dictionary = (graph.get("_span") as Dictionary).duplicate(true)
 	var pinch_mid := plot.get_center()
 	var pinch_a := pinch_mid + Vector2(-40, 0)
 	var pinch_b := pinch_mid + Vector2(40, 0)
@@ -460,6 +474,8 @@ func _test_zoom_pan_and_reset() -> void:
 	graph.call("_gui_input", _touch_drag(pinch_b + Vector2(20, 0), Vector2(20, 0), 1))
 	_check(float(graph.call("view_scale")) > pinch_scale_before,
 		"a two-finger pinch distance change zooms the graphic view")
+	_check(graph.get("_span") == pinch_span_before,
+		"a two-finger pinch never re-targets the edited span")
 	_check((doc._undo_stack as Array).size() == undo_before,
 		"a two-finger pinch writes no document history")
 	_check(is_equal_approx(doc.current_time, playhead_before),
@@ -537,7 +553,7 @@ func _test_handles_and_keys() -> void:
 		"the single-finger handle preview writes no history")
 	graph.call("_gui_input", _touch(touch_start, false, 0))
 	_check((doc._undo_stack as Array).size() == touch_undo,
-		"a single-finger press without a move writes nothing")
+		"a drag released back at its origin writes nothing")
 	_check(graph.key_points().size() > 2,
 		"the Value tab exposes the record's real baked keys")
 	# Handles are a property of the cubic record, not of the active tab. Ease,
@@ -648,8 +664,8 @@ func _test_preset_rail() -> void:
 	var rail: ScrollContainer = graph.get("_rail_scroll") as ScrollContainer
 	_check(rail != null and rail.visible, "the preset rail is visible at 915x412")
 	var rail_constants: Dictionary = graph.get_script().get_script_constant_map()
-	_check(is_equal_approx(float(rail_constants.get("RAIL_H", 0.0)), 44.0),
-		"the preset rail is 44 dp, matching its chips")
+	_check(is_equal_approx(float(rail_constants.get("RAIL_H", 0.0)), 56.0),
+		"the preset rail is 56 dp: 44 dp chips plus the scrollbar")
 	_check(graph.preset_chip("spring") != null \
 			and graph.preset_chip("spring").size.y >= 43.5,
 		"each preset chip keeps a 44 dp target")
@@ -668,6 +684,16 @@ func _test_preset_rail() -> void:
 	_check(last != null and last.global_position.x + last.size.x
 			<= graph.global_position.x + graph.size.x + 1.0,
 		"the last preset is reachable without clipping at 915x412")
+	var rail_scrollbar: HScrollBar = rail.get_h_scroll_bar() if rail != null else null
+	_check(rail_scrollbar != null and rail_scrollbar.visible,
+		"the rail exposes its scrollbar under the chips")
+	_check(rail != null and rail.size.y \
+			- graph.preset_chip("spring").custom_minimum_size.y >= 11.0,
+		"the rail keeps 12 dp for the scrollbar above the 44 dp chips")
+	_check(last != null and rail_scrollbar != null \
+			and last.get_global_rect().end.y \
+				<= rail_scrollbar.get_global_rect().position.y + 0.5,
+		"the last preset is never clipped under the scrollbar at 915x412")
 	_check(last != null and reset_button != null \
 			and last.global_position.x + last.size.x <= reset_button.global_position.x,
 		"the reset control never covers the last preset")
@@ -735,6 +761,13 @@ func _test_preset_rail() -> void:
 	_check(tall_last != null and tall_last.global_position.x + tall_last.size.x
 			<= tall_graph.global_position.x + tall_graph.size.x + 1.0,
 		"the last preset is reachable without clipping at 600x960")
+	var tall_scrollbar: HScrollBar = \
+		tall_rail.get_h_scroll_bar() if tall_rail != null else null
+	_check(tall_last != null and tall_scrollbar != null \
+			and tall_scrollbar.visible \
+			and tall_last.get_global_rect().end.y \
+				<= tall_scrollbar.get_global_rect().position.y + 0.5,
+		"the last preset stays clear of the scrollbar at 600x960")
 	_check(tall_last != null and tall_reset != null \
 			and tall_last.global_position.x + tall_last.size.x <= tall_reset.global_position.x,
 		"the reset control never covers the last preset at 600x960")
