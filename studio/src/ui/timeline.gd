@@ -12,7 +12,7 @@ signal notice(text: String)
 signal close_requested
 ## Emitted when the sheet actually switches between dope and graph mode.
 signal mode_changed(mode: String)
-## The duration chip asked for a row that can edit the active clip length.
+## The duration action asked for a row that can edit the active clip length.
 signal duration_row_changed(open: bool)
 ## A shrink would delete keys; the editor owns the confirmation sheet.
 signal duration_confirmation_requested(value: float, message: String)
@@ -20,12 +20,26 @@ signal duration_confirmation_requested(value: float, message: String)
 signal channel_selected(channel: String)
 ## A segment was selected in the graph body (or forwarded from the dope sheet).
 signal segment_selected(span: Dictionary)
+## The key/span selection changed, so the shell's Delete action must re-read
+## `can_delete_key()`. Emitted after every selection mutation, including taps
+## that clear the selection, not just the span event the editor sees earlier.
+signal selection_changed
 ## The Animate timecode asked for the editor's real time entry sheet.
 signal time_entry_requested
-## The fps chip changed the document frame rate.
+## The skip control asked the editor to pause and return to zero.
+signal skip_requested
+## The transport's Assign graph control asked for the saved-graph picker.
+signal assign_graph_requested
+## The frame-rate action changed the document frame rate.
 signal fps_changed(fps: int)
+## The visible clip length or its longer sequence clock changed.
+signal duration_changed(value: float)
 ## The graph header's Key button asked the editor for the key info sheet.
 signal key_info_requested(index: int)
+## A saved graph was dropped on a real dope row. The editor owns the apply.
+signal graph_dropped(id: String, span: Dictionary)
+## The strip's drop availability or its stated reason changed.
+signal drop_availability_changed(available: bool, reason: String)
 
 class DopeSheet:
 	extends Control
@@ -47,12 +61,21 @@ class DopeSheet:
 		if timeline != null:
 			timeline._sheet_input(event, self)
 
+	func _can_drop_data(at_position: Vector2, data: Variant) -> bool:
+		return timeline != null and timeline.can_drop_graph(data, at_position)
+
+	func _drop_data(at_position: Vector2, data: Variant) -> void:
+		if timeline != null:
+			timeline.drop_graph(data, at_position)
+
 const DocumentScript = preload("res://src/core/document.gd")
 const NumberFieldScript = preload("res://src/ui/num_field.gd")
 const SegmentGraphScript = preload("res://src/ui/segment_graph.gd")
 const FPS_CHOICES := [12, 24, 30, 60]
 const COMPONENTS := ["all", "x", "y", "z"]
 const COMPONENT_LABELS := {"all": "All", "x": "X", "y": "Y", "z": "Z"}
+const DROP_COLLAPSED_REASON := \
+	"Expand the timeline and select a clip segment to apply a graph."
 
 var doc: DocumentScript = null
 
@@ -60,19 +83,15 @@ var _sheet: Control
 var _segment_graph: Control
 var _selected_span: Dictionary = {}
 var _play_button: Button
+var _skip_button: Button
 var _clip_transport_enabled := true
-var _loop_button: Button
-var _snap_button: Button
-var _delete_button: Button
 var _time_button: Button
-var _fps_button: Button
 var _add_key_button: Button
-var _fit_button: Button
+var _assign_button: Button
 
 var _transport_panel: PanelContainer
 var _transport_style: StyleBoxFlat
 var _gesture_hint: Label
-var _duration_chip: Button
 var _duration_row: PanelContainer
 var _duration_field
 var _match_button: Button
@@ -118,15 +137,29 @@ var _merged_dope_tab: Button
 var _merged_graph_tab: Button
 
 var _selected_channel := "position"
+## The one channel row visible in the Scene band and the Graph strip. It also
+## drives the active channel, so tapping a row and choosing P/R/S agree.
+var _visible_channel := "position"
+var _last_duration_text := ""
 var _selected_index := -1
 var _selected_data_id := ""
 var _key_hits: Array = []
 var _channel_hits: Array = []
 var _scrubbing := false
 var _dragging_key := false
-var _sync_flags := false
 var _mode := "dope"
+## Scene is a dope sheet: the pane hides the Dope/Graph switch and the graph
+## header, and always returns to dope. The Graph workspace owns the graph view.
+var _dope_only := false
 var _short_layout := false
+## Graph strip mode: the Timeline becomes the bottom dope strip under the
+## full-height SegmentGraph. It never rewrites `_mode`; it forces the dope body
+## while active so leaving the workspace restores the user's pane choice.
+var _strip_mode := false
+var _strip_expanded := false
+var _drop_available := false
+var _drop_reason := ""
+var _toggle_button: Button
 var _sheet_rule: ColorRect
 var _sheet_open := true
 var _chrome_mode := "studio"
@@ -187,6 +220,9 @@ func _ready() -> void:
 
 func setup(document: Node3D) -> void:
 	doc = document
+	_visible_channel = _coerced_visible_channel(
+		Prefs.get_value("ui.timeline.channel", "position"))
+	_selected_channel = _visible_channel
 	if _segment_graph != null:
 		_segment_graph.setup(doc)
 	doc.playback_changed.connect(_on_playback_changed)
@@ -198,8 +234,9 @@ func setup(document: Node3D) -> void:
 	if doc.has_signal("active_clip_changed") \
 			and not doc.active_clip_changed.is_connected(_on_active_clip_changed):
 		doc.active_clip_changed.connect(_on_active_clip_changed)
-	_sync_flag_states()
+	_sync_assign_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
 	_refresh_layout()
 	_sheet.queue_redraw()
 
@@ -237,10 +274,9 @@ func _build_transport() -> void:
 	_play_button.pressed.connect(_on_play)
 	row.add_child(_play_button)
 
-	_loop_button = _transport_icon("repeat", "Loop playback")
-	_loop_button.toggle_mode = true
-	_loop_button.toggled.connect(_on_loop_toggled)
-	row.add_child(_loop_button)
+	_skip_button = _transport_icon("skip-back", "Skip to start")
+	_skip_button.pressed.connect(func() -> void: skip_requested.emit())
+	row.add_child(_skip_button)
 
 	_time_button = Kit.text_button("00:00:00", "", false, true)
 	_time_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -253,46 +289,26 @@ func _build_transport() -> void:
 	_time_button.pressed.connect(func() -> void: time_entry_requested.emit())
 	row.add_child(_time_button)
 
-	_fps_button = Kit.text_button("24 fps", "", false, true)
-	_fps_button.custom_minimum_size = Vector2(56, TRANSPORT_H)
-	_fps_button.add_theme_font_override("font", Kit.font_mono)
-	_fps_button.add_theme_font_size_override("font_size", 12)
-	_fps_button.tooltip_text = "Frame rate"
-	_fps_button.set_meta("action_id", "fps")
-	_fps_button.pressed.connect(_open_fps_menu)
-	row.add_child(_fps_button)
-
-	_snap_button = _transport_icon("magnet", "Snap keys to frames")
-	_snap_button.toggle_mode = true
-	_snap_button.toggled.connect(_on_snap_toggled)
-	row.add_child(_snap_button)
-
 	_add_key_button = _transport_icon("diamond-plus", "Insert transform keys at playhead")
 	_add_key_button.pressed.connect(_on_key_all)
 	row.add_child(_add_key_button)
 
-	_delete_button = _transport_icon("trash-2", "Delete selected key")
-	_delete_button.disabled = true
-	_delete_button.add_theme_color_override("icon_disabled_color", Kit.TEXT_DIM * Color(1, 1, 1, 0.4))
-	_delete_button.pressed.connect(_on_delete_key)
-	row.add_child(_delete_button)
-
-	_fit_button = _transport_icon("focus", "Fit the whole clip")
-	_fit_button.pressed.connect(fit_time_view)
-	row.add_child(_fit_button)
+	_assign_button = _transport_icon("chart-spline", "Select a segment first")
+	_assign_button.disabled = true
+	_assign_button.pressed.connect(func() -> void: assign_graph_requested.emit())
+	row.add_child(_assign_button)
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 
-	_duration_chip = Kit.text_button("", "", false, true)
-	_duration_chip.custom_minimum_size = Vector2(56, TRANSPORT_H)
-	_duration_chip.clip_text = false
-	_duration_chip.tooltip_text = "Clip duration and sequence length"
-	_duration_chip.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
-	_duration_chip.pressed.connect(open_duration_row)
-	row.add_child(_duration_chip)
+	# The fold affordance: Scene folds the whole band, Graph collapses or
+	# expands the bottom strip. The editor owns that routing; the button only
+	# asks.
+	_toggle_button = _transport_icon("chevron-down", "Collapse timeline")
+	_toggle_button.pressed.connect(func() -> void: close_requested.emit())
+	row.add_child(_toggle_button)
 
 
 func _transport_icon(icon_name: String, tooltip: String) -> Button:
@@ -303,9 +319,10 @@ func _transport_icon(icon_name: String, tooltip: String) -> Button:
 	return button
 
 
-func _open_fps_menu() -> void:
+func _open_fps_menu(anchor: Button = null) -> void:
 	if doc == null:
 		return
+	var parent := anchor if anchor != null else _time_button
 	var menu := PopupMenu.new()
 	for choice in FPS_CHOICES:
 		menu.add_item("%d fps" % int(choice), int(choice))
@@ -316,8 +333,8 @@ func _open_fps_menu() -> void:
 		menu.queue_free()
 	)
 	menu.popup_hide.connect(menu.queue_free)
-	_fps_button.add_child(menu)
-	menu.popup_on_parent(Rect2(0.0, _fps_button.size.y, 1.0, 1.0))
+	parent.add_child(menu)
+	menu.popup_on_parent(Rect2(0.0, parent.size.y, 1.0, 1.0))
 
 
 func _set_fps(value: int) -> void:
@@ -396,9 +413,10 @@ func _mode_tab(label: String, group: ButtonGroup) -> Button:
 	return button
 
 
-func _open_clip_menu() -> void:
+func _open_clip_menu(anchor: Button = null) -> void:
 	if doc == null or doc.animation_system == null:
 		return
+	var parent := anchor if anchor != null else _clip_selector
 	var menu := PopupMenu.new()
 	var targets: Array = []
 	var clips: PackedStringArray = doc.animation_system.clip_ids()
@@ -430,8 +448,13 @@ func _open_clip_menu() -> void:
 		menu.queue_free()
 	)
 	menu.popup_hide.connect(menu.queue_free)
-	_clip_selector.add_child(menu)
-	menu.popup_on_parent(Rect2(0.0, _clip_selector.size.y, 1.0, 1.0))
+	parent.add_child(menu)
+	menu.popup_on_parent(Rect2(0.0, parent.size.y, 1.0, 1.0))
+
+
+## The Scene top strip opens the same real clip/layer menu from its own anchor.
+func open_clip_menu(anchor: Button) -> void:
+	_open_clip_menu(anchor)
 
 # -------------------------------------------------------------------------
 # Graph header
@@ -747,7 +770,7 @@ func _on_more_menu_id(index: int) -> void:
 # Duration row
 # -------------------------------------------------------------------------
 
-## A 44 dp row that temporarily replaces the dope sheet when the duration chip
+## A 44 dp row that temporarily replaces the dope sheet when the duration action
 ## is tapped. It is built before the sheet so the VBox keeps a stable order;
 ## only one of the two is ever visible.
 func _build_duration_row() -> void:
@@ -802,9 +825,9 @@ func _build_duration_row() -> void:
 	row.add_child(_duration_close_button)
 
 
-## The chip always names the active clip, and keeps a longer sequence clock
-## visibly distinct instead of pretending the dope sheet covers it.
-func duration_chip_text() -> String:
+## The Scene top strip renders this live; a longer sequence clock stays visibly
+## distinct instead of pretending the dope sheet covers it.
+func duration_text() -> String:
 	if doc == null:
 		return "0 s"
 	var text := _seconds_text(doc.duration)
@@ -818,10 +841,6 @@ func _seconds_text(value: float) -> String:
 	var text := "%.2f" % maxf(0.0, value)
 	text = text.rstrip("0").rstrip(".")
 	return text + " s"
-
-
-func duration_chip() -> Button:
-	return _duration_chip
 
 
 func duration_row_visible() -> bool:
@@ -860,15 +879,10 @@ func _sync_duration_row() -> void:
 		_duration_field.set_value_silent(doc.duration)
 	if _match_button != null:
 		_match_button.visible = doc.sequence_duration() > doc.duration + 0.05
-	if _duration_chip != null:
-		_duration_chip.text = duration_chip_text()
-		_duration_chip.tooltip_text = _duration_chip.text
-		var chip_font := _duration_chip.get_theme_font("font")
-		var chip_size := _duration_chip.get_theme_font_size("font_size")
-		var text_width := chip_font.get_string_size(
-			_duration_chip.text, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_size).x
-		_duration_chip.custom_minimum_size.x = maxf(56.0, ceilf(text_width) + 8.0)
-		_duration_chip.custom_minimum_size.y = TRANSPORT_H
+	var text := duration_text()
+	if text != _last_duration_text:
+		_last_duration_text = text
+		duration_changed.emit(doc.duration)
 
 
 ## Applies a duration request. A shrink that would delete keys asks the editor
@@ -954,12 +968,21 @@ func _build_segment_graph() -> void:
 
 func _sync_body_visibility() -> void:
 	var body_visible := _sheet_open and not _duration_open
+	if _strip_mode:
+		# The strip ignores the sheet fold flag: collapsed shows transport only,
+		# expanded always shows the dope body.
+		body_visible = _strip_expanded and not _duration_open
 	if _sheet_rule != null:
 		_sheet_rule.visible = body_visible
 	if _sheet != null:
-		_sheet.visible = body_visible and _mode != "graph"
-	if _segment_graph != null:
-		_segment_graph.visible = body_visible and _mode == "graph"
+		# The strip keeps the dope body selected even while collapsed; the
+		# 44 dp transport row simply leaves it no height to draw into.
+		_sheet.visible = (_strip_mode or body_visible) \
+			and (_mode != "graph" or _strip_mode)
+	# A detached graph belongs to the Graph workspace. Never re-show or hide it
+	# from here while it lives under another parent.
+	if _segment_graph != null and _segment_graph.get_parent() == self:
+		_segment_graph.visible = body_visible and _mode == "graph" and not _strip_mode
 
 
 func segment_graph() -> Control:
@@ -991,6 +1014,7 @@ func _on_graph_span_changed() -> void:
 func _on_graph_key_selected(index: int) -> void:
 	_selected_index = index
 	_selected_data_id = doc.selected_id if doc != null else ""
+	_notify_selection_changed()
 	if doc != null:
 		_refresh_transport(doc.current_time, doc.is_playing)
 	if _sheet != null:
@@ -1014,10 +1038,18 @@ func _apply_span_selection(span: Dictionary, emit_change := true, sync_graph := 
 	_refresh_transport(doc.current_time, doc.is_playing) if doc != null else null
 	_sync_segment_nav()
 	_sync_segment_label()
+	_notify_selection_changed()
 	if _sheet != null:
 		_sheet.queue_redraw()
 	if emit_change:
 		segment_selected.emit(span.duplicate(true))
+
+
+## The shell reads Delete from this Timeline. One signal after every mutation
+## keeps the action in step even when a tap clears the index after the span
+## event has already reached the editor.
+func _notify_selection_changed() -> void:
+	selection_changed.emit()
 
 
 func _key_index_at(time: float) -> int:
@@ -1120,7 +1152,9 @@ func _sync_segment_label() -> void:
 # -------------------------------------------------------------------------
 
 func pane_compacted() -> bool:
-	return size.y < 400.0 and _measured_width() >= 600.0
+	if _dope_only:
+		return false
+	return not _strip_mode and size.y < 400.0 and _measured_width() >= 600.0
 
 
 func _measured_width() -> float:
@@ -1137,6 +1171,10 @@ func _graph_header_height() -> float:
 
 
 func _pane_header_height() -> float:
+	if _dope_only:
+		return 0.0
+	if _strip_mode:
+		return HEADER_H if _strip_expanded else 0.0
 	if pane_compacted():
 		return HEADER_H
 	if _pane_header_panel != null and _pane_header_panel.visible:
@@ -1146,7 +1184,9 @@ func _pane_header_height() -> float:
 
 func _graph_body_height() -> float:
 	var header := _pane_header_height()
-	if _mode == "graph" and not pane_compacted():
+	# A dope-only Scene hides the graph header, so it must not reserve its 88 dp
+	# even when the compatibility `set_mode("graph")` path is exercised.
+	if _mode == "graph" and not pane_compacted() and not _dope_only:
 		header += _graph_header_height()
 	return maxf(0.0, size.y - TRANSPORT_H - header)
 
@@ -1163,7 +1203,8 @@ func plot_height() -> float:
 	var rule_h := 0.0
 	if _sheet_rule != null and _sheet_rule.visible:
 		rule_h = maxf(0.0, _sheet_rule.custom_minimum_size.y)
-	return maxf(0.0, size.y - TRANSPORT_H - _pane_header_height() - rule_h - DOPE_RULER_H)
+	return maxf(0.0, size.y - TRANSPORT_H - _pane_header_height() - rule_h \
+		- _ruler_height())
 
 
 func _refresh_layout() -> void:
@@ -1172,37 +1213,39 @@ func _refresh_layout() -> void:
 	var measured := _measured_width()
 	var compacted := pane_compacted()
 	if _pane_header_panel != null:
-		_pane_header_panel.visible = not compacted
+		_pane_header_panel.visible = _strip_expanded if _strip_mode \
+			else (not compacted and not _dope_only)
 	if _merged_header_panel != null:
-		_merged_header_panel.visible = compacted
+		_merged_header_panel.visible = compacted and not _strip_mode and not _dope_only
 	if _graph_header_panel != null:
-		_graph_header_panel.visible = not compacted and _mode == "graph"
+		_graph_header_panel.visible = not compacted and _mode == "graph" \
+			and not _dope_only and not _strip_mode
 	var narrow := measured < 600.0
 	if _graph_header_wide != null:
 		_graph_header_wide.visible = not narrow
 	if _graph_header_narrow != null:
 		_graph_header_narrow.visible = narrow
 	if _segment_label != null:
-		_segment_label.visible = not compacted and not narrow
+		_segment_label.visible = not compacted and not narrow and not _strip_mode \
+			and not _dope_only
 	if _dope_tab != null:
-		_dope_tab.visible = not compacted
+		_dope_tab.visible = not compacted and not _dope_only and not _strip_mode
 	if _graph_tab != null:
-		_graph_tab.visible = not compacted
+		_graph_tab.visible = not compacted and not _dope_only and not _strip_mode
+	if _merged_dope_tab != null:
+		_merged_dope_tab.visible = not _dope_only and not _strip_mode
+	if _merged_graph_tab != null:
+		_merged_graph_tab.visible = not _dope_only and not _strip_mode
 	if _clip_selector != null:
-		_clip_selector.visible = not compacted
+		_clip_selector.visible = _strip_expanded if _strip_mode else not compacted
 	if _prev_button != null:
-		_prev_button.visible = not compacted
+		_prev_button.visible = _strip_expanded if _strip_mode else not compacted
 	if _next_button != null:
-		_next_button.visible = not compacted
+		_next_button.visible = _strip_expanded if _strip_mode else not compacted
 
 	# The transport drops its lower-priority controls before the pane's
 	# minimum width can push the centre column wider than the canvas.
-	var hide_loop := measured < 560.0
 	var hide_snap := measured < 460.0
-	_loop_button.visible = not hide_loop
-	_fps_button.visible = not hide_loop
-	_snap_button.visible = not hide_snap
-	_fit_button.visible = not hide_snap
 	_time_button.custom_minimum_size.x = 76.0 if hide_snap else 96.0
 	_transport_style.content_margin_left = 2 if measured < 420.0 else 4
 	_transport_style.content_margin_right = 2 if measured < 420.0 else 4
@@ -1212,10 +1255,10 @@ func _refresh_layout() -> void:
 		host = _merged_tabs_host
 	elif narrow:
 		host = _narrow_tabs_host
-	if _segment_graph != null and host != null:
+	if _segment_graph != null and host != null and not _strip_mode:
 		_segment_graph.bind_tab_buttons(host)
 
-	var presets_shown := _mode == "graph" and not _graph_rail_fits()
+	var presets_shown := not _strip_mode and _mode == "graph" and not _graph_rail_fits()
 	if _presets_button != null:
 		_presets_button.visible = presets_shown
 	if _narrow_presets_button != null:
@@ -1223,6 +1266,7 @@ func _refresh_layout() -> void:
 	_sync_mode_buttons()
 	_sync_component_chips()
 	_sync_header_state()
+	_sync_toggle_button()
 	if _sheet != null:
 		_sheet.queue_redraw()
 
@@ -1263,7 +1307,6 @@ func _channel_selector_text() -> String:
 
 
 func _sync_mode_buttons() -> void:
-	_sync_flags = true
 	if _dope_tab != null:
 		_dope_tab.set_pressed_no_signal(_mode == "dope")
 	if _graph_tab != null:
@@ -1272,7 +1315,6 @@ func _sync_mode_buttons() -> void:
 		_merged_dope_tab.set_pressed_no_signal(_mode == "dope")
 	if _merged_graph_tab != null:
 		_merged_graph_tab.set_pressed_no_signal(_mode == "graph")
-	_sync_flags = false
 
 
 func clip_selector() -> Button:
@@ -1315,28 +1357,47 @@ func play_button() -> Button:
 	return _play_button
 
 
-func fps_button() -> Button:
-	return _fps_button
-
-
-func snap_button() -> Button:
-	return _snap_button
+func skip_button() -> Button:
+	return _skip_button
 
 
 func add_key_button() -> Button:
 	return _add_key_button
 
 
-func delete_key_button() -> Button:
-	return _delete_button
+func assign_button() -> Button:
+	return _assign_button
 
 
 func time_button() -> Button:
 	return _time_button
 
 
-func fit_button() -> Button:
-	return _fit_button
+func toggle_button() -> Button:
+	return _toggle_button
+
+
+## The top strip renders the live frame rate as text.
+func fps_text() -> String:
+	return "%d fps" % (doc.fps if doc != null else 24)
+
+
+func open_fps_menu(anchor: Button = null) -> void:
+	_open_fps_menu(anchor if anchor != null else _time_button)
+
+
+## The Graph workspace routes these menus through its context row instead of
+## duplicating the Timeline's real channel/component lists.
+func open_channel_menu(anchor: Button) -> void:
+	_open_channel_menu(anchor)
+
+
+func _sync_toggle_button() -> void:
+	if _toggle_button == null:
+		return
+	var expanded := _strip_expanded if _strip_mode else _sheet_open
+	_toggle_button.icon = Kit.icon_texture("chevron-up" if expanded else "chevron-down")
+	_toggle_button.tooltip_text = "Collapse timeline" if expanded else "Expand timeline"
 
 
 func set_available_width(value: float) -> void:
@@ -1376,6 +1437,7 @@ func set_sheet_visible(open: bool) -> void:
 	if not open:
 		_dismiss_gesture_hint()
 	_refresh_layout()
+	_sync_toggle_button()
 
 
 ## Called by the editor's user-open path, never from a layout sync. The hint
@@ -1405,7 +1467,199 @@ func mode() -> String:
 	return _mode
 
 
+## Scene is a dope sheet: hide the pane switch and the graph header, and keep
+## the sheet in dope mode. The Graph workspace calls `set_dope_only(false)`.
+func set_dope_only(enabled: bool) -> void:
+	if _dope_only == enabled:
+		return
+	_dope_only = enabled
+	if enabled:
+		# The one visible row is the active channel: a shell pass must not reset
+		# a channel the user already chose.
+		if _selected_channel != _visible_channel:
+			set_channel(_visible_channel)
+		if _mode != "dope":
+			set_mode("dope")
+		if _sheet != null:
+			_sheet.custom_minimum_size.y = 0.0
+	else:
+		if _sheet != null:
+			_sheet.custom_minimum_size.y = 96.0
+	_refresh_layout()
+	_sync_body_visibility()
+	if _sheet != null:
+		_sheet.queue_redraw()
+
+
+func mode_switch_visible() -> bool:
+	return not _dope_only and not _strip_mode
+
+
+## The Graph workspace turns the Timeline into the bottom dope strip. The pane
+## keeps its real `_mode`; strip mode only overrides presentation, so leaving
+## the workspace restores the user's Dope/Graph choice untouched.
+func set_strip_mode(enabled: bool) -> void:
+	if _strip_mode == enabled:
+		return
+	_strip_mode = enabled
+	if enabled:
+		_sheet.custom_minimum_size.y = 0.0
+		_apply_strip_height()
+	else:
+		custom_minimum_size.y = 0.0
+		if _sheet != null:
+			_sheet.custom_minimum_size.y = 0.0 if _dope_only else 96.0
+	_sync_body_visibility()
+	_refresh_layout()
+	_sync_drop_availability()
+	if not enabled and _sheet != null:
+		_sheet.queue_redraw()
+
+
+func strip_mode() -> bool:
+	return _strip_mode
+
+
+func strip_expanded() -> bool:
+	return _strip_expanded
+
+
+func set_strip_expanded(expanded: bool) -> void:
+	_strip_expanded = expanded
+	Prefs.set_value("ui.graph_strip_expanded", expanded)
+	if _strip_mode:
+		_apply_strip_height()
+		_sync_body_visibility()
+	_refresh_layout()
+	_sync_toggle_button()
+	_sync_drop_availability()
+
+
+func _apply_strip_height() -> void:
+	# Collapsed shows the transport only; expanded adds the 44 dp pane header
+	# and the 44 dp dope body row.
+	custom_minimum_size.y = 132.0 if _strip_expanded else 44.0
+	if _sheet_rule != null:
+		_sheet_rule.custom_minimum_size.y = 0.0
+	if _sheet != null:
+		_sheet.custom_minimum_size.y = 0.0
+
+
+## Select a graph span without emitting `segment_selected` back at the editor:
+## the entry point already knows the span it asked for.
+func select_span(span: Dictionary) -> void:
+	_apply_span_selection(span, false, true)
+
+
+## Remove the single SegmentGraph without freeing it. The Graph workspace
+## reparents it; the caller owns its visibility while detached.
+func detach_segment_graph() -> Control:
+	if _segment_graph == null:
+		return null
+	if _segment_graph.get_parent() == self:
+		remove_child(_segment_graph)
+	return _segment_graph
+
+
+## Re-add the detached graph last so the body stacking is unchanged, then let
+## the normal body visibility rule govern it again.
+func attach_segment_graph() -> void:
+	if _segment_graph == null:
+		return
+	if _segment_graph.get_parent() != self:
+		if _segment_graph.get_parent() != null:
+			_segment_graph.get_parent().remove_child(_segment_graph)
+		add_child(_segment_graph)
+	_segment_graph.custom_minimum_size.y = 120.0
+	_segment_graph.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_sync_body_visibility()
+	_refresh_layout()
+
+
+## Public row hit test shared with the Task 8 drop path. It resolves the real
+## `_geometry()` rows and the visible time window to the actual segment span.
+func span_at_row(local_position: Vector2) -> Dictionary:
+	if doc == null or doc.selected_id == "" or _sheet == null:
+		return {}
+	_geometry(_sheet)
+	var channels: Array = _visible_channels()
+	if local_position.x < _grid_left or local_position.y < _ruler_h:
+		return {}
+	var rows_bottom := _ruler_h + _row_h * float(channels.size())
+	if local_position.y >= rows_bottom:
+		return {}
+	var row := int(floor((local_position.y - _ruler_h) / maxf(1.0, _row_h)))
+	if row < 0 or row >= channels.size():
+		return {}
+	var time := clampf(_x_to_time(local_position.x, _sheet), 0.0, doc.duration)
+	return doc.segment_span_at(doc.selected_id, str(channels[row]), time)
+
+
+## Drag availability is about the strip and the active clip, never the current
+## span: a drop resolves its own row through `span_at_row()`.
+func has_drop_target() -> bool:
+	return drop_reason() == ""
+
+
+func drop_reason() -> String:
+	if not _strip_mode or not _strip_expanded:
+		return DROP_COLLAPSED_REASON
+	if doc == null or doc.active_clip_id() == "":
+		return "No clip"
+	if not (_selected_channel in doc.CHANNELS):
+		return "Unknown channel."
+	if not _channel_has_segments(_selected_channel):
+		return "The channel has no keys."
+	return ""
+
+
+func _channel_has_segments(channel: String) -> bool:
+	if doc == null or doc.selected_id == "":
+		return false
+	return doc.get_channel_keys(doc.selected_id, channel).size() >= 2
+
+
+func _sync_drop_availability() -> void:
+	var available := has_drop_target()
+	var reason := drop_reason()
+	if available == _drop_available and reason == _drop_reason:
+		return
+	_drop_available = available
+	_drop_reason = reason
+	drop_availability_changed.emit(available, reason)
+
+
+## A drag only starts on a real dope row; the payload must be a saved graph.
+func can_drop_graph(data: Variant, at_position: Vector2) -> bool:
+	if not has_drop_target() or not (data is Dictionary):
+		return false
+	var payload: Dictionary = data
+	if str(payload.get("type", "")) != "kinema_curve_graph":
+		return false
+	if str(payload.get("id", "")) == "":
+		return false
+	return not span_at_row(at_position).is_empty()
+
+
+## Resolves the row under the pointer and asks the editor to apply the graph.
+func drop_graph(data: Variant, at_position: Vector2) -> bool:
+	if not can_drop_graph(data, at_position):
+		return false
+	var span := span_at_row(at_position)
+	if span.is_empty():
+		return false
+	graph_dropped.emit(str((data as Dictionary).get("id", "")), span)
+	return true
+
+
 func set_mode(mode: String) -> void:
+	# The Scene band is a dope sheet. A compatibility caller may ask for graph,
+	# but there is no graph body, header or tab there to show.
+	if _dope_only and mode == "graph":
+		_mode = "dope"
+		_sync_body_visibility()
+		_refresh_layout()
+		return
 	var next := "graph" if mode == "graph" else "dope"
 	var changed := next != _mode
 	_mode = next
@@ -1432,32 +1686,23 @@ func _refresh_graph_context() -> void:
 		_segment_graph.set_context(doc.selected_id, _selected_channel)
 
 
-func _sync_flag_states() -> void:
-	if doc == null:
+## Assign graph needs a selected segment. The editor mirrors library state on top
+## of this with `set_assign_enabled`; this keeps the standalone Timeline honest.
+func _sync_assign_state() -> void:
+	if _assign_button == null:
 		return
-	_sync_flags = true
-	_loop_button.set_pressed_no_signal(doc.loop)
-	_snap_button.set_pressed_no_signal(doc.snap)
-	_sync_flags = false
-	_style_flag_button(_loop_button, doc.loop)
-	_style_flag_button(_snap_button, doc.snap)
+	var has_span := not _selected_span.is_empty()
+	_assign_button.disabled = not has_span
+	_assign_button.tooltip_text = "Assign graph" if has_span \
+		else "Select a segment first"
 
 
-func _style_flag_button(button: Button, active: bool) -> void:
-	if button == null:
+func set_assign_enabled(enabled: bool, reason := "") -> void:
+	if _assign_button == null:
 		return
-	if active:
-		button.add_theme_color_override("icon_normal_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("icon_pressed_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("font_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("font_pressed_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_stylebox_override("normal",
-			Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
-	else:
-		button.add_theme_color_override("icon_normal_color", Kit.TEXT_MUTED)
-		button.add_theme_color_override("font_color", Kit.TEXT_MUTED)
-		button.add_theme_stylebox_override("normal",
-			Kit.flat_style(Color(0, 0, 0, 0), Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
+	_assign_button.disabled = not enabled
+	_assign_button.tooltip_text = (reason if reason != "" else "Select a segment first") \
+		if not enabled else "Assign graph"
 
 
 ## The clip transport is disabled while the sequence clock owns time. The
@@ -1487,13 +1732,11 @@ func _refresh_transport(time: float, playing: bool) -> void:
 	if doc == null:
 		return
 	_time_button.text = doc.format_timecode(time)
-	_fps_button.text = "%d fps" % doc.fps
 	_play_button.icon = Kit.icon_texture("pause" if playing else "play")
 	_play_button.set_meta("action_id", "pause" if playing else "play")
 	_play_button.set_meta("action_icon", "pause" if playing else "play")
 	_sync_play_control()
-	var has_key := _selected_index >= 0 and _selected_data_id == doc.selected_id
-	_delete_button.disabled = not has_key
+	_sync_assign_state()
 	_sync_duration_row()
 
 
@@ -1513,6 +1756,8 @@ func _on_selection_changed(_id: String) -> void:
 		_segment_graph.clear_selection()
 	_sync_header_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
+	_notify_selection_changed()
 	if _sheet != null:
 		_sheet.queue_redraw()
 
@@ -1547,16 +1792,18 @@ func _on_keyframes_changed(_id: String) -> void:
 			_segment_graph.set_selection(_selected_span)
 	_sync_header_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
+	_notify_selection_changed()
 	if _sheet != null:
 		_sheet.queue_redraw()
 
 
 func _on_scene_changed() -> void:
-	_sync_flag_states()
 	if _segment_graph != null:
 		_segment_graph.refresh()
 	_sync_header_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
 	if _sheet != null:
 		_sheet.queue_redraw()
 
@@ -1570,6 +1817,8 @@ func _on_active_clip_changed(_id: String) -> void:
 		_segment_graph.clear_selection()
 	_sync_header_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
+	_notify_selection_changed()
 	if _sheet != null:
 		_sheet.queue_redraw()
 
@@ -1593,18 +1842,26 @@ func _on_play() -> void:
 		doc.toggle_play()
 
 
-func _on_loop_toggled(enabled: bool) -> void:
-	if _sync_flags or doc == null:
+## The Scene top strip owns loop and snap now. These keep the document as the
+## single source of truth and let the strip mirror the real state.
+func toggle_loop() -> void:
+	if doc == null:
 		return
-	doc.set_loop(enabled)
-	_style_flag_button(_loop_button, enabled)
+	doc.set_loop(not doc.loop)
 
 
-func _on_snap_toggled(enabled: bool) -> void:
-	if _sync_flags or doc == null:
+func loop_enabled() -> bool:
+	return doc != null and doc.loop
+
+
+func toggle_snap() -> void:
+	if doc == null:
 		return
-	doc.set_snap(enabled)
-	_style_flag_button(_snap_button, enabled)
+	doc.set_snap(not doc.snap)
+
+
+func snap_enabled() -> bool:
+	return doc != null and doc.snap
 
 
 func _on_key_all() -> void:
@@ -1629,6 +1886,7 @@ func _on_delete_key() -> void:
 	doc.delete_key(doc.selected_id, _selected_channel, _selected_index)
 	_selected_index = -1
 	_selected_data_id = ""
+	_notify_selection_changed()
 	_refresh_transport(doc.current_time, doc.is_playing)
 	notice.emit("Key deleted at " + old_time)
 	if _sheet != null:
@@ -1764,6 +2022,10 @@ func scrollbar_track_rect() -> Rect2:
 func _scrollbar_hidden() -> bool:
 	if doc == null or _sheet == null or not _sheet.is_visible_in_tree():
 		return true
+	# The bottom strip has one 44 dp row per channel and no ruler or scroll
+	# track: a thumb over the rows would steal real graph taps.
+	if _strip_mode:
+		return true
 	return false
 
 
@@ -1815,12 +2077,38 @@ func scrollbar_owns_press(pos: Vector2) -> bool:
 # -------------------------------------------------------------------------
 
 func _geometry(canvas: Control) -> void:
-	_ruler_h = DOPE_RULER_H
 	_label_width = 92.0 if canvas.size.x < 500.0 else 112.0
-	var available_h := maxf(60.0, canvas.size.y - _ruler_h - 6.0)
-	_row_h = clampf(available_h / 3.0, 20.0, 34.0)
+	var rows := _visible_channels()
+	if _strip_mode:
+		_ruler_h = 0.0
+		var strip_available := maxf(1.0, canvas.size.y - 6.0)
+		_row_h = maxf(1.0, strip_available / float(rows.size()))
+	elif _dope_only:
+		_ruler_h = _ruler_height()
+		var body := maxf(1.0, canvas.size.y - _ruler_h)
+		_row_h = maxf(1.0, body / float(rows.size()))
+	else:
+		_ruler_h = DOPE_RULER_H
+		var available_h := maxf(60.0, canvas.size.y - _ruler_h - 6.0)
+		_row_h = clampf(available_h / 3.0, 20.0, 34.0)
 	_grid_left = _label_width + 6.0
 	_grid_width = maxf(20.0, canvas.size.x - _grid_left - 8.0)
+
+
+## The Scene band and the Graph strip show one channel at a time. A standalone
+## Timeline keeps the full transform sheet.
+func _visible_channels() -> Array:
+	if _strip_mode or _dope_only:
+		return [_visible_channel]
+	return doc.CHANNELS if doc != null else ["position", "rotation", "scale"]
+
+
+func _ruler_height() -> float:
+	if _strip_mode:
+		return 0.0
+	if _dope_only:
+		return minf(DOPE_RULER_H, 32.0)
+	return DOPE_RULER_H
 
 
 func _time_to_x(time: float, _canvas: Control) -> float:
@@ -1839,33 +2127,36 @@ func _draw_sheet(canvas: Control) -> void:
 	var w := canvas.size.x
 	var h := canvas.size.y
 	canvas.draw_rect(Rect2(0, 0, w, h), Kit.SURFACE)
-	canvas.draw_rect(Rect2(0, 0, w, _ruler_h), Kit.SURFACE_2)
 	canvas.draw_line(Vector2(_label_width, 0), Vector2(_label_width, h), Kit.BORDER_SOFT, 1.0)
-	canvas.draw_line(Vector2(0, _ruler_h), Vector2(w, _ruler_h), Kit.BORDER_SOFT, 1.0)
-	canvas.draw_string(Kit.font_for(600), Vector2(12, 27), "CHANNELS",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	if not _strip_mode:
+		canvas.draw_rect(Rect2(0, 0, w, _ruler_h), Kit.SURFACE_2)
+		canvas.draw_line(Vector2(0, _ruler_h), Vector2(w, _ruler_h), Kit.BORDER_SOFT, 1.0)
+		if not _dope_only:
+			canvas.draw_string(Kit.font_for(600), Vector2(12, 27), "CHANNELS",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 
 	if doc == null:
 		return
 
-	var major := _major_step()
-	# Ticks span the visible window, not the whole duration: a zoomed window
-	# still gets labels at the right times without drawing off-canvas.
-	var first_tick := floorf(viewport_start() / major) * major
-	var tick := first_tick
-	while tick <= viewport_end() + 0.001:
-		if tick >= -0.001 and tick <= doc.duration + 0.001:
-			var x := _time_to_x(tick, canvas)
-			canvas.draw_line(Vector2(x, 0), Vector2(x, h),
-				Kit.BORDER_SOFT * Color(1, 1, 1, 0.55), 1.0)
-			if x < w - 26.0:
-				var label := "%.1fs" % tick if major < 1.0 else "%ds" % int(round(tick))
-				canvas.draw_string(Kit.font_mono, Vector2(x + 3, 27), label,
-					HORIZONTAL_ALIGNMENT_LEFT, -1, Kit.TYPE_RULER, Kit.TEXT_MUTED)
-		tick += major
+	if not _strip_mode:
+		var major := _major_step()
+		# Ticks span the visible window, not the whole duration: a zoomed window
+		# still gets labels at the right times without drawing off-canvas.
+		var first_tick := floorf(viewport_start() / major) * major
+		var tick := first_tick
+		while tick <= viewport_end() + 0.001:
+			if tick >= -0.001 and tick <= doc.duration + 0.001:
+				var x := _time_to_x(tick, canvas)
+				canvas.draw_line(Vector2(x, 0), Vector2(x, h),
+					Kit.BORDER_SOFT * Color(1, 1, 1, 0.55), 1.0)
+				if x < w - 26.0:
+					var label := "%.1fs" % tick if major < 1.0 else "%ds" % int(round(tick))
+					canvas.draw_string(Kit.font_mono, Vector2(x + 3, 27), label,
+						HORIZONTAL_ALIGNMENT_LEFT, -1, Kit.TYPE_RULER, Kit.TEXT_MUTED)
+			tick += major
 
 	var row_top := _ruler_h
-	var channels: Array = doc.CHANNELS
+	var channels: Array = _visible_channels()
 	for ci in range(channels.size()):
 		var channel := str(channels[ci])
 		var top := row_top + float(ci) * _row_h
@@ -1953,7 +2244,7 @@ func _draw_selected_band(canvas: Control, row_top: float, w: float) -> void:
 	var right := minf(w, maxf(x0, x1))
 	if right <= left:
 		return
-	var height := _row_h * float(doc.CHANNELS.size())
+	var height := _row_h * float(_visible_channels().size())
 	canvas.draw_rect(Rect2(left, row_top, right - left, height), Kit.TIME_DARK)
 
 
@@ -1998,6 +2289,9 @@ func set_channel(channel: String) -> void:
 		return
 	var changed := channel != _selected_channel
 	_selected_channel = channel
+	if _visible_channel != channel:
+		# Presentation preference only; `set_visible_channel()` persists it.
+		_visible_channel = channel
 	_selected_index = -1
 	_selected_data_id = ""
 	_selected_span = {}
@@ -2010,14 +2304,71 @@ func set_channel(channel: String) -> void:
 		_segment_graph.clear_selection()
 	_sync_header_state()
 	_refresh_transport(doc.current_time, doc.is_playing)
+	_sync_drop_availability()
 	if _sheet != null:
 		_sheet.queue_redraw()
+	_notify_selection_changed()
 	if changed:
 		channel_selected.emit(channel)
 
 
 func channel() -> String:
 	return _selected_channel
+
+
+## The one row the Scene band and the Graph strip show. The standalone Timeline
+## keeps all three rows, so this is presentation state, not a document channel.
+func visible_channel() -> String:
+	return _visible_channel
+
+
+func visible_channel_count() -> int:
+	return _visible_channels().size()
+
+
+func set_visible_channel(channel: String) -> void:
+	if doc == null or not (channel in doc.CHANNELS):
+		return
+	if _visible_channel == channel:
+		return
+	_visible_channel = channel
+	Prefs.set_value("ui.timeline.channel", channel)
+	set_channel(channel)
+
+
+func _coerced_visible_channel(value: Variant) -> String:
+	var text := str(value)
+	var channels: Array = doc.CHANNELS if doc != null \
+		else ["position", "rotation", "scale"]
+	return text if text in channels else "position"
+
+
+## True when this Timeline contributes the one visible transport row. The
+## expanded Scene and the Graph strip do; a hidden Scene Timeline does not.
+func transport_row_visible() -> bool:
+	return _strip_mode or is_visible_in_tree()
+
+
+func graph_header_visible() -> bool:
+	var header := graph_header()
+	return header != null and header.is_visible_in_tree()
+
+
+## Delete is only meaningful with a key selected on the active object/channel.
+func can_delete_key() -> bool:
+	return doc != null and _selected_index >= 0 \
+		and _selected_data_id == doc.selected_id
+
+
+func delete_selected_key() -> void:
+	if can_delete_key():
+		_on_delete_key()
+
+
+## The top strip steps the selected segment without the pane-header buttons.
+func step_segment(direction: int) -> void:
+	_step_segment(-1 if direction < 0 else 1)
+
 
 # -------------------------------------------------------------------------
 # Dope sheet interaction
@@ -2184,10 +2535,11 @@ func _press_sheet(pos: Vector2, canvas: Control) -> void:
 		return
 	if pos.y <= _ruler_h or pos.x < _label_width:
 		if pos.y > _ruler_h and pos.x < _label_width:
+			var rows := _visible_channels()
 			var ci := int(floor((pos.y - _ruler_h) / maxf(1.0, _row_h)))
-			if ci >= 0 and ci < doc.CHANNELS.size():
+			if ci >= 0 and ci < rows.size():
 				# The full 44 dp channel row is the target, not just the label.
-				set_channel(str(doc.CHANNELS[ci]))
+				set_channel(str(rows[ci]))
 			return
 		_scrubbing = true
 		if doc.is_playing:
@@ -2206,14 +2558,17 @@ func _press_sheet(pos: Vector2, canvas: Control) -> void:
 		_selected_data_id = doc.selected_id
 		_dragging_key = true
 		doc.begin_edit("Retime key")
+		_notify_selection_changed()
 		_refresh_transport(doc.current_time, doc.is_playing)
 		canvas.queue_redraw()
 		return
+	var rows := _visible_channels()
 	var ci := int(floor((pos.y - _ruler_h) / maxf(1.0, _row_h)))
-	if ci >= 0 and ci < doc.CHANNELS.size():
-		set_channel(str(doc.CHANNELS[ci]))
+	if ci >= 0 and ci < rows.size():
+		set_channel(str(rows[ci]))
 	select_span_at_time(time)
 	_selected_index = -1
+	_notify_selection_changed()
 	_refresh_transport(doc.current_time, doc.is_playing)
 	_scrubbing = true
 	if doc.is_playing:
@@ -2273,6 +2628,7 @@ func _restore_selection(index: int, data_id: String, channel: String) -> void:
 	_selected_index = index
 	_selected_data_id = data_id
 	_selected_channel = channel
+	_notify_selection_changed()
 	_refresh_transport(doc.current_time, doc.is_playing)
 	if _sheet != null:
 		_sheet.queue_redraw()

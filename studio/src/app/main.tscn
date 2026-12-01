@@ -1,6 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://src/app/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_theme_applier.gd" id="2_basalt_applier"]
+[ext_resource type="Resource" path="res://src/ui/basalt_kinema.tres" id="3_basalt_kinema"]
 
 [node name="Kinema" type="Control"]
 layout_mode = 3
@@ -10,3 +12,9 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_main")
+
+[node name="Basalt" type="Node" parent="."]
+script = ExtResource("2_basalt_applier")
+preset = ExtResource("3_basalt_kinema")
+apply_in_editor = true
+density = -2

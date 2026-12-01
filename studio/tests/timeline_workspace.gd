@@ -22,6 +22,7 @@ func _check(condition: bool, message: String) -> void:
 
 
 func _ready() -> void:
+	Prefs.set_value("ui.timeline.channel", "position")
 	_tmp_dir = ProjectSettings.globalize_path("user://timeline_workspace_tests")
 	_rmrf(_tmp_dir)
 	DirAccess.make_dir_recursive_absolute(_tmp_dir)
@@ -30,6 +31,7 @@ func _ready() -> void:
 	await _test_apply_key_edits()
 	await _test_bake_curve_segment()
 	await _test_timeline_channel_signal()
+	await _test_timeline_strip_mode()
 	await _test_timeline_workspace()
 	_finish()
 
@@ -326,6 +328,9 @@ func _test_timeline_channel_signal() -> void:
 # -------------------------------------------------------------------------
 
 func _test_timeline_workspace() -> void:
+	# The strip test above leaves the visible-channel pref on scale; isolate this
+	# workspace scenario so the default-channel contract is real.
+	Prefs.set_value("ui.timeline.channel", "position")
 	var original_window := get_window().size
 	var packed: PackedScene = load("res://src/app/main.tscn")
 	var main: Control = packed.instantiate()
@@ -342,7 +347,7 @@ func _test_timeline_workspace() -> void:
 	for _i in 5:
 		await get_tree().process_frame
 	var editor = main._editor
-	_check(editor != null, "the editor opens for the Animate workspace suite")
+	_check(editor != null, "the editor opens for the Scene timeline suite")
 	if editor == null:
 		main.queue_free()
 		get_window().size = original_window
@@ -350,102 +355,307 @@ func _test_timeline_workspace() -> void:
 		return
 	editor._overlay.clear_toast()
 
-	editor.set_workspace("animate")
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_check(editor.workspace() == "animate", "set_workspace opens the Animate workspace")
-	_check(editor._animate_pane.visible, "the Animate pane is visible")
-	_check(editor._timeline.get_parent() == editor._animate_pane,
-		"the Timeline is mounted in the Animate pane")
-	_check(editor._animate_pane.get_index() > editor._stage_host.get_index(),
-		"the Animate pane sits below the stage in the centre column")
-	_check(not editor._stage_host.visible
-		or editor._stage_host.get_global_rect().end.y <=
-			editor._animate_pane.get_global_rect().position.y + 0.5,
-		"the Animate pane never covers the stage")
-	_check(not editor._transport_bar.visible,
-		"the shared stage transport yields to the Timeline transport")
+	var doc = editor.doc
+	var object_id: String = doc.selected_id
+	if object_id == "":
+		object_id = doc.add_primitive("cube")
+	doc.set_selection(object_id)
+	_check(object_id != "", "the Scene timeline suite has a selected object")
+	doc.apply_key_edits(object_id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(1, 0, 0)},
+		{"index": -1, "time": 2.0, "value": Vector3(2, 0, 0)},
+	], "Seed shallow timeline keys")
 
-	var transport: Control = editor._timeline.transport_panel()
-	_check(transport != null and editor._animate_pane.is_ancestor_of(transport),
-		"the Timeline transport lives inside the Animate pane")
-	var visible_buttons := 0
-	for node in transport.find_children("*", "BaseButton", true, false):
+	editor.set_workspace("scene")
+	editor._set_timeline_expanded(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var timeline = editor._timeline
+	var expected_band := clampf(editor._scene_workspace.size.y * 0.30, 120.0, 180.0)
+	_check(absf(editor._scene_workspace.timeline_mount().size.y
+		- expected_band) <= 1.0,
+		"the expanded Scene band is the shallow 30% clamp")
+	_check(timeline.visible_channel_count() == 1,
+		"Scene shows exactly one channel row")
+	_check(timeline.visible_channel() == "position",
+		"Position is the default visible channel")
+	_check(not timeline.graph_header_visible(),
+		"the Cube · Position / Ease/Value/Speed/Key header is gone in Scene")
+	_check(absf(timeline.size.y - expected_band) <= 1.0,
+		"the expanded timeline stays shallow")
+	_check(not editor._transport_bar.visible,
+		"the shell transport bar hides while the timeline is expanded")
+	_check(timeline.transport_row_visible(),
+		"the timeline's own transport row is the only transport")
+	_check(timeline.skip_button() != null and timeline.assign_button() != null,
+		"the one transport keeps skip and Assign graph")
+	var transport_actions: Array[String] = []
+	for node in timeline.transport_panel().find_children(
+			"*", "BaseButton", true, false):
+		transport_actions.append(str(node.get_meta("action_id", "")))
+	_check(not ("fps" in transport_actions)
+		and not ("trash-2" in transport_actions),
+		"FPS and delete moved out of the timeline transport")
+	_check(not ("repeat" in transport_actions)
+		and not ("magnet" in transport_actions),
+		"loop and snap moved to the top strip")
+	var visible_transport_buttons := 0
+	for node in timeline.transport_panel().find_children(
+			"*", "BaseButton", true, false):
 		var button := node as BaseButton
 		if button == null or not button.is_visible_in_tree():
 			continue
-		visible_buttons += 1
-		_check(button.custom_minimum_size.x >= 43.5 and button.custom_minimum_size.y >= 43.5,
-			"the Animate transport keeps a 44 dp target: %s" % str(button.name))
-	_check(visible_buttons >= 5, "the Animate transport exposes its core controls")
+		visible_transport_buttons += 1
+		_check(button.custom_minimum_size.x >= 43.5
+			and button.custom_minimum_size.y >= 43.5,
+			"the one Scene transport keeps a 44 dp target: %s" % str(button.name))
+	_check(visible_transport_buttons >= 5,
+		"the one Scene transport exposes its core controls")
 
-	# The pane drives the same document and Timeline state the shell shows.
-	var doc = editor.doc
-	if doc.selected_id == "":
-		doc.add_primitive("cube")
-	var object_id: String = doc.selected_id
-	_check(object_id != "", "the Animate workspace has a selected object")
-	doc.apply_key_edits(object_id, "position", [
-		{"index": -1, "time": 0.0, "value": Vector3(0, 0, 0)},
-		{"index": -1, "time": 1.0, "value": Vector3(1, 0, 0)},
-		{"index": -1, "time": 2.0, "value": Vector3(2, 0, 0)},
-	], "Seed workspace keys")
-	editor._timeline.set_mode("dope")
-	editor._timeline.set_channel("position")
-	await get_tree().process_frame
-	_check(editor._timeline.sheet_visible(), "the Timeline sheet is open in the pane")
-	_check(editor._timeline.mode() == "dope", "the pane keeps the dope sheet mode")
-	_check(editor._timeline.channel() == "position", "the pane tracks the active channel")
-	editor._timeline.set_channel("scale")
-	await get_tree().process_frame
-	_check(editor._timeline.channel() == "scale",
-		"the pane still follows a channel change")
-	editor._timeline.set_channel("position")
+	# The shallow band is a dope-only surface: no pane header, graph header,
+	# segment label or Dope/Graph tabs may appear at any width.
+	_check(not timeline.pane_header().visible, "the Scene pane header is hidden")
+	_check(not timeline.graph_header().visible, "the Scene graph header is hidden")
+	_check(not timeline._segment_label.visible,
+		"the Scene segment label is hidden")
+	_check(not timeline._dope_tab.visible and not timeline._graph_tab.visible,
+		"the Scene Dope/Graph tabs are hidden")
+	var header_text_visible := false
+	for label in timeline.find_children("*", "Label", true, false):
+		var text := str(label.text)
+		if not label.is_visible_in_tree():
+			continue
+		if text.contains(" · ") or text.contains("Ease") \
+				or text.contains("Value") or text.contains("Speed"):
+			header_text_visible = true
+	_check(not header_text_visible,
+		"no Cube · Position or Ease/Value/Speed label is visible in Scene")
+	timeline.set_available_width(360.0)
+	timeline.size = Vector2(360.0, expected_band)
+	timeline._refresh_layout()
+	_check(not timeline.pane_header().visible
+		and not timeline.graph_header().visible
+		and not timeline._segment_label.visible,
+		"the headers stay hidden at a 360 dp Scene width")
+	timeline.set_available_width(915.0)
+	timeline.size = Vector2(915.0, expected_band)
+	timeline._refresh_layout()
 
-	# The 44 dp pane transport replaces the removed compact start/end pair.
-	var transport_panel: Control = editor._timeline.transport_panel()
-	var pane_header: Control = editor._timeline.pane_header()
-	_check(transport_panel.size.y >= 43.5, "the Animate transport is 44 dp")
-	_check(pane_header.size.y >= 43.5, "the Animate pane header is 44 dp")
-	_check(editor._timeline.clip_selector() != null,
-		"the pane header owns the clip selector")
-	_check(editor._timeline.fps_button() != null, "the transport owns the fps chip")
-	_check(editor._timeline.delete_key_button() != null,
-		"the transport owns delete key")
-	_check(editor._timeline.fit_button() != null, "the transport owns fit")
-	editor._timeline.set_time_view(0.0, 0.25)
-	editor._timeline.fit_button().pressed.emit()
-	_check(absf(editor._timeline.viewport_end() - doc.duration) < 0.01,
-		"the transport fit button restores the whole clip view")
-	editor._timeline.set_mode("graph")
-	_check(editor._timeline.mode() == "graph" and not editor._timeline.dope_sheet_visible(),
-		"the pane header Graph tab shows the segment graph")
-	editor._timeline.dope_tab().pressed.emit()
-	_check(editor._timeline.mode() == "dope" and editor._timeline.dope_sheet_visible(),
-		"the pane header Dope tab restores the dope sheet")
-	var time_requests: Array[String] = []
-	var on_time := func() -> void: time_requests.append("time")
-	editor._timeline.time_entry_requested.connect(on_time)
-	editor._timeline.time_button().pressed.emit()
-	_check(time_requests == ["time"],
-		"the pane timecode asks the editor for the shared time sheet")
-	editor._timeline.time_entry_requested.disconnect(on_time)
-	editor._timeline.play_button().pressed.emit()
-	await get_tree().process_frame
-	_check(doc.is_playing, "the pane transport play button starts playback")
-	editor._timeline.play_button().pressed.emit()
-	await get_tree().process_frame
-	_check(not doc.is_playing, "the pane transport play button pauses playback")
+	# The single row fills the real sheet body: no 20 dp floor, 34 dp cap or
+	# 60 dp minimum.
+	timeline._geometry(timeline._sheet)
+	_check(timeline._ruler_h <= 32.0, "the dope-only ruler stays at most 32 dp")
+	var row_span: Dictionary = timeline.span_at_row(Vector2(
+		timeline._grid_left + 20.0, timeline._ruler_h + timeline._row_h * 0.5))
+	_check(not row_span.is_empty()
+		and str(row_span.get("channel", "")) == timeline.visible_channel(),
+		"span_at_row resolves only the visible channel row")
+	var outside_span: Dictionary = timeline.span_at_row(Vector2(
+		timeline._grid_left + 20.0, timeline._ruler_h + timeline._row_h * 1.5))
+	_check(outside_span.is_empty(),
+		"there is no second channel row in Scene")
+	var key_hits_on_visible := true
+	for hit in timeline._key_hits:
+		if str(hit.get("channel", "")) != timeline.visible_channel():
+			key_hits_on_visible = false
+	_check(key_hits_on_visible, "key hit rects use the visible channel")
 
-	# A non-animate workspace releases the pane and restores the shared bar.
-	editor.set_workspace("scene")
+	var rotation_action: Button = editor._context_bar.action_button("channel_rotation")
+	_check(rotation_action != null,
+		"the tool strip exposes the channel switcher")
+	rotation_action.pressed.emit()
 	await get_tree().process_frame
-	_check(not editor._animate_pane.visible, "Scene hides the Animate pane")
-	_check(editor._transport_bar.visible, "Scene restores the shared transport")
-	if doc.is_playing:
-		doc.pause()
+	_check(timeline.visible_channel() == "rotation",
+		"the channel switches quickly")
+	_check(Prefs.get_value("ui.timeline.channel") == "rotation",
+		"the channel choice persists")
+	editor._context_bar.action_button("channel_position").pressed.emit()
+	await get_tree().process_frame
+	_check(timeline.visible_channel() == "position",
+		"the channel switcher restores the previous channel")
+	timeline.set_dope_only(true)
+	_check(timeline._sheet.custom_minimum_size.y == 0.0,
+		"dope-only zeroes the sheet minimum")
+	timeline.set_strip_mode(true)
+	timeline.set_strip_mode(false)
+	_check(timeline._sheet.custom_minimum_size.y == 0.0,
+		"leaving strip mode while dope-only keeps the sheet minimum at zero")
+	timeline.set_dope_only(false)
+	_check(absf(timeline._sheet.custom_minimum_size.y - 96.0) <= 0.01,
+		"leaving dope-only restores the 96 dp sheet minimum")
+	timeline.set_dope_only(true)
+	timeline.set_mode("graph")
+	_check(timeline.mode() == "dope" and not timeline.graph_header_visible(),
+		"dope-only Scene refuses graph mode and keeps its header hidden")
+
+	# Every moved control lives in the Scene tool strip and calls the same real
+	# Timeline/Document operation.
+	var top_strip_ids := ["channel_position", "channel_rotation", "channel_scale",
+		"loop", "snap", "delete_key", "fit", "clip", "prev_segment",
+		"next_segment", "fps", "duration"]
+	for id in top_strip_ids:
+		var action: Button = editor._context_bar.action_button(id)
+		_check(action != null, "the Scene tool strip exposes %s" % id)
+		if id != "fps" and id != "duration":
+			_check(action != null and action.text.is_empty(),
+				"%s is icon-only" % id)
+	timeline.set_visible_channel("position")
+	timeline.set_time_view(0.0, 0.25)
+	editor._context_bar.action_button("fit").pressed.emit()
+	_check(absf(timeline.viewport_end() - doc.duration) < 0.01,
+		"the top-strip fit restores the whole clip view")
+
+	timeline.select_span_at_time(0.5)
+	await get_tree().process_frame
+	editor._sync_context_state()
+	var next_action: Button = editor._context_bar.action_button("next_segment")
+	var prev_action: Button = editor._context_bar.action_button("prev_segment")
+	_check(not next_action.disabled, "next segment enables on a real span")
+	next_action.pressed.emit()
+	await get_tree().process_frame
+	_check(absf(float(timeline.selected_span().get("start", -1.0)) - 1.0) <= 0.001,
+		"the top-strip next segment steps to the next interval")
+	prev_action.pressed.emit()
+	await get_tree().process_frame
+	_check(absf(float(timeline.selected_span().get("start", -1.0))) <= 0.001,
+		"the top-strip previous segment steps back")
+
+	var clip_action: Button = editor._context_bar.action_button("clip")
+	clip_action.pressed.emit()
+	await get_tree().process_frame
+	var clip_menu: PopupMenu = _popup_child(clip_action)
+	_check(clip_menu != null and clip_menu.item_count > 0,
+		"the top-strip clip action opens the clip/layer menu")
+	if clip_menu != null:
+		clip_menu.queue_free()
+
+	var fps_action: Button = editor._context_bar.action_button("fps")
+	fps_action.pressed.emit()
+	await get_tree().process_frame
+	var fps_menu: PopupMenu = _popup_child(fps_action)
+	_check(fps_menu != null and fps_menu.item_count == 4,
+		"the top-strip FPS action opens the rate menu")
+	if fps_menu != null:
+		fps_menu.id_pressed.emit(30)
+		await get_tree().process_frame
+	_check(doc.fps == 30 and timeline.fps_text() == "30 fps",
+		"the top-strip FPS action updates the real document rate")
+	_check(fps_action.text == "30 fps",
+		"the FPS action shows the live rate text")
+
+	var loop_action: Button = editor._context_bar.action_button("loop")
+	var snap_action: Button = editor._context_bar.action_button("snap")
+	var loop_before: bool = doc.loop
+	var snap_before: bool = doc.snap
+	loop_action.pressed.emit()
+	await get_tree().process_frame
+	_check(doc.loop != loop_before and loop_action.button_pressed == doc.loop,
+		"the top-strip loop toggles and marks the document state")
+	snap_action.pressed.emit()
+	await get_tree().process_frame
+	_check(doc.snap != snap_before and snap_action.button_pressed == doc.snap,
+		"the top-strip snap toggles and marks the document state")
+	loop_action.pressed.emit()
+	snap_action.pressed.emit()
+	await get_tree().process_frame
+	_check(doc.loop == loop_before and doc.snap == snap_before,
+		"the loop and snap toggles restore the document")
+
+	timeline.select_span_at_time(0.5)
+	await get_tree().process_frame
+	editor._sync_context_state()
+	var delete_action: Button = editor._context_bar.action_button("delete_key")
+	_check(timeline.can_delete_key() and not delete_action.disabled,
+		"delete enables only for a selected key")
+	var keys_before: int = doc.get_channel_keys(object_id, "position").size()
+	delete_action.pressed.emit()
+	await get_tree().process_frame
+	_check(doc.get_channel_keys(object_id, "position").size() == keys_before - 1,
+		"the top-strip delete removes the selected key")
+	_check(not timeline.can_delete_key(),
+		"delete disables again after the key is gone")
+
+	# Delete must follow the sheet's real selection, not the span event that is
+	# emitted before a key tap overrides the index (or an empty tap clears it).
+	doc.apply_key_edits(object_id, "rotation", [
+		{"index": -1, "time": 0.5, "value": Quaternion.IDENTITY},
+	], "Seed one rotation key")
+	timeline.set_visible_channel("rotation")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	timeline._geometry(timeline._sheet)
+	var rotation_hit: Dictionary = {}
+	for hit in timeline._key_hits:
+		if str(hit.get("channel", "")) == "rotation":
+			rotation_hit = hit
+			break
+	_check(not rotation_hit.is_empty(), "the one rotation key has a real hit rect")
+	if not rotation_hit.is_empty():
+		var rotation_delete: Button = editor._context_bar.action_button("delete_key")
+		_check(rotation_delete != null and rotation_delete.disabled,
+			"delete starts disabled before the lone-key tap")
+		timeline._press_sheet(rotation_hit["pos"] as Vector2, timeline._sheet)
+		timeline._release_sheet(Vector2.ZERO)
+		await get_tree().process_frame
+		_check(timeline.can_delete_key() and not rotation_delete.disabled,
+			"tapping a lone key enables delete without a manual sync")
+		var empty_pos := Vector2(
+			timeline._time_to_x(2.0, timeline._sheet),
+			timeline._ruler_h + timeline._row_h * 0.5)
+		timeline._press_sheet(empty_pos, timeline._sheet)
+		await get_tree().process_frame
+		_check(not timeline.can_delete_key() and rotation_delete.disabled,
+			"tapping empty dope area disables delete without a manual sync")
+	timeline.set_visible_channel("position")
+	await get_tree().process_frame
+
+	# Duration expands a collapsed band before it opens its real row.
+	editor._set_timeline_expanded(false)
+	await get_tree().process_frame
+	editor._context_bar.action_button("duration").pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(editor._timeline_expanded, "the duration action expands the band")
+	_check(timeline.duration_row_visible(), "the duration action opens its row")
+	_check(timeline.duration_text().contains("s"),
+		"the duration action names the clip length in seconds")
+	_check(editor._context_bar.action_button("duration").text
+		== timeline.duration_text(),
+		"the duration action shows the live clip text")
+	timeline.close_duration_row()
+	await get_tree().process_frame
+
+	editor._set_timeline_expanded(false)
+	await get_tree().process_frame
+	_check(editor._transport_bar.visible
+		and editor._transport_bar.size.y <= 44.5,
+		"collapsing returns the one 44 dp shell transport row")
+	_check(not timeline.visible, "the Timeline node is hidden when collapsed")
+	_check(not timeline.transport_row_visible(),
+		"the hidden Scene Timeline contributes no transport row")
+
+	# The pref restores on a fresh boot and rejects an invalid value.
+	Prefs.set_value("ui.timeline.channel", "rotation")
+	var fresh_doc := _new_doc()
+	var fresh_timeline = TimelineScript.new()
+	add_child(fresh_timeline)
+	await get_tree().process_frame
+	fresh_timeline.setup(fresh_doc)
+	await get_tree().process_frame
+	_check(fresh_timeline.visible_channel() == "rotation",
+		"the visible channel restores from the pref on a fresh Timeline")
+	fresh_timeline.queue_free()
+	fresh_doc.queue_free()
+	await get_tree().process_frame
+	Prefs.set_value("ui.timeline.channel", "nope")
+	_check(Prefs.get_value("ui.timeline.channel") == "position",
+		"an invalid visible channel coerces to position")
+	Prefs.set_value("ui.timeline.channel", "position")
 
 	# Clean up.
+	if doc.is_playing:
+		doc.pause()
 	var project_id: String = doc.project_id
 	editor._leave(false)
 	await get_tree().process_frame
@@ -457,3 +667,170 @@ func _test_timeline_workspace() -> void:
 	get_window().size = original_window
 	for _i in 3:
 		await get_tree().process_frame
+
+
+func _popup_child(anchor: Control) -> PopupMenu:
+	if anchor == null:
+		return null
+	for child in anchor.get_children():
+		if child is PopupMenu:
+			return child
+	return null
+
+
+# -------------------------------------------------------------------------
+# Task 7 — the Graph strip and the reparenting hooks
+# -------------------------------------------------------------------------
+
+func _test_timeline_strip_mode() -> void:
+	var doc := _new_doc()
+	doc.set_fps(30)
+	doc.set_duration(4.0)
+	doc.apply_key_edits(doc.selected_id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(1, 0, 0)},
+		{"index": -1, "time": 2.0, "value": Vector3(2, 0, 0)},
+	], "Seed strip keys")
+	doc.apply_key_edits(doc.selected_id, "scale", [
+		{"index": -1, "time": 0.0, "value": Vector3.ONE},
+		{"index": -1, "time": 1.0, "value": Vector3(2, 2, 2)},
+	], "Seed strip scale keys")
+
+	Prefs.set_value("ui.graph_strip_expanded", false)
+	var timeline = TimelineScript.new()
+	add_child(timeline)
+	await get_tree().process_frame
+	timeline.setup(doc)
+	timeline.size = Vector2(600.0, 240.0)
+	timeline.set_available_width(600.0)
+	await get_tree().process_frame
+
+	# The strip API is the Task 7 seam. Calling a missing method would abort
+	# this function and let the suite report a false PASS, so assert it first.
+	var strip_api := ["set_strip_mode", "strip_mode", "detach_segment_graph",
+		"attach_segment_graph", "strip_expanded", "set_strip_expanded",
+		"span_at_row", "select_span"]
+	for method in strip_api:
+		_check(timeline.has_method(method), "Timeline exposes %s()" % method)
+	if not timeline.has_method("set_strip_mode"):
+		timeline.queue_free()
+		doc.queue_free()
+		await get_tree().process_frame
+		return
+
+	_check(not timeline.strip_mode(), "a fresh timeline is not a strip")
+	_check(not timeline.strip_expanded(), "a fresh strip starts collapsed")
+	_check(timeline.visible_channel_count() == 3,
+		"a standalone non-strip Timeline keeps all three channel rows")
+
+	# Strip mode is a presentation override: it never rewrites the pane mode.
+	timeline.set_mode("graph")
+	_check(timeline.mode() == "graph" and not timeline.dope_sheet_visible(),
+		"the fixture shows the graph body")
+	timeline.set_strip_mode(true)
+	await get_tree().process_frame
+	_check(timeline.mode() == "graph", "the strip mode never rewrites _mode")
+	_check(not timeline.mode_switch_visible(), "the strip hides the Dope/Graph switch")
+	_check(timeline.dope_sheet_visible() and not timeline.segment_graph().visible,
+		"the strip forces the dope body")
+	_check(absf(timeline.custom_minimum_size.y - 44.0) <= 0.1,
+		"the collapsed strip reserves 44 dp")
+	_check(timeline.visible_channel_count() == 1,
+		"the Graph strip shows exactly one channel row")
+	_check(timeline.transport_row_visible(),
+		"the collapsed Graph strip keeps its own 44 dp transport row")
+	timeline.set_strip_expanded(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(timeline.strip_expanded(), "the strip can expand")
+	_check(Prefs.get_value("ui.graph_strip_expanded", false),
+		"the strip expansion persists")
+	_check(absf(timeline.custom_minimum_size.y - 132.0) <= 0.1,
+		"the expanded strip reserves 132 dp")
+	_check(timeline.custom_minimum_size.y >= 131.5,
+		"the expanded strip keeps a real body row")
+	timeline.set_strip_expanded(false)
+	await get_tree().process_frame
+	_check(not Prefs.get_value("ui.graph_strip_expanded", true),
+		"collapsing the strip persists too")
+
+	# Strip geometry drops the ruler and fills the one visible row without the
+	# old touch floor or 3-row division.
+	timeline.set_strip_expanded(true)
+	await get_tree().process_frame
+	timeline._sheet.size = Vector2(600.0, 44.0)
+	timeline._geometry(timeline._sheet)
+	_check(absf(timeline._ruler_h) <= 0.001, "the strip geometry has no ruler")
+	_check(absf(timeline._row_h - 38.0) <= 0.5,
+		"the one strip row fills the 44 dp body minus its 6 dp gutter")
+	timeline.set_visible_channel("scale")
+	_check(timeline.visible_channel() == "scale"
+		and timeline.channel() == "scale",
+		"the strip visible channel drives the active channel")
+	timeline.select_span_at_time(0.5)
+	await get_tree().process_frame
+	timeline._geometry(timeline._sheet)
+	var row_span: Dictionary = timeline.span_at_row(
+		Vector2(timeline._grid_left + 20.0, timeline._row_h * 0.5))
+	_check(not row_span.is_empty(), "a strip row hit resolves the real segment")
+	_check(str(row_span.get("channel", "")) == "scale",
+		"the strip row hit maps to the visible scale channel")
+	_check(absf(float(row_span.get("start", -1.0))) <= 0.001
+		and absf(float(row_span.get("end", -1.0)) - 1.0) <= 0.001,
+		"the strip row hit carries the real segment bounds")
+	var outside: Dictionary = timeline.span_at_row(
+		Vector2(timeline._grid_left + 20.0, timeline._row_h * 1.5))
+	_check(outside.is_empty(), "a position outside the one row resolves nothing")
+	var label_hit: Dictionary = timeline.span_at_row(Vector2(4.0, timeline._row_h * 0.5))
+	_check(label_hit.is_empty(), "the label column is not a graph row hit")
+
+	# Leaving strip mode restores the real pane body and all three rows, while
+	# the visible channel and its scale segment mapping survive.
+	timeline.set_strip_mode(false)
+	await get_tree().process_frame
+	timeline.size = Vector2(600.0, 240.0)
+	timeline._sheet.size = Vector2(600.0, 240.0)
+	await get_tree().process_frame
+	timeline._geometry(timeline._sheet)
+	_check(not timeline.strip_mode(), "strip mode turns off")
+	_check(timeline.mode() == "graph" and timeline.segment_graph().visible,
+		"leaving the strip restores the graph body")
+	_check(absf(timeline._ruler_h - TimelineScript.DOPE_RULER_H) <= 0.001,
+		"the normal geometry restores the dope ruler")
+	_check(timeline.visible_channel_count() == 3,
+		"leaving the strip restores the standalone three rows")
+	_check(timeline.visible_channel() == "scale" and timeline.channel() == "scale",
+		"leaving the strip keeps the chosen visible channel")
+	var scale_row: Dictionary = timeline.span_at_row(Vector2(
+		timeline._grid_left + 20.0,
+		timeline._ruler_h + timeline._row_h * 2.5))
+	_check(not scale_row.is_empty()
+		and str(scale_row.get("channel", "")) == "scale",
+		"the third standalone row still maps to the scale segment")
+
+	# Detach never frees or touches visibility; attach governs it again.
+	timeline.set_mode("graph")
+	timeline._sync_body_visibility()
+	var graph = timeline.segment_graph()
+	var graph_id: int = graph.get_instance_id()
+	var detached: Control = timeline.detach_segment_graph()
+	_check(detached != null and detached.get_instance_id() == graph_id,
+		"detach returns the same SegmentGraph")
+	_check(graph.get_parent() == null, "detach unparents without freeing")
+	graph.visible = false
+	timeline._sync_body_visibility()
+	_check(not graph.visible, "a detached SegmentGraph is never re-shown")
+	timeline.attach_segment_graph()
+	_check(graph.get_parent() == timeline, "attach restores the same parent")
+	_check(timeline.get_children()[timeline.get_child_count() - 1] == graph,
+		"attach re-adds the graph last")
+	timeline._sync_body_visibility()
+	_check(graph.visible, "attach lets the Timeline govern visibility again")
+	timeline.detach_segment_graph()
+	_check(is_instance_valid(graph) and graph.get_instance_id() == graph_id,
+		"the detached graph stays alive")
+	timeline.attach_segment_graph()
+
+	timeline.queue_free()
+	doc.queue_free()
+	await get_tree().process_frame

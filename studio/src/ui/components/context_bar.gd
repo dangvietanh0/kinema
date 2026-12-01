@@ -1,15 +1,17 @@
 extends PanelContainer
 ## The context row: one workspace's actions, ordered by priority.
 ##
-## The row never scrolls. When the declared actions do not fit it keeps the
-## highest-priority ones and moves the rest into a `more` popup. Every button
-## carries `action_id`/`action_icon` metadata so the icon-contract test can read
-## what the user actually sees.
+## In the shell this is the scrolling tool half of the merged top row. On its
+## own it can still collapse into a `more` popup when the declared actions do
+## not fit; every button carries `action_id`/`action_icon` metadata so the
+## icon-contract test can read what the user actually sees.
 
 signal action_requested(action_id: String)
 
 const HEIGHT_TOUCH := 44
-const HEIGHT_DESKTOP := 36
+## The context bar is the tool half of the merged top row, so its desktop
+## height matches the 32 dp workspace bar.
+const HEIGHT_DESKTOP := 32
 const PAD := 4
 const GAP := 4
 const DEFAULT_TEXT_WIDTH := 96.0
@@ -27,28 +29,49 @@ var _hidden_order: Array[String] = []
 
 func _ready() -> void:
 	add_theme_constant_override("separation", 0)
-	_build()
+	_ensure_built()
+	_bind()
 	_apply_mode()
 
 
-func _build() -> void:
-	_row = HBoxContainer.new()
-	_row.add_theme_constant_override("separation", GAP)
-	add_child(_row)
+## The authored scene supplies the row and the More host. A direct
+## `Script.new()` builds the same structure so the contract never depends on
+## which path mounted the bar.
+func _ensure_built() -> void:
+	_row = get_node_or_null("%Row") as HBoxContainer
+	if _row == null:
+		_row = HBoxContainer.new()
+		_row.name = "Row"
+		_row.unique_name_in_owner = true
+		_row.add_theme_constant_override("separation", GAP)
+		add_child(_row)
 
-	_more_button = Kit.icon_button("ellipsis-vertical", "More actions")
+	_more_button = get_node_or_null("%More") as Button
+	if _more_button == null:
+		_more_button = Kit.icon_button("ellipsis-vertical", "More actions")
+		_more_button.name = "More"
+		_more_button.unique_name_in_owner = true
+		_row.add_child(_more_button)
+	else:
+		# The authored scene supplies a bare Button; apply the same icon and
+		# icon-button styling the construction path gets.
+		Kit.style_icon_button(_more_button, "ellipsis-vertical")
 	_more_button.set_meta("action_id", "more")
 	_more_button.set_meta("action_icon", "ellipsis-vertical")
 	_more_button.set_meta("is_text", false)
 	_more_button.tooltip_text = "More actions"
 	_more_button.visible = false
-	_more_button.pressed.connect(_show_more)
-	_row.add_child(_more_button)
+	if not _more_button.pressed.is_connected(_show_more):
+		_more_button.pressed.connect(_show_more)
 	_buttons["more"] = _more_button
 
-	_popup = PopupMenu.new()
-	_popup.id_pressed.connect(_on_popup_id)
-	add_child(_popup)
+
+func _bind() -> void:
+	if _popup == null:
+		_popup = PopupMenu.new()
+		_popup.name = "MoreMenu"
+		_popup.id_pressed.connect(_on_popup_id)
+		add_child(_popup)
 
 
 func set_layout_mode(mode: String) -> void:

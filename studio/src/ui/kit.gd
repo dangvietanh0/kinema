@@ -441,26 +441,32 @@ func icon(icon_name: String, color: Color = TEXT_MUTED, size: int = 18) -> Textu
 
 func icon_button(icon_name: String, tooltip: String = "", size: int = 44, icon_size: int = 20) -> Button:
 	var b := Button.new()
-	b.icon = icon_texture(icon_name)
-	b.expand_icon = false
-	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.tooltip_text = tooltip
+	style_icon_button(b, icon_name, size, icon_size)
+	return b
+
+## Applies the shared icon-button icon, target, and colors to an existing
+## button. Authored scenes bind a bare node; this keeps it visually identical to
+## the `icon_button()` construction path.
+func style_icon_button(button: Button, icon_name: String, size: int = 44, icon_size: int = 20) -> void:
+	button.icon = icon_texture(icon_name)
+	button.expand_icon = false
+	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	# Call sites sometimes ask for a visually small glyph. The target still has
 	# to be a full 44 dp; only the icon inside it shrinks.
 	var target := maxi(size, int(Tokens.HIT))
-	b.custom_minimum_size = Vector2(target, target)
-	b.tooltip_text = tooltip
-	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_constant_override("icon_max_width", icon_size)
-	b.add_theme_constant_override("h_separation", 0)
-	b.add_theme_color_override("icon_normal_color", TEXT_MUTED)
-	b.add_theme_color_override("icon_hover_color", TEXT)
-	b.add_theme_color_override("icon_pressed_color", FOCUS_BRIGHT)
-	b.add_theme_stylebox_override("normal", flat_style(Color(0, 0, 0, 0), R_CONTROL, Color(0, 0, 0, 0), 0))
-	b.add_theme_stylebox_override("hover", flat_style(SURFACE_HOVER, R_CONTROL, Color(0, 0, 0, 0), 0))
-	b.add_theme_stylebox_override("pressed", flat_style(SURFACE_ACTIVE, R_CONTROL, Color(0, 0, 0, 0), 0))
-	b.add_theme_stylebox_override("hover_pressed", flat_style(SURFACE_ACTIVE, R_CONTROL, Color(0, 0, 0, 0), 0))
-	b.add_theme_stylebox_override("focus", flat_style(Color(0, 0, 0, 0), R_CONTROL, Color(0, 0, 0, 0), 0))
-	return b
+	button.custom_minimum_size = Vector2(target, target)
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_constant_override("icon_max_width", icon_size)
+	button.add_theme_constant_override("h_separation", 0)
+	button.add_theme_color_override("icon_normal_color", TEXT_MUTED)
+	button.add_theme_color_override("icon_hover_color", TEXT)
+	button.add_theme_color_override("icon_pressed_color", FOCUS_BRIGHT)
+	button.add_theme_stylebox_override("normal", flat_style(Color(0, 0, 0, 0), R_CONTROL, Color(0, 0, 0, 0), 0))
+	button.add_theme_stylebox_override("hover", flat_style(SURFACE_HOVER, R_CONTROL, Color(0, 0, 0, 0), 0))
+	button.add_theme_stylebox_override("pressed", flat_style(SURFACE_ACTIVE, R_CONTROL, Color(0, 0, 0, 0), 0))
+	button.add_theme_stylebox_override("hover_pressed", flat_style(SURFACE_ACTIVE, R_CONTROL, Color(0, 0, 0, 0), 0))
+	button.add_theme_stylebox_override("focus", flat_style(Color(0, 0, 0, 0), R_CONTROL, Color(0, 0, 0, 0), 0))
 
 func text_button(text_value: String, icon_name: String = "", primary: bool = false, compact: bool = false) -> Button:
 	var b := Button.new()

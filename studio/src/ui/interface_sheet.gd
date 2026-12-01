@@ -31,6 +31,9 @@ var _warning: Label
 var _studio_shortcut: Button
 var _mode_buttons: Dictionary = {}
 var _orientation_track: PanelContainer
+var _body: VBoxContainer
+var _scene_authored := false
+var _bound := false
 ## A narrow sheet stacks the orientation label above a full-width segmented
 ## control. Side by side, three options plus a label were crushed into a strip
 ## of loose words on a phone and looked cramped even on a 560 dp sheet.
@@ -39,6 +42,12 @@ var _orientation_stacked := false
 ## orientation and scale on the right, so the scale slider never hides below a
 ## prose block.
 var _two_column := false
+
+
+func _ready() -> void:
+	_ensure_built()
+	_bind()
+	_refresh()
 
 
 func setup(editor_ref: Node) -> void:
@@ -92,9 +101,38 @@ func _resolved_mode() -> String:
 	return resolved_mode
 
 
+func _ensure_built() -> void:
+	if _body != null:
+		return
+	if has_node("Body"):
+		_scene_authored = true
+		return
+	_body = VBoxContainer.new()
+	_body.name = "Body"
+	_body.unique_name_in_owner = true
+	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body.add_theme_constant_override("separation", 12)
+	add_child(_body)
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_body = get_node("%Body")
+
+
+func _refresh() -> void:
+	_rebuild()
+
+
 func _rebuild() -> void:
-	for child in get_children():
-		remove_child(child)
+	_ensure_built()
+	_bind()
+	for child in _body.get_children():
+		_body.remove_child(child)
 		child.queue_free()
 	_mode_buttons.clear()
 	_scale_control = null
@@ -104,14 +142,16 @@ func _rebuild() -> void:
 	_orientation_track = null
 	_two_column = editor != null and editor.size.y < 560.0 and editor.size.x >= 780.0
 	_orientation_stacked = editor == null or editor.size.x < 700.0 or _two_column
-	add_theme_constant_override("separation", 12)
+	add_theme_constant_override("separation", 0)
+	_body.add_theme_constant_override("separation", 12)
 
-	var primary: VBoxContainer = self
-	var secondary: VBoxContainer = self
+	var primary: VBoxContainer = _body
+	var secondary: VBoxContainer = _body
 	if _two_column:
 		var row := HBoxContainer.new()
+		row.name = "Columns"
 		row.add_theme_constant_override("separation", 24)
-		add_child(row)
+		_body.add_child(row)
 		primary = VBoxContainer.new()
 		primary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		primary.add_theme_constant_override("separation", 12)
@@ -294,6 +334,8 @@ func _rebuild() -> void:
 		secondary.add_child(_scale_control)
 	else:
 		scale_row.add_child(_scale_control)
+	for child in _body.get_children():
+		child.add_to_group("runtime_only")
 
 
 func _select_mode(mode: String) -> void:

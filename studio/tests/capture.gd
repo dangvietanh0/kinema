@@ -151,7 +151,7 @@ func _ready() -> void:
 			str(main._editor._view.get_global_rect()),
 			str(main._editor._stage_host.get_global_rect()),
 			str(main._editor._workspace_panel.get_global_rect()),
-			str(main._editor._center.get_global_rect()),
+			str(main._editor._scene_workspace.body().get_global_rect()),
 		])
 	var viewport_size := get_viewport().get_visible_rect().size
 	var texture := get_viewport().get_texture()

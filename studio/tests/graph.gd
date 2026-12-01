@@ -1,5 +1,5 @@
 extends Control
-## W3 graph suite: cubic math, format-4 curve metadata, the segment graph,
+## W3 graph suite: cubic math, format-5 curve metadata, the segment graph,
 ## the Animate layout and the W3 gate cases.
 ##
 ## One assertion per line, real document state only. The suite ends with
@@ -43,6 +43,15 @@ func _ready() -> void:
 	await _test_timeline_transport_and_headers()
 	await _test_animate_sizes()
 	await _test_compact_curve_actions()
+	await _test_graph_workspace()
+	await _test_graph_state_preservation()
+	await _test_graph_strip_and_helpers()
+	await _test_graph_panels()
+	await _test_timeline_graph_assignment()
+	await _test_graph_drop_targets()
+	await _test_graph_picker_docked()
+	await _test_graph_picker_restores_overlay()
+	await _test_graph_narrow_overlay()
 	_finish()
 
 
@@ -78,7 +87,7 @@ func _two_keys(doc, id: String, t0 := 0.0, t1 := 1.0) -> void:
 
 
 # -------------------------------------------------------------------------
-# Task 15 — cubic math and format 4
+# Task 15 — cubic math and format 5
 # -------------------------------------------------------------------------
 
 func _test_cubic_math() -> void:
@@ -254,20 +263,20 @@ func _test_cubic_bake_edges() -> void:
 
 
 func _test_v3_round_trip() -> void:
-	print("GRAPH STEP: format 4 and v3 round trip")
+	print("GRAPH STEP: format 5 and v3 round trip")
 	var doc := _new_doc()
 	var id := _cube(doc)
 	_two_keys(doc, id, 0.0, 1.0)
 	doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.42, 0.0, 0.58, 1.0)
 	var saved: Dictionary = doc.to_data()
-	_check(int(saved.get("format", 0)) == 4, "saving writes format 4")
+	_check(int(saved.get("format", 0)) == 5, "saving writes format 5")
 	var clips: Array = saved.get("clips", [])
 	_check(clips.size() == 1 and (clips[0] as Dictionary).get("curve_segments", []).size() == 1,
 		"the clip carries one curve_segments record")
 	var copy = DocumentScript.new()
 	add_child(copy)
 	copy.load_project(saved)
-	_check(copy.curve_segments().size() == 1, "loading format 4 keeps the record")
+	_check(copy.curve_segments().size() == 1, "loading format 5 keeps the record")
 	var loaded: Dictionary = copy.curve_segments()[0]
 	_check(absf(float(loaded.get("x1", 0.0)) - 0.42) < 0.000001
 		and absf(float(loaded.get("x2", 0.0)) - 0.58) < 0.000001,
@@ -308,7 +317,7 @@ func _test_v3_round_trip() -> void:
 	add_child(old)
 	old.load_project(v3)
 	_check(old.curve_segments().is_empty(), "a format-3 file loads with no curve metadata")
-	_check(int(old.to_data().get("format", 0)) == 4, "a loaded v3 project saves as format 4")
+	_check(int(old.to_data().get("format", 0)) == 5, "a loaded v3 project saves as format 5")
 	doc.queue_free()
 	copy.queue_free()
 	old.queue_free()
@@ -488,13 +497,15 @@ func _test_timeline_transport_and_headers() -> void:
 	_check(timeline.pane_header().size.y >= 43.5, "the pane header is 44 dp")
 	_check(timeline.graph_header().size.y >= 43.5, "the graph header is 44 dp")
 	_check(timeline.play_button() != null, "the transport owns play/pause")
-	_check(timeline.fps_button() != null, "the transport owns the fps chip")
-	_check(timeline.snap_button() != null, "the transport owns snap")
+	_check(timeline.skip_button() != null, "the transport owns skip to start")
+	_check(timeline.time_button() != null, "the transport owns the timecode")
 	_check(timeline.add_key_button() != null, "the transport owns add key")
-	_check(timeline.delete_key_button() != null, "the transport owns delete key")
-	_check(timeline.fit_button() != null, "the transport owns fit")
-	_check(timeline.duration_chip().custom_minimum_size.y >= 43.5,
-		"the duration chip stays a 44 dp target")
+	_check(timeline.assign_button() != null, "the transport owns Assign graph")
+	_check(timeline.toggle_button() != null, "the transport owns the fold action")
+	for removed in ["fps_button", "snap_button", "delete_key_button", "fit_button",
+			"duration_chip"]:
+		_check(not timeline.has_method(removed),
+			"the transport no longer owns %s" % removed)
 	_check(timeline.clip_selector().custom_minimum_size.x >= 96.0
 		and timeline.clip_selector().custom_minimum_size.x <= 160.0,
 		"the clip selector is 96–160 dp")
@@ -573,8 +584,6 @@ func _boot_main(width: int, height: int):
 
 
 func _animate_at(width: int, height: int) -> Dictionary:
-	# Auto-default tests need "never explicitly written"; tests share Prefs.
-	Prefs.clear_value("editor.animate_stage")
 	var main = await _boot_main(width, height)
 	var editor = main._editor
 	editor.set_workspace("animate")
@@ -584,7 +593,7 @@ func _animate_at(width: int, height: int) -> Dictionary:
 		"main": main,
 		"editor": editor,
 		"stage": editor._stage_host.size.y,
-		"pane": editor._animate_pane.size.y,
+		"pane": editor._timeline_panel.size.y,
 		"timeline": editor._timeline.size.y,
 	}
 
@@ -598,77 +607,67 @@ func _menu_index(menu: PopupMenu, text_value: String) -> int:
 
 func _test_compact_curve_actions() -> void:
 	print("GRAPH STEP: compact curve actions")
-	var ctx: Dictionary = await _animate_at(800, 360)
-	var main = ctx["main"]
-	var editor = ctx["editor"]
-	var doc = editor.doc
-	var id: String = doc.add_primitive("box", Vector3.ZERO)
-	doc.set_fps(30)
-	doc.set_duration(12.0)
-	doc.set_selection(id)
-	doc.apply_key_edits(id, "position", [
-		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
-		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
-	], "Seed compact keys")
-	var timeline = editor._timeline
-	timeline.set_channel("position")
-	timeline.set_mode("graph")
-	await get_tree().process_frame
-	var graph = timeline.segment_graph()
-	graph.set_context(id, "position")
+	# A standalone non-strip Timeline at 800x280 gives the graph body 192 dp,
+	# under the 208 dp rail budget. That is the compact case the More menu owns.
+	var ctx: Dictionary = await _host_graph(800, 280)
+	var doc = ctx["doc"]
+	var id: String = ctx["id"]
+	var timeline = ctx["timeline"]
+	var graph = ctx["graph"]
+	_check(not graph.rail_visible(), "800x280: the compact graph hides the rail")
 	timeline.select_span_at_time(0.5)
 	graph.set_tab("ease")
 	doc.set_key_transition(id, "position", 0, 0.5)
 	graph.refresh()
 	await get_tree().process_frame
-	_check(not graph.rail_visible(), "800x360: the compact graph hides the rail")
 
 	timeline._open_more_menu()
 	var menu: PopupMenu = timeline._more_menu
 	var bake_index := _menu_index(menu, "Bake ease")
-	_check(bake_index >= 0, "800x360: More exposes Bake ease")
+	_check(bake_index >= 0, "800x280: More exposes Bake ease")
 	_check(bake_index >= 0 and not menu.is_item_disabled(bake_index),
-		"800x360: Bake ease is enabled for an engine transition")
+		"800x280: Bake ease is enabled for an engine transition")
 	if bake_index >= 0:
 		timeline._on_more_menu_id(menu.get_item_id(bake_index))
 		await get_tree().process_frame
 	_check(not doc.curve_segments().is_empty()
 		and str(doc.curve_segments()[0].get("family", "")) == "baked",
-		"800x360: More actually bakes the engine ease")
+		"800x280: More actually bakes the engine ease")
 
 	timeline._open_more_menu()
 	var convert_index := _menu_index(menu, "Convert to cubic")
-	_check(convert_index >= 0, "800x360: More exposes Convert to cubic")
+	_check(convert_index >= 0, "800x280: More exposes Convert to cubic")
 	_check(convert_index >= 0 and not menu.is_item_disabled(convert_index),
-		"800x360: Convert to cubic is enabled for a baked record")
+		"800x280: Convert to cubic is enabled for a baked record")
 	if convert_index >= 0:
 		timeline._on_more_menu_id(menu.get_item_id(convert_index))
 		await get_tree().process_frame
 	_check(not doc.curve_segments().is_empty()
 		and str(doc.curve_segments()[0].get("family", "")) == "cubic",
-		"800x360: More actually converts the record")
+		"800x280: More actually converts the record")
 
 	timeline._open_more_menu()
 	var clear_index := _menu_index(menu, "Clear curve")
-	_check(clear_index >= 0, "800x360: More exposes Clear curve")
+	_check(clear_index >= 0, "800x280: More exposes Clear curve")
 	_check(clear_index >= 0 and not menu.is_item_disabled(clear_index),
-		"800x360: Clear curve is enabled for a record")
+		"800x280: Clear curve is enabled for a record")
 	if clear_index >= 0:
 		timeline._on_more_menu_id(menu.get_item_id(clear_index))
 		await get_tree().process_frame
-	_check(doc.curve_segments().is_empty(), "800x360: More actually clears the curve")
+	_check(doc.curve_segments().is_empty(), "800x280: More actually clears the curve")
 
 	graph.set_tab("speed")
 	timeline._open_more_menu()
 	var edit_index := _menu_index(menu, "Edit ease")
-	_check(edit_index >= 0, "800x360: More exposes Edit ease")
+	_check(edit_index >= 0, "800x280: More exposes Edit ease")
 	_check(edit_index >= 0 and not menu.is_item_disabled(edit_index),
-		"800x360: Edit ease is enabled outside the Ease tab")
+		"800x280: Edit ease is enabled outside the Ease tab")
 	if edit_index >= 0:
 		timeline._on_more_menu_id(menu.get_item_id(edit_index))
 		await get_tree().process_frame
-	_check(graph.tab() == "ease", "800x360: More actually opens the Ease tab")
-	main.queue_free()
+	_check(graph.tab() == "ease", "800x280: More actually opens the Ease tab")
+	timeline.queue_free()
+	doc.queue_free()
 	await get_tree().process_frame
 
 
@@ -677,64 +676,102 @@ func _test_animate_sizes() -> void:
 	var ctx: Dictionary = await _animate_at(915, 412)
 	var main = ctx["main"]
 	var e = ctx["editor"]
-	_check(absf(float(ctx["pane"]) - 324.0) <= 1.0, "915x412: the pane is 324 dp")
-	_check(not e._animate_preview_visible, "915x412: stage preview is off")
-	_check(e._timeline.pane_compacted(), "915x412: the headers are compacted")
-	e._timeline.set_mode("dope")
-	_check(absf(e._timeline.plot_height() - 192.0) <= 1.0, "915x412: Dope keeps a 192 dp plot")
+	# The expanded band is clamp(workspace_height * 0.30, 120, 180) and no
+	# longer stacks the shell transport on top of its own 44 dp row.
+	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
+		"915x412: the drawer band is 120 dp")
+	_check(absf(e._scene_workspace.timeline_mount().size.y - 120.0) <= 1.0,
+		"915x412: the drawer timeline is 120 dp")
+	_check(e._scene_workspace.drawer_open(),
+		"915x412: the expanded band is a drawer over the stage")
+	_check(e._stage_host.is_visible_in_tree(),
+		"915x412: the stage stays visible behind the drawer")
+	_check(not e._timeline.pane_header().visible,
+		"915x412: the Scene pane header is hidden")
+	_check(not e._timeline.graph_header().visible,
+		"915x412: the Scene graph header is hidden")
+	_check(e._timeline.mode_switch_visible() == false,
+		"915x412: Scene hides the Dope/Graph switch")
+	_check(e._timeline.visible_channel_count() == 1,
+		"915x412: Scene shows exactly one channel row")
 	e._timeline.set_mode("graph")
-	_check(e._timeline.segment_graph().rail_visible(), "915x412: Graph keeps the preset rail")
-	_check(absf(e._timeline.segment_graph().plot_rect().size.y - 148.0) <= 1.0,
-		"915x412: Graph keeps a 148 dp plot")
-	_check(e._stage_toggle_action().get("disabled_reason", "") ==
-		"Not enough height for stage preview", "915x412: the stage toggle states the reason")
+	_check(e._timeline.mode() == "dope",
+		"915x412: Scene refuses to leave the dope sheet")
+	_check(absf(e._timeline.plot_height() - 44.0) <= 1.0,
+		"915x412: Dope fills the body under a 32 dp ruler")
+	var toggle: Button = e._timeline.toggle_button()
+	_check(toggle != null, "915x412: the Scene chevron stays reachable")
+	if toggle != null:
+		toggle.pressed.emit()
+		await get_tree().process_frame
+		_check(not e._timeline_expanded,
+			"915x412: the Scene chevron collapses the whole band")
 	main.queue_free()
 	await get_tree().process_frame
 
 	ctx = await _animate_at(800, 360)
 	main = ctx["main"]
 	e = ctx["editor"]
-	_check(absf(float(ctx["pane"]) - 272.0) <= 1.0, "800x360: the pane is 272 dp")
-	e._timeline.set_mode("dope")
-	_check(absf(e._timeline.plot_height() - 140.0) <= 1.0, "800x360: Dope keeps 140 dp")
-	e._timeline.set_mode("graph")
-	_check(not e._timeline.segment_graph().rail_visible(), "800x360: the rail is hidden")
-	_check(e._timeline._presets_button.visible or e._timeline._narrow_presets_button.visible,
-		"800x360: Graph offers its presets through the menu")
-	_check(absf(e._timeline.segment_graph().plot_rect().size.y - 140.0) <= 1.0,
-		"800x360: Graph keeps a 140 dp plot through the Presets menu")
+	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
+		"800x360: the drawer band is 120 dp")
+	_check(absf(e._scene_workspace.timeline_mount().size.y - 120.0) <= 1.0,
+		"800x360: the drawer timeline is 120 dp")
+	_check(e._scene_workspace.drawer_open(),
+		"800x360: the shallow band is still a drawer")
+	_check(absf(e._timeline.plot_height() - 44.0) <= 1.0,
+		"800x360: Dope fills the body under a 32 dp ruler")
 	main.queue_free()
 	await get_tree().process_frame
 
 	ctx = await _animate_at(1280, 800)
 	main = ctx["main"]
 	e = ctx["editor"]
-	_check(absf(float(ctx["stage"]) - 161.0) <= 1.0, "1280x800: the preview is 161 dp")
-	_check(e._animate_preview_visible, "1280x800: the preview is on by default")
-	_check(absf(float(ctx["pane"]) - 571.0) <= 1.0, "1280x800: the pane is 571 dp with the preview")
-	_check(e._animate_pane.get_parent() == e._stage_host.get_parent(),
-		"the Animate pane is a layout sibling of the stage")
-	_check(not e._stage_host.is_ancestor_of(e._animate_pane)
+	# The taller window docks the same shallow band, so the stage grows against
+	# the old 272 dp band.
+	_check(absf(float(ctx["stage"]) - 586.0) <= 1.0,
+		"1280x800: the shallow band returns 586 dp to the stage")
+	_check(e._timeline_expanded, "1280x800: the Animate band starts expanded")
+	_check(absf(float(ctx["pane"]) - 180.0) <= 1.0,
+		"1280x800: the docked band is 180 dp")
+	_check(absf(e._scene_workspace.timeline_mount().size.y - 180.0) <= 1.0,
+		"1280x800: the docked timeline mount is 180 dp")
+	_check(not e._scene_workspace.drawer_open(),
+		"1280x800: the tall band docks instead of drawing over the stage")
+	_check(absf(e._timeline.plot_height() - 103.0) <= 1.0,
+		"1280x800: Dope fills the body under a 32 dp ruler and 1 dp rule")
+	_check(e._timeline_panel.get_parent() == e._scene_workspace,
+		"the Scene timeline band is anchored to the Scene workspace")
+	_check(not e._stage_host.is_ancestor_of(e._timeline_panel)
 		and not e._stage_host.is_ancestor_of(e._timeline),
-		"the Animate pane and Timeline are not children of the stage host")
-	e._toggle_animate_preview()
+		"the Scene band and Timeline are not children of the stage host")
+	var stage_expanded: float = e._stage_host.size.y
+	e._set_timeline_expanded(false)
 	await get_tree().process_frame
-	_check(absf(e._animate_pane.size.y - 732.0) <= 1.0,
-		"toggling the preview off restores the 732 dp pane")
-	_check(bool(Prefs.get_value("editor.animate_stage", true)) == false,
-		"the stage toggle persists under editor.animate_stage")
+	_check(not e._scene_workspace.timeline_mount().visible
+		and e._stage_host.size.y > stage_expanded,
+		"collapsing the band returns the height to the stage")
+	_check(not e._timeline_expanded, "the band toggle collapses the Scene timeline")
+	_check(e._transport_bar.visible,
+		"the collapsed band hands the row back to the shell transport")
+	e._set_timeline_expanded(true)
+	await get_tree().process_frame
+	_check(e._timeline_expanded and e._scene_workspace.timeline_mount().visible,
+		"toggling again expands the Scene timeline")
+	_check(not e._transport_bar.visible,
+		"the expanded band hides the shell transport")
 	main.queue_free()
 	await get_tree().process_frame
 
-	# A fresh boot restores the explicit choice instead of the auto default.
+	# A fresh boot starts on Scene with the timeline band collapsed.
 	var restored = await _boot_main(1280, 800)
-	restored._editor.set_workspace("animate")
+	restored._editor.set_workspace("scene")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(not restored._editor._animate_preview_visible,
-		"a fresh boot restores the persisted stage choice")
+	_check(not restored._editor._timeline_expanded
+		and not restored._editor._scene_workspace.timeline_mount().visible
+		and restored._editor._timeline_panel.size.y <= 44.5,
+		"a fresh boot starts with the Scene timeline collapsed")
 	restored.queue_free()
-	Prefs.clear_value("editor.animate_stage")
 
 
 # -------------------------------------------------------------------------
@@ -1158,3 +1195,736 @@ func _test_clip_isolation() -> void:
 		"the second clip does not inherit the first clip's metadata")
 	ctx["timeline"].queue_free()
 	doc.queue_free()
+
+
+# -------------------------------------------------------------------------
+# Task 7 — the Graph Editor workspace
+# -------------------------------------------------------------------------
+
+func _test_graph_workspace() -> void:
+	print("GRAPH STEP: graph workspace")
+	Prefs.set_value("ui.graph_strip_expanded", false)
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var doc = editor.doc
+	var id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_fps(30)
+	doc.set_duration(12.0)
+	doc.set_selection(id)
+	doc.apply_key_edits(id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
+	], "Seed graph workspace keys")
+
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var graph = editor._graph_workspace
+	_check(graph != null, "the Graph workspace is mounted")
+	_check(editor._viewport_host == null or not editor._viewport_host.visible,
+		"the Graph workspace has no visible viewport")
+	_check(graph.canvas_mount().get_child_count() == 1,
+		"the SegmentGraph is reparented into the canvas")
+	_check(graph.timeline_mount().get_child_count() == 1,
+		"the Timeline is reparented into the strip")
+	_check(editor._timeline.get_parent() == graph.timeline_mount(),
+		"there is one timeline instance")
+	_check(editor._timeline.segment_graph().get_parent() == graph.canvas_mount(),
+		"there is one SegmentGraph instance")
+	_check(editor._timeline.strip_expanded() == false, "the strip starts collapsed")
+	_check(editor._timeline.visible_channel_count() == 1,
+		"the Graph strip shows exactly one channel row")
+	_check(editor._timeline.transport_row_visible(),
+		"the collapsed Graph strip keeps its own 44 dp transport")
+	_check(editor._timeline.transport_panel().is_visible_in_tree(),
+		"the Graph strip transport is live while collapsed")
+	_check(graph.tracks_panel().channel_count() == doc.objects.size() * 3,
+		"the tracks panel reads the document")
+	_check(graph.saved_graphs_panel() != null, "the saved graphs panel is mounted")
+
+	# The Graph workspace entry lives on the top switch, not the Scene tools.
+	editor.set_workspace("scene")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var graph_index: int = editor._workspace_bar.workspace_index("graph")
+	_check(graph_index >= 0, "the workspace switch offers Graph")
+	_check(editor._context_bar.action_button("graph") == null,
+		"the Scene tool strip does not duplicate the Graph workspace")
+	editor._workspace_bar.segments().selected.emit(graph_index)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(editor.workspace() == "graph", "Graph opens the Graph Editor")
+	_check(editor._timeline.get_parent() == graph.timeline_mount(),
+		"Graph mounts the one timeline")
+	_check(graph_tracks_panel_scene_ok(), "the Graph Tracks panel scene is authored")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func graph_tracks_panel_scene_ok() -> bool:
+	var packed = load("res://src/ui/scenes/graph_tracks_panel.tscn")
+	if packed == null:
+		return false
+	var panel = packed.instantiate()
+	var ok: bool = panel is PanelContainer \
+		and panel.find_child("Column", true, false) is VBoxContainer \
+		and panel.find_child("Header", true, false) is HBoxContainer \
+		and panel.find_child("Title", true, false) is Label \
+		and panel.find_child("Chevron", true, false) is Button \
+		and panel.find_child("Body", true, false) != null \
+		and panel.find_child("Rows", true, false) is VBoxContainer
+	panel.free()
+	return ok
+
+
+func _test_graph_state_preservation() -> void:
+	print("GRAPH STEP: graph workspace state preservation")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var doc = editor.doc
+	var id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_fps(30)
+	doc.set_duration(12.0)
+	doc.set_selection(id)
+	doc.apply_key_edits(id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
+		{"index": -1, "time": 2.0, "value": Vector3(0, 5, 0)},
+	], "Seed state keys")
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var timeline = editor._timeline
+	var segment_graph = timeline.segment_graph()
+	timeline.set_channel("position")
+	timeline.select_span_at_time(0.5)
+	timeline.set_time_view(0.2, 0.8)
+	segment_graph.set_tab("value")
+	segment_graph.set_component("x")
+	await get_tree().process_frame
+	var span: Dictionary = timeline.selected_span()
+	var view: Vector2 = timeline.time_view()
+	var mode: String = timeline.mode()
+	var tab: String = segment_graph.tab()
+	var component: String = segment_graph.component()
+	var timeline_id: int = timeline.get_instance_id()
+	var graph_id: int = segment_graph.get_instance_id()
+	_check(not span.is_empty(), "a real segment is selected before the walk")
+	_check(mode == "dope", "the Graph strip keeps the dope body mode")
+
+	var orders := [
+		["scene", "graph", "material"],
+		["scene", "material", "graph"],
+		["graph", "scene", "material"],
+		["graph", "material", "scene"],
+		["material", "scene", "graph"],
+		["material", "graph", "scene"],
+	]
+	for order in orders:
+		for workspace_id in order:
+			editor.set_workspace(str(workspace_id))
+			await get_tree().process_frame
+			await get_tree().process_frame
+			_check(is_instance_valid(timeline) and timeline.get_instance_id() == timeline_id,
+				"%s keeps the one Timeline instance" % workspace_id)
+			_check(is_instance_valid(segment_graph)
+				and segment_graph.get_instance_id() == graph_id,
+				"%s keeps the one SegmentGraph instance" % workspace_id)
+			_check(timeline.get_parent() != null,
+				"%s keeps the timeline mounted exactly once" % workspace_id)
+			if str(workspace_id) == "scene":
+				_check(timeline.get_parent() == editor._scene_workspace.timeline_mount(),
+					"scene mounts the timeline in the Scene band")
+			elif str(workspace_id) == "graph":
+				_check(timeline.get_parent() == editor._graph_workspace.timeline_mount(),
+					"graph mounts the timeline in the strip")
+			_check(timeline.selected_span() == span,
+				"%s keeps the selected span" % workspace_id)
+			var current_view: Vector2 = timeline.time_view()
+			_check(absf(current_view.x - view.x) < 0.001
+				and absf(current_view.y - view.y) < 0.001,
+				"%s keeps the view window" % workspace_id)
+			_check(timeline.mode() == mode,
+				"%s keeps the pane mode" % workspace_id)
+			_check(segment_graph.tab() == tab and segment_graph.component() == component,
+				"%s keeps the SegmentGraph tab and component" % workspace_id)
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_strip_and_helpers() -> void:
+	print("GRAPH STEP: graph strip and save helpers")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var doc = editor.doc
+	var id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_fps(30)
+	doc.set_duration(12.0)
+	doc.set_selection(id)
+	doc.apply_key_edits(id, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
+	], "Seed strip keys")
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var graph = editor._graph_workspace
+	var timeline = editor._timeline
+
+	_check(timeline.strip_mode(), "Graph enables the timeline strip mode")
+	timeline.set_strip_expanded(false)
+	await get_tree().process_frame
+	_check(not timeline.strip_expanded(), "the strip can collapse")
+	_check(absf(timeline.timeline_mount_size_y() - 44.0) <= 1.0 if timeline.has_method("timeline_mount_size_y") else graph.timeline_mount().size.y >= 43.5,
+		"the collapsed strip is 44 dp")
+	_check(absf(timeline.custom_minimum_size.y - 44.0) <= 0.1,
+		"the collapsed Timeline reserves 44 dp")
+	timeline.set_strip_expanded(true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(timeline.strip_expanded(), "the strip can expand")
+	_check(Prefs.get_value("ui.graph_strip_expanded", false),
+		"strip expansion persists")
+	_check(absf(timeline.custom_minimum_size.y - 132.0) <= 0.1,
+		"the expanded Timeline reserves 132 dp")
+	_check(absf(graph.timeline_mount().size.y - 132.0) <= 1.0,
+		"the expanded strip mount is 132 dp")
+	_check(timeline.dope_sheet_visible(), "the expanded strip shows the dope body")
+	timeline._geometry(timeline._sheet)
+	_check(absf(timeline._ruler_h) <= 0.001, "the strip collapses the dope ruler")
+	timeline.set_channel("position")
+	timeline.select_span_at_time(0.5)
+	await get_tree().process_frame
+	timeline._geometry(timeline._sheet)
+	var row_span: Dictionary = timeline.span_at_row(
+		Vector2(timeline._grid_left + 20.0, 5.0))
+	_check(not row_span.is_empty() and str(row_span.get("channel", "")) == "position",
+		"a row hit resolves the real segment")
+	var miss_span: Dictionary = timeline.span_at_row(
+		Vector2(timeline._grid_left + 20.0, timeline._sheet.size.y + 20.0))
+	_check(miss_span.is_empty(), "a hit outside the rows returns empty")
+
+	# A scene round trip keeps the persisted expansion.
+	editor.set_workspace("scene")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(not timeline.strip_mode(), "Scene leaves the strip mode")
+	_check(timeline.get_parent() == editor._scene_workspace.timeline_mount(),
+		"Scene reattaches the timeline")
+	_check(timeline.segment_graph().get_parent() == timeline,
+		"Scene reattaches the SegmentGraph")
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(timeline.strip_mode() and timeline.strip_expanded(),
+		"Graph restores the persisted expansion")
+
+	# A plain span refuses with the library's exact reason.
+	var plain_span: Dictionary = doc.segment_span_at(id, "position", 0.5)
+	editor.select_graph_context(id, "position", plain_span)
+	await get_tree().process_frame
+	var plain_result: Dictionary = editor._save_graph_with_name("Plain")
+	_check(not bool(plain_result.get("ok", true))
+		and str(plain_result.get("reason", ""))
+			== "Only cubic or preset segments can be saved as graphs.",
+		"a plain span uses the exact library refusal")
+	_check(doc.animation_system.graphs().is_empty(), "a refused save writes no graph")
+
+	# A cubic record saves and renames through the Document wrappers.
+	doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
+	var record_span: Dictionary = doc.segment_span_at(id, "position", 0.5)
+	editor.select_graph_context(id, "position", record_span)
+	await get_tree().process_frame
+	var saved: Dictionary = editor._save_graph_with_name("Ease Out")
+	_check(bool(saved.get("ok", false)), "a cubic record saves a graph")
+	var graphs: Array = doc.animation_system.graphs()
+	_check(graphs.size() == 1 and str(graphs[0].get("name", "")) == "Ease Out",
+		"the saved graph carries its name")
+	var graph_id := str(graphs[0].get("id", "")) if not graphs.is_empty() else ""
+	var renamed: Dictionary = editor._rename_graph_with_name(graph_id, "Renamed")
+	_check(bool(renamed.get("ok", false))
+		and str(doc.animation_system.graph(graph_id).get("name", "")) == "Renamed",
+		"rename writes through the Document wrapper")
+
+	# A baked record refuses with the exact baked message.
+	doc.apply_key_edits(id, "scale", [
+		{"index": -1, "time": 0.0, "value": Vector3.ONE},
+		{"index": -1, "time": 1.0, "value": Vector3(2, 2, 2)},
+	], "Seed baked scale")
+	doc.set_key_transition(id, "scale", 0, 0.5)
+	var baked: Dictionary = doc.bake_engine_ease(id, "scale", 0)
+	_check(bool(baked.get("ok", false)), "the fixture bakes an engine ease")
+	var baked_span: Dictionary = doc.segment_span_at(id, "scale", 0.5)
+	editor.select_graph_context(id, "scale", baked_span)
+	await get_tree().process_frame
+	var baked_result: Dictionary = editor._save_graph_with_name("Baked")
+	_check(not bool(baked_result.get("ok", true))
+		and str(baked_result.get("reason", ""))
+			== "Baked segments carry keys. Convert to cubic before saving.",
+		"a baked span uses the exact library refusal")
+
+	# The graph row carries the real actions and the save gating.
+	for action_id in ["channel", "component", "ease", "value", "speed",
+			"add_key", "save_graph", "fit"]:
+		_check(editor._context_bar.action_button(action_id) != null,
+			"the Graph row offers %s" % action_id)
+	var authored_more: Button = editor._context_bar.action_button("more")
+	_check(authored_more != null and authored_more.name == "More",
+		"the Graph row keeps the authored More overflow")
+	var more_buttons := 0
+	for node in editor._context_bar.find_children("*", "Button", true, false):
+		if str(node.get_meta("action_id", "")) == "more":
+			more_buttons += 1
+	_check(more_buttons == 1,
+		"the authored More is the only overflow action")
+	var save_button: Button = editor._context_bar.action_button("save_graph")
+	_check(save_button != null and save_button.disabled,
+		"save is disabled for a baked span")
+	_check(save_button != null and save_button.tooltip_text
+			== "Baked segments carry keys. Convert to cubic before saving.",
+		"save states the exact baked reason")
+	editor._context_bar.action_button("ease").pressed.emit()
+	_check(editor._timeline.segment_graph().tab() == "ease",
+		"the Ease action switches the graph tab")
+	editor._context_bar.action_button("value").pressed.emit()
+	_check(editor._timeline.segment_graph().tab() == "value",
+		"the Value action switches the graph tab")
+
+	# The component popup is anchored to its own row button and reflects the
+	# real SegmentGraph component, not a hand-maintained duplicate list.
+	var component_button: Button = editor._context_bar.action_button("component")
+	editor._timeline.segment_graph().set_component("y")
+	component_button.pressed.emit()
+	await get_tree().process_frame
+	var component_menu: PopupMenu = null
+	for child in component_button.get_children():
+		if child is PopupMenu:
+			component_menu = child
+	_check(component_menu != null,
+		"the Component menu parents to its row button")
+	if component_menu != null:
+		var checked_text := ""
+		var x_index := -1
+		for i in range(component_menu.item_count):
+			if component_menu.is_item_checked(i):
+				checked_text = component_menu.get_item_text(i)
+			if component_menu.get_item_text(i) == "X":
+				x_index = i
+		_check(checked_text == "Y",
+			"the Component menu follows the real graph component")
+		if x_index >= 0:
+			component_menu.id_pressed.emit(x_index)
+			_check(editor._timeline.segment_graph().component() == "x",
+				"the Component menu writes the real graph component")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_panels() -> void:
+	print("GRAPH STEP: graph panels")
+	var doc := _new_doc()
+	var id := _cube(doc)
+	_two_keys(doc, id)
+	doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
+	var saved: Dictionary = doc.save_curve_graph("Ease", id, "position", 0.0, 1.0)
+	_check(bool(saved.get("ok", false)), "the panel fixture saves a graph")
+	var graph_id := str(saved.get("id", ""))
+
+	var tracks_packed = load("res://src/ui/scenes/graph_tracks_panel.tscn")
+	_check(tracks_packed != null, "the Graph Tracks panel scene loads")
+	if tracks_packed != null:
+		var tracks = tracks_packed.instantiate()
+		add_child(tracks)
+		await get_tree().process_frame
+		tracks.setup(doc)
+		await get_tree().process_frame
+		_check(tracks.channel_count() == doc.objects.size() * 3,
+			"the Tracks panel counts every object channel")
+		var requested: Array = []
+		tracks.context_requested.connect(func(object_id: String, channel: String) -> void:
+			requested.append([object_id, channel]))
+		var button: Button = tracks.channel_button(id, "rotation")
+		_check(button != null and button.custom_minimum_size.y >= 43.5,
+			"a channel row keeps a 44 dp target")
+		if button != null:
+			button.pressed.emit()
+		_check(requested.size() == 1 and requested[0] == [id, "rotation"],
+			"a channel tap requests that real object channel")
+		_check(tracks.expanded(), "the Tracks panel starts expanded")
+		tracks.set_expanded(false)
+		_check(not tracks.expanded(), "the Tracks panel collapses")
+		tracks.set_expanded(true)
+		tracks.queue_free()
+		await get_tree().process_frame
+
+	var saved_packed = load("res://src/ui/scenes/saved_graphs_panel.tscn")
+	_check(saved_packed != null, "the Saved Graphs panel scene loads")
+	if saved_packed != null:
+		var library = saved_packed.instantiate()
+		add_child(library)
+		await get_tree().process_frame
+		library.setup(doc)
+		await get_tree().process_frame
+		_check(library.card_count() == 1, "the library draws one card per graph")
+		var card = library.card(graph_id)
+		_check(card != null and card.graph_id() == graph_id,
+			"the card carries its real graph id")
+		_check(card != null and card.drag_payload()
+				== {"type": "kinema_curve_graph", "id": graph_id},
+			"the card exposes the Task 8 drag payload")
+		if card != null:
+			card.set_apply_enabled(false, "Select a cubic segment first.")
+			_check(card.select_button().disabled,
+				"an unavailable card disables its select target")
+			var renames: Array = []
+			var deletes: Array = []
+			library.rename_requested.connect(func(graph_id_value: String) -> void:
+				renames.append(graph_id_value))
+			library.delete_requested.connect(func(graph_id_value: String) -> void:
+				deletes.append(graph_id_value))
+			card.overflow_button().pressed.emit()
+			await get_tree().process_frame
+			_check(library.menu().is_open(), "the card overflow opens the real menu")
+			library.menu().row_button("rename").pressed.emit()
+			await get_tree().process_frame
+			_check(renames == [graph_id], "the overflow Rename requests the graph")
+			card.overflow_button().pressed.emit()
+			await get_tree().process_frame
+			library.menu().row_button("delete").pressed.emit()
+			await get_tree().process_frame
+			_check(deletes == [graph_id], "the overflow Delete requests the graph")
+		library.queue_free()
+		await get_tree().process_frame
+
+	var empty_doc := _new_doc("Empty Library")
+	var empty_packed = load("res://src/ui/scenes/saved_graphs_panel.tscn")
+	if empty_packed != null:
+		var empty_library = empty_packed.instantiate()
+		add_child(empty_library)
+		await get_tree().process_frame
+		empty_library.setup(empty_doc)
+		await get_tree().process_frame
+		_check(empty_library.card_count() == 0, "an empty library draws no cards")
+		_check(empty_library.empty_visible() and empty_library.empty_text() != "",
+			"an empty library shows a real empty state")
+		empty_library.queue_free()
+		await get_tree().process_frame
+	empty_doc.queue_free()
+	doc.queue_free()
+
+
+# -------------------------------------------------------------------------
+# Task 8 — assign saved graphs from the Scene timeline
+# -------------------------------------------------------------------------
+
+func _seed_assign_fixture(editor) -> Dictionary:
+	var doc = editor.doc
+	var obj: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_fps(30)
+	doc.set_duration(12.0)
+	doc.set_selection(obj)
+	doc.apply_key_edits(obj, "position", [
+		{"index": -1, "time": 0.0, "value": Vector3.ZERO},
+		{"index": -1, "time": 1.0, "value": Vector3(10, 0, 0)},
+	], "Seed assign keys")
+	doc.bake_cubic_segment(obj, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
+	var saved: Dictionary = doc.save_curve_graph("Assign ease", obj, "position", 0.0, 1.0)
+	# Re-bake the target so one undo has a visibly different prior cubic shape.
+	doc.bake_cubic_segment(obj, "position", 0.0, 1.0, 0.42, 0.0, 0.58, 1.0)
+	return {
+		"doc": doc,
+		"object": obj,
+		"saved_id": str(saved.get("id", "")),
+		"start": 0.0,
+		"end": 1.0,
+	}
+
+
+func _test_timeline_graph_assignment() -> void:
+	print("GRAPH STEP: timeline graph assignment")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var fixture := _seed_assign_fixture(editor)
+	var doc = fixture["doc"]
+	var obj: String = fixture["object"]
+	var saved_id: String = fixture["saved_id"]
+	var start: float = fixture["start"]
+	var end: float = fixture["end"]
+	editor.set_workspace("scene")
+	editor._set_timeline_expanded(true)
+	for _i in 3:
+		await get_tree().process_frame
+
+	_check(editor._timeline.assign_button() != null,
+		"the Scene timeline transport exposes the Assign graph control")
+	_check(editor._timeline.assign_button().disabled,
+		"a missing segment disables Assign graph")
+	_check(editor._timeline.assign_button().tooltip_text
+			== "Select a segment first",
+		"the disabled assign control states the exact reason")
+	var idle_undo: int = (doc._undo_stack as Array).size()
+	editor._timeline.assign_button().pressed.emit()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN and
+			(doc._undo_stack as Array).size() == idle_undo,
+		"a disabled assign control opens nothing and mutates nothing")
+
+	editor.select_graph_context(obj, "position", {"start": start, "end": end})
+	await get_tree().process_frame
+	_check(not editor._timeline.assign_button().disabled,
+		"a selected segment enables Assign graph")
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.OVERLAY,
+		"the saved-graph picker opens in the Scene overlay host")
+	var picker := editor._workspace_panel.content() as Control
+	_check(picker != null and picker.card(saved_id) != null,
+		"the picker lists the real saved graph cards")
+	picker.card(saved_id).emit_signal("selected", saved_id)
+	await get_tree().process_frame
+	var applied: Dictionary = doc.curve_segment_at(obj, "position", start)
+	_check(str(applied.get("family", "")) == "cubic"
+			and absf(float(applied.get("x1", -1.0)) - 0.2) < 0.000001,
+		"the picked graph bakes its cubic shape onto the selected segment")
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN, "picking closes the picker")
+	doc.undo()
+	var restored: Dictionary = doc.curve_segment_at(obj, "position", start)
+	_check(str(restored.get("family", "")) == "cubic"
+			and absf(float(restored.get("x1", -1.0)) - 0.42) < 0.000001,
+		"one undo restores the source cubic segment")
+
+	# Header close and scrim both dismiss without a document mutation.
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	var cancel_undo: int = (doc._undo_stack as Array).size()
+	editor._workspace_panel.close_button().pressed.emit()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN and
+			(doc._undo_stack as Array).size() == cancel_undo,
+		"the picker header closes without mutation")
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	var scrim_click := InputEventMouseButton.new()
+	scrim_click.button_index = MOUSE_BUTTON_LEFT
+	scrim_click.pressed = true
+	editor._workspace_panel.call("_on_scrim_input", scrim_click)
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN and
+			(doc._undo_stack as Array).size() == cancel_undo,
+		"the picker scrim closes without mutation")
+
+	# Back closes the picker before any workspace change.
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	var handled: bool = editor.handle_back()
+	await get_tree().process_frame
+	_check(handled and editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN
+			and editor.workspace() == "scene",
+		"Back closes the picker first")
+
+	# The Graph Editor library is select-only and needs no span.
+	editor.set_workspace("graph")
+	for _i in 2:
+		await get_tree().process_frame
+	editor.select_graph_context(obj, "position", {})
+	await get_tree().process_frame
+	var library = editor._graph_workspace.saved_graphs_panel()
+	var library_card = library.card(saved_id)
+	_check(library_card != null, "the Graph library keeps the saved card")
+	_check(library_card != null and not library_card.select_button().disabled,
+		"a library card is selectable without a selected span")
+	_check(library_card != null and library_card.overflow_button().visible,
+		"a library card keeps Rename/Delete available")
+	var library_undo: int = (doc._undo_stack as Array).size()
+	if library_card != null:
+		library_card.select_button().pressed.emit()
+	await get_tree().process_frame
+	_check((doc._undo_stack as Array).size() == library_undo
+			and str(doc.curve_segment_at(obj, "position", start)
+				.get("family", "")) == "cubic",
+		"a library card tap selects but never applies")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_drop_targets() -> void:
+	print("GRAPH STEP: graph drop targets")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var fixture := _seed_assign_fixture(editor)
+	var doc = fixture["doc"]
+	var obj: String = fixture["object"]
+	var saved_id: String = fixture["saved_id"]
+	editor.set_workspace("graph")
+	for _i in 2:
+		await get_tree().process_frame
+	var timeline = editor._timeline
+	var library = editor._graph_workspace.saved_graphs_panel()
+	timeline.set_channel("position")
+	timeline.set_strip_expanded(false)
+	await get_tree().process_frame
+	_check(not timeline.has_drop_target()
+			and timeline.drop_reason()
+				== "Expand the timeline and select a clip segment to apply a graph.",
+		"a collapsed strip is not a drop target and states the exact reason")
+
+	timeline.set_strip_expanded(true)
+	for _i in 2:
+		await get_tree().process_frame
+	_check(timeline.has_drop_target() and timeline.drop_reason() == "",
+		"an expanded strip with a real channel is a drop target")
+	var card = library.card(saved_id)
+	_check(card != null and card._get_drag_data(Vector2.ZERO)
+			== {"type": "kinema_curve_graph", "id": saved_id},
+		"the card drag data carries the stable payload")
+	timeline._geometry(timeline._sheet)
+	var drop_pos := Vector2(timeline._grid_left + 20.0, 5.0)
+	var drop_undo: int = (doc._undo_stack as Array).size()
+	var dropped: bool = timeline.drop_graph(
+		{"type": "kinema_curve_graph", "id": saved_id}, drop_pos)
+	await get_tree().process_frame
+	_check(dropped and (doc._undo_stack as Array).size() == drop_undo + 1,
+		"a real row drop applies the graph through one undo entry")
+	var record: Dictionary = doc.curve_segment_at(obj, "position", 0.0)
+	_check(absf(float(record.get("x1", -1.0)) - 0.2) < 0.000001,
+		"the row drop writes the saved graph shape")
+	doc.undo()
+
+	var refuse_undo: int = (doc._undo_stack as Array).size()
+	var wrong_type: bool = timeline.drop_graph(
+		{"type": "other", "id": saved_id}, drop_pos)
+	var outside: bool = timeline.drop_graph(
+		{"type": "kinema_curve_graph", "id": saved_id},
+		Vector2(timeline._grid_left + 20.0, timeline._sheet.size.y + 20.0))
+	_check(not wrong_type and not outside
+			and (doc._undo_stack as Array).size() == refuse_undo,
+		"invalid payloads and drops outside a row refuse without mutation")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_picker_docked() -> void:
+	print("GRAPH STEP: graph picker in the docked layout")
+	var main = await _boot_main(1280, 800)
+	var editor = main._editor
+	var fixture := _seed_assign_fixture(editor)
+	editor.set_workspace("scene")
+	editor._set_timeline_expanded(true)
+	for _i in 3:
+		await get_tree().process_frame
+	editor.select_graph_context(fixture["object"], "position",
+		{"start": 0.0, "end": 1.0})
+	await get_tree().process_frame
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.OVERLAY,
+		"the picker opens in overlay mode even with the docked column")
+	editor._apply_shell()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.OVERLAY,
+		"a shell pass does not hide the open picker")
+	editor.close_graph_picker()
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode()
+			== editor._workspace_panel.Mode.HIDDEN,
+		"closing the docked picker restores the hidden host")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_picker_restores_overlay() -> void:
+	print("GRAPH STEP: picker restores the Scene overlay")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	var fixture := _seed_assign_fixture(editor)
+	editor.set_workspace("scene")
+	editor._set_timeline_expanded(true)
+	for _i in 3:
+		await get_tree().process_frame
+	editor._toggle_scene_panel("scene")
+	await get_tree().process_frame
+	var host = editor._workspace_panel
+	_check(host.mode() == host.Mode.OVERLAY and host.content() != null,
+		"the Scene tree overlay opens before the picker")
+	var tree_content: Control = host.content()
+	editor.select_graph_context(fixture["object"], "position",
+		{"start": 0.0, "end": 1.0})
+	await get_tree().process_frame
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	_check(host.mode() == host.Mode.OVERLAY and host.content() != tree_content,
+		"the picker takes over the Scene overlay host")
+	host.close_button().pressed.emit()
+	await get_tree().process_frame
+	_check(host.mode() == host.Mode.OVERLAY and host.content() == tree_content,
+		"the picker header restores the Scene tree overlay")
+
+	# Android Back runs the same restoration path.
+	editor.open_graph_picker()
+	await get_tree().process_frame
+	var handled: bool = editor.handle_back()
+	await get_tree().process_frame
+	_check(handled and host.mode() == host.Mode.OVERLAY
+			and host.content() == tree_content,
+		"Back restores the Scene tree overlay")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+func _test_graph_narrow_overlay() -> void:
+	print("GRAPH STEP: narrow graph overlay")
+	var main = await _boot_main(915, 412)
+	var editor = main._editor
+	editor.set_workspace("graph")
+	get_window().size = Vector2i(360, 640)
+	main.refresh_layout_scale()
+	for _i in 3:
+		await get_tree().process_frame
+	editor._apply_shell()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var graph = editor._graph_workspace
+	_check(graph.narrow_bar().visible, "360 dp shows the Graph narrow bar")
+	_check(not graph.tracks_panel().visible and not graph.saved_graphs_panel().visible,
+		"360 dp hides both graph columns")
+	graph.tracks_button().pressed.emit()
+	await get_tree().process_frame
+	var overlay = graph.workspace_overlay()
+	_check(overlay.mode() == overlay.Mode.OVERLAY
+		and overlay.content() == graph.tracks_panel(),
+		"the Tracks button opens the single overlay")
+	graph.graphs_button().pressed.emit()
+	await get_tree().process_frame
+	_check(overlay.mode() == overlay.Mode.OVERLAY
+		and overlay.content() == graph.saved_graphs_panel(),
+		"the Graphs button replaces Tracks with Saved Graphs")
+	overlay.close_button().pressed.emit()
+	await get_tree().process_frame
+	_check(overlay.mode() == overlay.Mode.HIDDEN,
+		"closing the graph overlay hides it")
+	graph.tracks_button().pressed.emit()
+	await get_tree().process_frame
+	var scrim_click := InputEventMouseButton.new()
+	scrim_click.button_index = MOUSE_BUTTON_LEFT
+	scrim_click.pressed = true
+	overlay.call("_on_scrim_input", scrim_click)
+	await get_tree().process_frame
+	_check(overlay.mode() == overlay.Mode.HIDDEN,
+		"the graph scrim closes the narrow overlay")
+	graph.tracks_button().pressed.emit()
+	await get_tree().process_frame
+	var handled: bool = editor.handle_back()
+	await get_tree().process_frame
+	_check(handled and overlay.mode() == overlay.Mode.HIDDEN
+			and editor.workspace() == "graph",
+		"Back closes the graph overlay before leaving the workspace")
+	main.queue_free()
+	await get_tree().process_frame

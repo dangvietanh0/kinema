@@ -19,17 +19,16 @@ signal workspace_changed(id: String)
 const DocumentScript = preload("res://src/core/document.gd")
 const RenderExport = preload("res://src/core/render_export.gd")
 const EditorViewScript = preload("res://src/viewport/editor_view.gd")
-const OutlinerScript = preload("res://src/ui/outliner.gd")
-const InspectorScript = preload("res://src/ui/inspector.gd")
+const OutlinerPanelScene = preload("res://src/ui/scenes/outliner_panel.tscn")
+const InspectorPanelScene = preload("res://src/ui/scenes/inspector_panel.tscn")
+const SavedGraphsPanelScene = preload("res://src/ui/scenes/saved_graphs_panel.tscn")
 const TimelineScript = preload("res://src/ui/timeline.gd")
 const OverlayScript = preload("res://src/ui/overlay.gd")
 const WorkspaceBarScript = preload("res://src/ui/components/workspace_bar.gd")
 const ContextBarScript = preload("res://src/ui/components/context_bar.gd")
-const TransportBarScript = preload("res://src/ui/components/transport_bar.gd")
 const MenuPanelScript = preload("res://src/ui/components/menu_panel.gd")
 const StageHostScript = preload("res://src/ui/components/stage_host.gd")
 const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd")
-const AnimatePaneScript = preload("res://src/ui/animate_pane.gd")
 const PerfOverlayScript = preload("res://src/ui/components/perf_overlay.gd")
 const SettingsPanelScript = preload("res://src/ui/settings_panel.gd")
 const InterfaceSheetScript = preload("res://src/ui/interface_sheet.gd")
@@ -65,13 +64,10 @@ const RISK_RESTORED_TOAST := "Mobile-safe graphics restored"
 
 const AUTOSAVE_SECONDS := 30.0
 const SHORT_MAX_HEIGHT := 520.0
-## At this width the Shading/Rig/Render panel becomes part of the layout; the
-## stage keeps at least 487 dp (768 - 280 - 1 dp gutter).
-const PANEL_RESERVE_MIN_WIDTH := 768.0
-const PANEL_RESERVED_MIN := 280.0
-const PANEL_RESERVED_MAX := 360.0
-const PANEL_OVERLAY_MAX := 400.0
-const PANEL_OVERLAY_MARGIN := 16.0
+## The Scene right column docks at this width; below it the scene tree and the
+## inspector share the floating overlay host.
+const RIGHT_COLUMN_MIN_WIDTH := 1024.0
+const RIGHT_COLUMN_WIDTH := 300.0
 
 ## Material swatches are a graphite ramp. The hex field still accepts any
 ## colour, but the default palette never pulls the workbench off-message.
@@ -81,13 +77,21 @@ const COLOR_PALETTE := [
 	"#D8D8D8", "#BDBDBD", "#A0A0A0", "#7A7A7A", "#4A4A4A", "#202020",
 ]
 
-## The five workspaces are the shell's top-level mental model. They are
+## The three workspaces are the shell's top-level mental model. They are
 ## independent from the layout preset: a phone can show any workspace in
-## Compact or Studio, and the choice survives project open.
-const WORKSPACES := ["scene", "shading", "rig", "animate", "render"]
+## Compact or Studio, and the choice survives project open. The legacy ids
+## (`shading`, `animate`, `rig`, `render`) keep working forever and map onto
+## these three.
+const CANONICAL_WORKSPACES := ["scene", "graph", "material"]
+const WORKSPACES := CANONICAL_WORKSPACES
+const LEGACY_WORKSPACES := {
+	"shading": "material",
+	"animate": "scene",
+	"rig": "scene",
+	"render": "scene",
+}
 const WORKSPACE_LABELS := {
-	"scene": "Scene", "shading": "Shading", "rig": "Rig",
-	"animate": "Animate", "render": "Render",
+	"scene": "Scene", "graph": "Graph", "material": "Material",
 }
 
 var doc: DocumentScript = null
@@ -97,10 +101,19 @@ var _layout: VBoxContainer
 var _workspace_bar: PanelContainer
 var _context_bar: PanelContainer
 var _transport_bar: PanelContainer
+var _workspace_host: Control
+var _scene_workspace: Control
+var _graph_workspace: Control
+var _material_workspace: Control
+var _floating_layer: Control
+var _menus: Control
+var _rig_float: PanelContainer
+var _render_float: PanelContainer
+var _timeline_panel: PanelContainer
+var _timeline_expanded := false
 var _instrumentation: PanelContainer
 var _instrumentation_label: Label
 var _instrumentation_visible := false
-var _workspace_menu: Control
 var _project_menu: Control
 var _view_menu: Control
 var _rig_axis_menu: Control
@@ -108,12 +121,15 @@ var _light_menu: Control
 var _camera_menu: Control
 
 var _main: HBoxContainer
-var _center: VBoxContainer
 var _stage_host: Control
 var _workspace_panel: Control
 var _workspace_panel_open := false
-var _panel_spacer: Control
-var _animate_pane: VBoxContainer
+var _graph_picker: Control = null
+var _graph_picker_open := false
+var _graph_picker_previous_content: Control = null
+var _graph_picker_previous_mode := 0
+var _graph_picker_previous_title := ""
+var _graph_picker_previous_badge := ""
 var _viewport_host: Control
 var _view: Control
 var _perf_overlay: PanelContainer
@@ -140,7 +156,6 @@ var _fit_clamped := false
 var layout_info: Dictionary = {}
 var _layout_preset := "studio"
 var _workspace := "scene"
-var _workspace_menu_open := false
 var _context_workspace := ""
 var _closing := false
 var _last_save_auto := false
@@ -213,63 +228,49 @@ var _render_ui_state: Dictionary = {}
 var _look_through := false
 var _look_camera_id := ""
 var _look_perf_was_visible := false
-## The Animate stage preview split. The auto default is derived from the live
-## window height; only the user's toggle writes `editor.animate_stage`.
-var _animate_preview_visible := false
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	clip_contents = true
-	_restore_animate_preview()
-	_layout = VBoxContainer.new()
-	_layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_layout.add_theme_constant_override("separation", int(Kit.GUTTER))
-	add_child(_layout)
-
-	_build_workspace_bar()
-	_build_context_bar()
+	theme = Kit.theme
+	_bind_shell()
+	_host_context_bar()
 	_build_body()
 	_build_transport_bar()
 	_build_instrumentation()
 	_build_workspace_panel()
 	_build_render_hud()
 	_apply_collapsed_sections()
+	_apply_hidden_sections()
 
-	_overlay = OverlayScript.new()
-	add_child(_overlay)
 	_overlay.modal_closed.connect(_on_modal_closed)
 	_overlay.modal_opened.connect(_on_modal_opened)
 	_overlay.set_toast_anchor(_viewport_host)
 
-	# The two shell menus are persistent nodes so their rows and scrim do not
-	# have to be rebuilt on every open. They paint above the workbench and below
-	# the modal overlay (z 100).
-	_workspace_menu = MenuPanelScript.new()
-	_workspace_menu.name = "WorkspaceMenu"
-	_workspace_menu.row_selected.connect(_on_workspace_menu_row)
-	_workspace_menu.closed.connect(func() -> void: _workspace_menu_open = false)
-	add_child(_workspace_menu)
+	# The shell menus are persistent nodes so their rows and scrim do not have
+	# to be rebuilt on every open. They paint above the workbench and below the
+	# modal overlay (z 100).
 	_project_menu = MenuPanelScript.new()
 	_project_menu.name = "ProjectMenu"
 	_project_menu.row_selected.connect(_on_project_menu_row)
-	add_child(_project_menu)
+	_menus.add_child(_project_menu)
 
 	_view_menu = MenuPanelScript.new()
 	_view_menu.name = "ViewMenu"
 	_view_menu.row_selected.connect(_on_view_menu_row)
-	add_child(_view_menu)
+	_menus.add_child(_view_menu)
 	_rig_axis_menu = MenuPanelScript.new()
 	_rig_axis_menu.name = "RigAxisMenu"
 	_rig_axis_menu.row_selected.connect(_on_rig_axis_menu_row)
-	add_child(_rig_axis_menu)
+	_menus.add_child(_rig_axis_menu)
 	_light_menu = MenuPanelScript.new()
 	_light_menu.name = "LightMenu"
 	_light_menu.row_selected.connect(_on_light_menu_row)
-	add_child(_light_menu)
+	_menus.add_child(_light_menu)
 	_camera_menu = MenuPanelScript.new()
 	_camera_menu.name = "CameraMenu"
 	_camera_menu.row_selected.connect(_on_camera_menu_row)
-	add_child(_camera_menu)
+	_menus.add_child(_camera_menu)
 
 	_autosave = Timer.new()
 	_autosave.wait_time = _autosave_seconds()
@@ -289,66 +290,109 @@ func _ready() -> void:
 # Construction
 # -------------------------------------------------------------------------
 
-func _build_workspace_bar() -> void:
-	_workspace_bar = WorkspaceBarScript.new()
-	_workspace_bar.action_requested.connect(_on_chrome_action)
-	_workspace_bar.workspace_tab_requested.connect(_on_workspace_tab_requested)
-	_workspace_bar.more_workspaces_requested.connect(_toggle_workspace_menu)
-	_workspace_bar.camera_exit_requested.connect(_exit_look_through)
-	_layout.add_child(_workspace_bar)
+## Resolves the static chrome authored in `editor.tscn` and connects its
+## intent signals. Nothing here creates a second bar or a second switch.
+func _bind_shell() -> void:
+	_layout = get_node_or_null("%Layout") as VBoxContainer
+	_workspace_bar = get_node_or_null("%WorkspaceBar") as PanelContainer
+	_context_bar = get_node_or_null("%ContextBar") as PanelContainer
+	_workspace_host = get_node_or_null("%WorkspaceHost") as Control
+	_scene_workspace = get_node_or_null("%SceneWorkspace") as Control
+	_graph_workspace = get_node_or_null("%GraphWorkspace") as Control
+	_material_workspace = get_node_or_null("%MaterialWorkspace") as Control
+	_instrumentation = get_node_or_null("%Instrumentation") as PanelContainer
+	_instrumentation_label = get_node_or_null("%InstrumentationLabel") as Label
+	_floating_layer = get_node_or_null("%FloatingLayer") as Control
+	_rig_float = get_node_or_null("%RigFloat") as PanelContainer
+	_render_float = get_node_or_null("%RenderFloat") as PanelContainer
+	_overlay = get_node_or_null("%Overlay") as Control
+	_menus = get_node_or_null("%Menus") as Control
+	if _workspace_bar != null:
+		_workspace_bar.action_requested.connect(_on_chrome_action)
+		_workspace_bar.workspace_tab_requested.connect(_on_workspace_tab_requested)
+		_workspace_bar.camera_exit_requested.connect(_exit_look_through)
+	if _context_bar != null:
+		_context_bar.action_requested.connect(_on_context_action)
+	if _scene_workspace != null \
+			and _scene_workspace.has_signal("panel_hidden_changed") \
+			and not _scene_workspace.is_connected(
+				"panel_hidden_changed", _on_scene_panel_hidden_changed):
+		_scene_workspace.connect(
+			"panel_hidden_changed", _on_scene_panel_hidden_changed)
+	if _rig_float != null:
+		_rig_float.closed.connect(_on_rig_float_closed)
+	if _render_float != null:
+		_render_float.closed.connect(_on_render_float_closed)
+	if _graph_workspace != null:
+		if _graph_workspace.has_signal("context_requested") \
+				and not _graph_workspace.is_connected(
+					"context_requested", _on_graph_context_requested):
+			_graph_workspace.connect("context_requested", _on_graph_context_requested)
+		var library: Control = _graph_workspace.call("saved_graphs_panel")
+		if library != null:
+			if library.has_signal("rename_requested") \
+					and not library.is_connected(
+						"rename_requested", _on_graph_rename_requested):
+				library.connect("rename_requested", _on_graph_rename_requested)
+			if library.has_signal("delete_requested") \
+					and not library.is_connected(
+						"delete_requested", _on_graph_delete_requested):
+				library.connect("delete_requested", _on_graph_delete_requested)
 
-func _build_context_bar() -> void:
-	_context_bar = ContextBarScript.new()
-	_context_bar.action_requested.connect(_on_context_action)
-	_layout.add_child(_context_bar)
+func _host_context_bar() -> void:
+	# The authored ContextBar stays in editor.tscn so it remains editable. The
+	# shell moves that one instance into the scrolling strip after ready; the
+	# parent check keeps a repeated _ready pass idempotent.
+	if _context_bar == null or _workspace_bar == null:
+		return
+	var host: ScrollContainer = _workspace_bar.tool_host()
+	if host == null or _context_bar.get_parent() == host:
+		return
+	var parent := _context_bar.get_parent()
+	if parent != null:
+		parent.remove_child(_context_bar)
+	host.add_child(_context_bar)
+	_context_bar.layout_mode = 2
+	_context_bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_context_bar.size_flags_vertical = Control.SIZE_FILL
+
 
 func _build_transport_bar() -> void:
-	_transport_bar = TransportBarScript.new()
+	# The shared transport is authored inside the Scene bottom band. The editor
+	# only binds its intent; the row is the band's collapsed header.
+	_transport_bar = _scene_workspace.transport_bar() if _scene_workspace != null else null
+	if _transport_bar == null:
+		return
 	_transport_bar.play_requested.connect(_on_transport_play)
 	_transport_bar.skip_start_requested.connect(_on_transport_skip)
 	_transport_bar.time_requested.connect(_open_time_entry_sheet)
 	_transport_bar.add_key_requested.connect(_on_transport_add_key)
 	_transport_bar.animate_requested.connect(_on_transport_animate)
-	_layout.add_child(_transport_bar)
+	_transport_bar.assign_graph_requested.connect(_on_transport_assign_graph)
 
 func _build_instrumentation() -> void:
-	_instrumentation = PanelContainer.new()
-	_instrumentation.name = "Instrumentation"
-	_instrumentation.custom_minimum_size.y = 20
-	_instrumentation.visible = false
+	if _instrumentation == null:
+		return
 	var style := Kit.flat_style(Kit.SURFACE_2, 0, Color(0, 0, 0, 0), 0)
 	style.content_margin_left = 12
 	style.content_margin_right = 12
 	style.content_margin_top = 2
 	style.content_margin_bottom = 2
 	_instrumentation.add_theme_stylebox_override("panel", style)
-	_instrumentation_label = Kit.mono_label("", 11, Kit.TEXT_MUTED)
-	_instrumentation_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_instrumentation.add_child(_instrumentation_label)
-	_layout.add_child(_instrumentation)
+	if _instrumentation_label == null:
+		_instrumentation_label = Kit.mono_label("", 11, Kit.TEXT_MUTED)
+		_instrumentation_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_instrumentation.add_child(_instrumentation_label)
 	_update_instrumentation()
 
 func _build_body() -> void:
-	_main = HBoxContainer.new()
-	_main.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_main.add_theme_constant_override("separation", int(Kit.GUTTER))
-	_layout.add_child(_main)
-
-	_center = VBoxContainer.new()
-	_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	# A one-pixel gutter separates the stage from the Animate pane without
-	# stacking same-valued panels edge to edge.
-	_center.add_theme_constant_override("separation", int(Kit.GUTTER))
-	_main.add_child(_center)
-
 	_stage_host = StageHostScript.new()
 	_stage_host.name = "StageHost"
 	_stage_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_stage_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_stage_host.custom_minimum_size.y = 120
 	_stage_host.clip_contents = true
-	_center.add_child(_stage_host)
+	_scene_workspace.mount_stage(_stage_host)
 
 	_view = EditorViewScript.new()
 	_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -373,13 +417,6 @@ func _build_body() -> void:
 	_viewport_host.add_child(_rig_overlay)
 	_rig_overlay.mode_changed.connect(_on_overlay_mode_changed)
 
-	# The Animate pane is a real sibling below the stage. It owns the one
-	# Timeline instance for the whole shell.
-	_animate_pane = AnimatePaneScript.new()
-	_animate_pane.name = "AnimatePane"
-	_animate_pane.visible = false
-	_center.add_child(_animate_pane)
-
 	# The rotoscope layer sits on the preview surface itself: above the 3D
 	# texture (which renders behind its parent) and below the HUD layer, so
 	# buttons stay on top of the reference image.
@@ -390,16 +427,6 @@ func _build_body() -> void:
 		_view.move_child(_video_overlay, _view._hud_root.get_index())
 
 	_build_timeline()
-
-	# The reserved panel takes real layout width here. The panel surface itself
-	# is a full-rect sibling of the shell; this spacer is the only thing that
-	# changes the stage width.
-	_panel_spacer = Control.new()
-	_panel_spacer.name = "PanelSpacer"
-	_panel_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_panel_spacer.custom_minimum_size.x = 0.0
-	_main.add_child(_panel_spacer)
-
 	_build_panel_content()
 
 func _build_timeline() -> void:
@@ -410,13 +437,45 @@ func _build_timeline() -> void:
 	_timeline.time_entry_requested.connect(_open_time_entry_sheet)
 	_timeline.key_info_requested.connect(_open_key_info_sheet)
 	_timeline.mode_changed.connect(_on_timeline_mode_changed)
-	# The Animate pane is permanent, so fold is a sheet state, not a shell
-	# state. The transport's chevron and the compact header's close action both
-	# collapse the dope sheet and leave the transport reachable.
-	_timeline.close_requested.connect(func() -> void:
-		_timeline.set_sheet_visible(not _timeline.sheet_visible())
-	)
-	_animate_pane.setup(_timeline)
+	# The Scene band is permanent, so fold is a shell state: the transport's
+	# chevron collapses the whole band. In Graph the same chevron expands or
+	# collapses the bottom strip.
+	_timeline.close_requested.connect(_on_timeline_close_requested)
+	_timeline.segment_selected.connect(_on_timeline_segment_selected)
+	_timeline.channel_selected.connect(_on_timeline_channel_selected)
+	if _timeline.has_signal("selection_changed") \
+			and not _timeline.is_connected("selection_changed",
+				_on_timeline_selection_changed):
+		_timeline.selection_changed.connect(_on_timeline_selection_changed)
+	if _timeline.has_signal("skip_requested") \
+			and not _timeline.is_connected("skip_requested",
+				_on_timeline_skip_requested):
+		_timeline.skip_requested.connect(_on_timeline_skip_requested)
+	if _timeline.has_signal("assign_graph_requested") \
+			and not _timeline.is_connected("assign_graph_requested",
+				_on_timeline_assign_graph_requested):
+		_timeline.assign_graph_requested.connect(_on_timeline_assign_graph_requested)
+	if _timeline.has_signal("duration_changed") \
+			and not _timeline.is_connected("duration_changed",
+				_on_timeline_duration_changed):
+		_timeline.duration_changed.connect(_on_timeline_duration_changed)
+	if _timeline.has_signal("fps_changed") \
+			and not _timeline.is_connected("fps_changed",
+				_on_timeline_fps_changed):
+		_timeline.fps_changed.connect(_on_timeline_fps_changed)
+	if _timeline.has_signal("graph_dropped") \
+			and not _timeline.is_connected("graph_dropped",
+				_on_timeline_graph_dropped):
+		_timeline.graph_dropped.connect(_on_timeline_graph_dropped)
+	_scene_workspace.mount_timeline(_timeline)
+	if _graph_workspace != null and _graph_workspace.has_method("bind_timeline"):
+		_graph_workspace.call("bind_timeline", _timeline)
+	_timeline_panel = _scene_workspace.timeline_band()
+	_timeline_expanded = false
+	# Scene is a dope sheet. The switch stays available to other workspaces and
+	# tests, but the Scene pane never offers it.
+	_timeline.set_dope_only(true)
+	_timeline.set_mode("dope")
 	# Ease/Value/Speed is graph state, unrelated to the Dope/Graph pane tabs.
 	var graph: Control = _timeline.segment_graph()
 	if graph != null:
@@ -426,22 +485,24 @@ func _build_timeline() -> void:
 ## The panel host owns the existing content. The outliner, inspector and rig
 ## panel keep their signals and state; only their mount point moves.
 func _build_panel_content() -> void:
-	_outliner_panel = PanelContainer.new()
-	_outliner_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_outliner_panel.add_theme_stylebox_override("panel", Kit.flat_style(Kit.SURFACE, 0, Color(0, 0, 0, 0), 0))
+	_outliner_panel = _scene_workspace.outliner_panel()
+	_inspector_panel = _scene_workspace.inspector_panel()
 
-	_outliner = OutlinerScript.new()
+	# The wrappers are authored in the Scene workspace. The captured panels are
+	# instances, so the scene-tree and property controls keep their full state.
+	_outliner = OutlinerPanelScene.instantiate()
+	_outliner.name = "Outliner"
+	_outliner.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_outliner.add_requested.connect(_open_add_sheet)
 	_outliner.collapse_toggled.connect(func(collapsed: bool) -> void:
 		_set_section_collapsed("outliner", collapsed)
 	)
-	_outliner_panel.add_child(_outliner)
+	if _outliner_panel != null:
+		_outliner_panel.add_child(_outliner)
 
-	_inspector_panel = PanelContainer.new()
-	_inspector_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_inspector_panel.add_theme_stylebox_override("panel", Kit.flat_style(Kit.SURFACE, 0, Color(0, 0, 0, 0), 0))
-
-	_inspector = InspectorScript.new()
+	_inspector = InspectorPanelScene.instantiate()
+	_inspector.name = "Inspector"
+	_inspector.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_inspector.add_requested.connect(_open_add_sheet)
 	_inspector.color_requested.connect(_open_color_sheet)
 	_inspector.choose_material_requested.connect(_edit_material_in_shading)
@@ -450,7 +511,13 @@ func _build_panel_content() -> void:
 	_inspector.collapse_toggled.connect(func(collapsed: bool) -> void:
 		_set_section_collapsed("inspector", collapsed)
 	)
-	_inspector_panel.add_child(_inspector)
+	if _inspector_panel != null:
+		_inspector_panel.add_child(_inspector)
+	_scene_workspace.register_panels(_outliner, _inspector)
+	if not _scene_workspace.timeline_collapse_requested.is_connected(
+			_on_timeline_collapse_requested):
+		_scene_workspace.timeline_collapse_requested.connect(
+			_on_timeline_collapse_requested)
 
 	_rig_frame = PanelContainer.new()
 	_rig_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -462,8 +529,10 @@ func _build_panel_content() -> void:
 	_rig_frame.add_child(_rig_panel)
 	if doc != null:
 		_rig_panel.setup(doc)
+	if _rig_float != null:
+		_rig_float.set_content(_rig_panel)
 
-	# The Shading workspace embeds the real library and editor. The document
+	# The Material workspace embeds the real library and editor. The document
 	# arrives with _adopt_document(); setup() is repeated there so both children
 	# build against the live MaterialSystem.
 	_shading_panel = ShadingPanelScript.new()
@@ -471,24 +540,29 @@ func _build_panel_content() -> void:
 	_shading_panel.changed.connect(func() -> void: _on_material_sheet_changed(""))
 	_shading_panel.delete_requested.connect(_confirm_delete_material)
 	_shading_panel.color_requested.connect(_on_material_color_requested)
+	_material_workspace.mount_content(_shading_panel)
 
 	_render_panel = RenderPanelScript.new()
 	_render_panel.setup(doc, _view)
 	_render_panel.export_requested.connect(_export_glb)
 	_render_panel.tab_changed.connect(func(_tab: String) -> void:
-		if _workspace == "render" and _workspace_panel != null:
-			_workspace_panel.set_badge(_render_panel.current_output())
+		if _workspace == "scene" and _render_float != null and _render_float.visible:
+			_render_float.set_badge(_render_panel.current_output())
 	)
 	_media_export = _render_panel.media_sheet()
 	_media_export.export_requested.connect(_run_media_export)
 	_media_export.cancel_requested.connect(func() -> void: _media_cancel = true)
+	if _render_float != null:
+		_render_float.set_content(_render_panel)
 
 func _build_workspace_panel() -> void:
-	_workspace_panel = WorkspacePanelScript.new()
-	_workspace_panel.name = "WorkspacePanel"
-	_workspace_panel.setup("Panel", _workspace_bar.custom_minimum_size.y)
+	# The overlay host is authored in the Scene workspace; the editor only
+	# binds its intent and gives it the content the user opens.
+	_workspace_panel = _scene_workspace.workspace_panel()
+	if _workspace_panel == null:
+		return
+	_workspace_panel.setup("Panel", 0.0)
 	_workspace_panel.closed.connect(_on_workspace_panel_closed)
-	add_child(_workspace_panel)
 
 func _build_render_hud() -> void:
 	_render_hud = PanelContainer.new()
@@ -572,83 +646,129 @@ func workspace() -> String:
 
 ## Switches the workspace and, unless asked otherwise, remembers it for the
 ## next project open. An unknown id falls back to Scene rather than leaving the
-## shell on a surface that does not exist.
+## shell on a surface that does not exist. The legacy ids (`shading`,
+## `animate`, `rig`, `render`) are accepted forever and carry their old
+## behaviour: `animate` expands the Scene timeline, `rig`/`render` open the
+## matching float over Scene.
 func set_workspace(id: String, persist := true) -> void:
-	var next := id if id in WORKSPACES else "scene"
+	var next := id if id in CANONICAL_WORKSPACES else str(LEGACY_WORKSPACES.get(id, "scene"))
 	if persist:
+		Prefs.set_value("ui.workspace", next)
 		Prefs.set_value("editor.workspace", next)
-	if next == _workspace:
-		return
+	var leaving_scene := _workspace == "scene" and next != "scene"
+	var changed := next != _workspace
+	if leaving_scene:
+		close_graph_picker()
+		_workspace_panel_open = false
+		_hide_workspace_panel()
+		close_rig_float()
+		close_render_float()
 	_workspace = next
-	_workspace_panel_open = next in ["shading", "rig", "render"]
-	_workspace_menu_open = false
-	workspace_changed.emit(next)
+	if changed and next == "scene" and _timeline != null:
+		# Scene is a dope sheet; entering it never inherits the Graph pane mode.
+		_timeline.set_dope_only(true)
+		_timeline.set_mode("dope")
+	if _workspace_bar != null:
+		_workspace_bar.set_workspace(next)
+	if changed:
+		workspace_changed.emit(next)
+	if id == "animate":
+		_set_timeline_expanded(true)
+	elif id == "rig":
+		open_rig_float()
+	elif id == "render":
+		open_render_float()
+	_update_header()
 	call_deferred("_apply_shell")
 
 
-func workspace_menu_open() -> bool:
-	return _workspace_menu_open
-
-
-## One compact menu for the two secondary workspaces. Rig and Render no longer
-## own permanent tabs; the More control carries the active name while either is
-## current. The header carries the project title the removed chip used to hold.
-func _toggle_workspace_menu() -> void:
-	if doc == null or _workspace_menu == null or _workspace_bar == null:
-		return
-	if _workspace_menu_open:
-		_workspace_menu.close()
-		_workspace_menu_open = false
-		return
-	if _project_menu != null:
-		_project_menu.close()
-	_workspace_menu.set_layout_mode(layout_mode())
-	_workspace_menu.set_empty_text("")
-	_workspace_menu.set_max_width(280.0)
-	_workspace_menu.open_menu(
-		_workspace_bar.more_button(),
-		"Workspaces",
-		doc.title if doc != null else "Untitled",
-		false
-	)
-	var copy := {
-		"rig": ["Skeletons, poses and IK", "bone"],
-		"render": ["Stills, video, camera tracks and GLB", "clapperboard"],
-	}
-	for id in ["rig", "render"]:
-		var detail: Array = copy[id]
-		_workspace_menu.add_row(
-			id,
-			str(WORKSPACE_LABELS.get(id, id)),
-			str(detail[1]),
-			str(detail[0]),
-			id == _workspace,
-			true,
-			"",
-			44.0
-		)
-	_workspace_menu_open = true
-
-
 func _on_workspace_tab_requested(id: String) -> void:
-	if _workspace_menu_open and _workspace_menu != null:
-		_workspace_menu.close()
-		_workspace_menu_open = false
 	set_workspace(id)
-	_update_header()
-
-
-func _on_workspace_menu_row(id: String) -> void:
-	_workspace_menu_open = false
-	set_workspace(id)
-	_update_header()
 
 
 func _on_workspace_changed(_id: String) -> void:
 	_update_header()
 	_update_rig_badge()
-	if _workspace == "shading":
+	if _workspace == "material":
 		_sync_shading_target()
+
+
+## The context row follows the visible surface, not only the workspace. An open
+## Rig or Render float takes the row while it is live over Scene.
+func _context_key() -> String:
+	if _workspace != "scene":
+		return _workspace
+	if _rig_float != null and _rig_float.is_open():
+		return "rig"
+	if _render_float != null and _render_float.is_open():
+		return "render"
+	return "scene"
+
+
+func _set_timeline_expanded(expanded: bool) -> void:
+	_timeline_expanded = expanded
+	if _scene_workspace != null:
+		_scene_workspace.set_timeline_expanded(expanded)
+	if _timeline_panel != null:
+		_timeline_panel.visible = _workspace == "scene"
+	_context_workspace = ""
+	call_deferred("_apply_shell")
+
+
+func open_rig_float() -> void:
+	if _rig_float == null:
+		return
+	_close_menus()
+	close_render_float()
+	if _rig_panel != null:
+		_rig_float.set_content(_rig_panel)
+	_update_rig_badge()
+	_rig_float.open()
+	_context_workspace = ""
+	_sync_context_actions(true)
+
+
+func close_rig_float() -> void:
+	if _rig_float != null and _rig_float.is_open():
+		_rig_float.close()
+
+
+func open_render_float() -> void:
+	if _render_float == null:
+		return
+	_close_menus()
+	close_rig_float()
+	if _render_panel != null:
+		_render_float.set_content(_render_panel)
+		_render_float.set_badge(_render_panel.current_output())
+	_render_float.open()
+	_context_workspace = ""
+	_sync_context_actions(true)
+
+
+func close_render_float() -> void:
+	if _render_float != null and _render_float.is_open():
+		_render_float.close()
+
+
+## Floats use a higher z-index than menus, so a menu left open would paint
+## beneath the float. Every float-open path closes the menu layer first.
+func _close_menus() -> void:
+	if _menus == null:
+		return
+	for child in _menus.get_children():
+		if child.has_method("close"):
+			child.close()
+
+
+func _on_rig_float_closed() -> void:
+	_context_workspace = ""
+	call_deferred("_apply_shell")
+
+
+func _on_render_float_closed() -> void:
+	_context_workspace = ""
+	call_deferred("_apply_shell")
 
 
 # -------------------------------------------------------------------------
@@ -678,18 +798,44 @@ func _context_actions(id: String) -> Array:
 		"scene":
 			return [
 				_act("select", "Select", "tool-select", 100, false, true),
-				_act("move", "Move", "tool-move", 90, false, true),
-				_act("rotate", "Rotate", "tool-rotate", 80, false, true),
-				_act("scale", "Scale", "tool-scale", 70, false, true),
-				_act("add", "Add", "plus", 60, true),
-				_act("camera_view", "Camera", "camera", 50),
-				_act("scene_tree", "Scene tree", "layers", 40, false, true),
-				_act("inspector", "Properties", "sliders-horizontal", 30, false, true),
+				_act("move", "Move", "tool-move", 96, false, true),
+				_act("rotate", "Rotate", "tool-rotate", 92, false, true),
+				_act("scale", "Scale", "tool-scale", 88, false, true),
+				_act("add", "Add", "plus", 84),
+				_act("camera_view", "Camera", "camera", 80),
+				_act("scene_tree", "Scene tree", "layers", 76, false, true),
+				_act("inspector", "Properties", "sliders-horizontal", 72, false, true),
+				_act("channel_position", "Position channel", "move-3d", 68,
+					false, true, 0.0, "timeline_channel"),
+				_act("channel_rotation", "Rotation channel", "rotate-3d", 67,
+					false, true, 0.0, "timeline_channel"),
+				_act("channel_scale", "Scale channel", "scale-3d", 66,
+					false, true, 0.0, "timeline_channel"),
+				_act("loop", "Loop playback", "repeat", 65, false, true),
+				_act("snap", "Snap keys", "magnet", 64, false, true),
+				_act("delete_key", "Delete key", "trash-2", 63),
+				_act("fit", "Fit clip", "maximize", 62),
+				_act("clip", "Clip and layer", "film", 61),
+				_act("prev_segment", "Previous segment", "rewind", 60),
+				_act("next_segment", "Next segment", "fast-forward", 59),
+				_act("fps", "Frame rate", "", 58, true, false, 64.0),
+				_act("duration", "Clip duration", "", 57, true, false, 88.0),
 				_act("frame", "Frame selection", "focus", 20),
 				_act("grid", "Grid", "grid-3x3", 10, false, true),
 				_act("view", "View", "orbit", 5),
 			]
-		"shading":
+		"graph":
+			return [
+				_act("channel", "Channel", "", 100, true, false, 0.0, "", "chevron-down"),
+				_act("component", "Component", "", 95, true, false, 0.0, "", "chevron-down"),
+				_act("ease", "Ease", "", 90, true, false, 60.0, "graph_tab"),
+				_act("value", "Value", "", 85, true, false, 60.0, "graph_tab"),
+				_act("speed", "Speed", "", 80, true, false, 60.0, "graph_tab"),
+				_act("add_key", "Add key", "diamond-plus", 75),
+				_act("save_graph", "Save graph", "sparkles", 70),
+				_act("fit", "Fit", "focus", 65),
+			]
+		"material":
 			return [
 				_act("assign", "Assign", "check", 100, true),
 				_act("select", "Select", "tool-select", 98, false, true),
@@ -727,7 +873,7 @@ func _context_actions(id: String) -> Array:
 				_act("dope", "Dope", "", 80, true, false, 60.0, "timeline_mode"),
 				_act("graph", "Graph", "", 75, true, false, 60.0, "timeline_mode"),
 				_act("fit", "Fit", "focus", 70),
-				_stage_toggle_action(),
+				_act("stage_toggle", "Timeline", "panel-bottom", 65, true, true),
 			]
 		"render":
 			return [
@@ -750,9 +896,10 @@ func _context_actions(id: String) -> Array:
 func _sync_context_actions(force := false) -> void:
 	if _context_bar == null:
 		return
-	if force or _context_workspace != _workspace:
-		_context_bar.set_actions(_context_actions(_workspace))
-		_context_workspace = _workspace
+	var key := _context_key()
+	if force or _context_workspace != key:
+		_context_bar.set_actions(_context_actions(key))
+		_context_workspace = key
 	_sync_context_state()
 
 
@@ -763,33 +910,56 @@ func _sync_context_state() -> void:
 		return
 	for tool in ["select", "move", "rotate", "scale"]:
 		_context_bar.set_action_active(tool, _tool == tool)
+	var graph_tab := ""
+	var graph_panel: Control = _timeline.segment_graph() if _timeline != null else null
+	if graph_panel != null and graph_panel.has_method("tab"):
+		graph_tab = str(graph_panel.call("tab"))
 	if _timeline != null:
 		_context_bar.set_action_active("dope", _timeline.mode() == "dope")
-		_context_bar.set_action_active("graph", _timeline.mode() == "graph")
-	if _workspace == "animate":
-		var preview_fits := _stage_preview_fits()
-		_context_bar.set_action_enabled("stage_toggle", preview_fits,
-			"Not enough height for stage preview")
-		_context_bar.set_action_active("stage_toggle",
-			_animate_preview_visible and preview_fits)
+	_context_bar.set_action_active("ease", graph_tab == "ease")
+	_context_bar.set_action_active("value", graph_tab == "value")
+	_context_bar.set_action_active("speed", graph_tab == "speed")
 	if _view != null:
 		_context_bar.set_action_active("grid", _view.grid_enabled())
 	var panel_mode: int = _workspace_panel.mode() if _workspace_panel != null \
 		else WorkspacePanelScript.Mode.HIDDEN
 	var panel_overlay: bool = panel_mode == WorkspacePanelScript.Mode.OVERLAY
-	var panel_reserved: bool = panel_mode == WorkspacePanelScript.Mode.RESERVED
-	_context_bar.set_action_active(
-		"scene_tree",
-		_workspace == "scene" and panel_overlay and _workspace_panel.content() == _outliner_panel)
-	_context_bar.set_action_active(
-		"inspector",
-		_workspace == "scene" and panel_overlay and _workspace_panel.content() == _inspector_panel)
-	if _workspace in ["shading", "rig", "render"]:
-		_context_bar.set_action_enabled(
-			"panel", not panel_reserved, "The panel is already open.")
-		_context_bar.set_action_active("panel", panel_reserved or panel_overlay)
+	var docked: bool = _scene_workspace != null \
+		and _scene_workspace.right_column_docked()
+	var outliner_visible: bool = _workspace == "scene" and (
+		(docked and not _scene_workspace.panel_hidden("outliner"))
+		or (not docked and panel_overlay
+			and _workspace_panel.content() == _outliner_panel))
+	var inspector_visible: bool = _workspace == "scene" and (
+		(docked and not _scene_workspace.panel_hidden("inspector"))
+		or (not docked and panel_overlay
+			and _workspace_panel.content() == _inspector_panel))
+	_context_bar.set_action_active("scene_tree", outliner_visible)
+	_context_bar.set_action_active("inspector", inspector_visible)
+	match _context_key():
+		"material":
+			_context_bar.set_action_enabled("panel", false,
+				"The Material workspace is always open.")
+			_context_bar.set_action_active("panel", true)
+		"rig":
+			_context_bar.set_action_enabled("panel", false, "The panel is already open.")
+			_context_bar.set_action_active("panel", true)
+		"render":
+			_context_bar.set_action_enabled("panel", false, "The panel is already open.")
+			_context_bar.set_action_active("panel", true)
 
 	var selected := doc.selected_id if doc != null else ""
+	_context_bar.set_action_enabled("add_key", selected != "",
+		"Select an object to add a key.")
+	if _workspace == "graph":
+		var save_reason := _graph_save_reason()
+		_context_bar.set_action_enabled("save_graph", save_reason == "", save_reason)
+		_context_bar.set_action_enabled("channel", selected != "",
+			"Select an object to edit its channel.")
+		_context_bar.set_action_enabled("component", selected != "",
+			"Select an object to pick a component.")
+		_context_bar.set_action_enabled("fit", doc != null,
+			"Open a project to fit the graph.")
 	var assign_reason := "Select an object to assign this material."
 	var assign_ready := false
 	if doc != null and selected != "" and doc.material_system != null:
@@ -800,6 +970,34 @@ func _sync_context_state() -> void:
 	for tool_id in ["select", "move", "rotate", "scale"]:
 		_context_bar.set_action_enabled(tool_id, selected != "",
 			"Select an object to transform.")
+
+	# The Scene top strip mirrors the Timeline's real state. The moved controls
+	# are the same document operations the transport used to own.
+	if _workspace == "scene" and _timeline != null:
+		var visible: String = _timeline.visible_channel()
+		for channel in ["position", "rotation", "scale"]:
+			_context_bar.set_action_active("channel_" + channel, channel == visible)
+		_context_bar.set_action_active("loop", _timeline.loop_enabled())
+		_context_bar.set_action_active("snap", _timeline.snap_enabled())
+		_context_bar.set_action_enabled("delete_key", _timeline.can_delete_key(),
+			"Select a key to delete.")
+		var prev_button: Button = _timeline.prev_segment_button()
+		var next_button: Button = _timeline.next_segment_button()
+		_context_bar.set_action_enabled("prev_segment",
+			prev_button != null and not prev_button.disabled, "No previous segment.")
+		_context_bar.set_action_enabled("next_segment",
+			next_button != null and not next_button.disabled, "No next segment.")
+		var fps_action: Button = _context_bar.action_button("fps")
+		if fps_action != null:
+			fps_action.text = _timeline.fps_text()
+			fps_action.tooltip_text = "Frame rate: " + _timeline.fps_text()
+		var duration_action: Button = _context_bar.action_button("duration")
+		if duration_action != null:
+			duration_action.text = _timeline.duration_text()
+			duration_action.tooltip_text = "Clip duration: " + _timeline.duration_text()
+		var has_animation: bool = doc != null and doc.animation_system != null
+		_context_bar.set_action_enabled("clip", has_animation,
+			"Open a project with an animation system.")
 
 	var rig_id := ""
 	var imported := false
@@ -850,7 +1048,11 @@ func _on_context_action(id: String) -> void:
 		"view":
 			_open_view_menu(_context_bar.action_button("view"))
 		"panel":
-			_toggle_workspace_panel()
+			match _context_key():
+				"rig":
+					open_rig_float()
+				"render":
+					open_render_float()
 		"assign":
 			_on_shading_assign()
 		"material_new":
@@ -865,12 +1067,55 @@ func _on_context_action(id: String) -> void:
 			_start_render_output()
 		"still":
 			_start_render_still()
-		"dope", "graph":
-			_timeline.set_mode(id)
+		"channel_position", "channel_rotation", "channel_scale":
+			if _timeline != null:
+				_timeline.set_visible_channel(id.trim_prefix("channel_"))
+		"loop":
+			if _timeline != null:
+				_timeline.toggle_loop()
+		"snap":
+			if _timeline != null:
+				_timeline.toggle_snap()
+		"delete_key":
+			if _timeline != null:
+				_timeline.delete_selected_key()
+		"clip":
+			if _timeline != null:
+				_timeline.open_clip_menu(_context_bar.action_button("clip"))
+		"prev_segment":
+			if _timeline != null:
+				_timeline.step_segment(-1)
+		"next_segment":
+			if _timeline != null:
+				_timeline.step_segment(1)
+		"fps":
+			if _timeline != null:
+				_timeline.open_fps_menu(_context_bar.action_button("fps"))
+		"duration":
+			if _timeline != null:
+				if not _timeline_expanded:
+					_set_timeline_expanded(true)
+				_timeline.open_duration_row()
+		"dope":
+			_timeline.set_mode("dope")
+		"graph":
+			set_workspace("graph")
+		"channel":
+			if _timeline != null:
+				_timeline.open_channel_menu(_context_bar.action_button("channel"))
+		"component":
+			_open_graph_component_menu(_context_bar.action_button("component"))
+		"ease", "value", "speed":
+			if _timeline != null and _timeline.segment_graph() != null:
+				_timeline.segment_graph().set_tab(id)
+		"add_key":
+			_on_transport_add_key()
+		"save_graph":
+			_open_save_graph_sheet()
 		"fit":
 			_fit_animate_pane()
 		"stage_toggle":
-			_toggle_animate_preview()
+			_set_timeline_expanded(not _timeline_expanded)
 	_sync_context_state()
 
 
@@ -883,8 +1128,7 @@ func _edit_material_in_shading(target: Dictionary) -> void:
 	var object_id := str(target.get("object_id", ""))
 	var part_path := str(target.get("part_path", ""))
 	var surface := int(target.get("surface", -1))
-	set_workspace("shading")
-	_workspace_panel_open = true
+	set_workspace("material")
 	_shading_panel.set_target(object_id, part_path, surface)
 	var material_id := ""
 	if doc.material_system != null:
@@ -897,8 +1141,7 @@ func _edit_material_in_shading(target: Dictionary) -> void:
 func _on_shading_assign() -> void:
 	if doc == null or _shading_panel == null:
 		return
-	set_workspace("shading")
-	_workspace_panel_open = true
+	set_workspace("material")
 	_shading_panel.assign_selected()
 	_apply_shell()
 
@@ -906,8 +1149,7 @@ func _on_shading_assign() -> void:
 func _on_shading_new_material() -> void:
 	if doc == null or _shading_panel == null:
 		return
-	set_workspace("shading")
-	_workspace_panel_open = true
+	set_workspace("material")
 	_shading_panel.new_material()
 	_apply_shell()
 
@@ -926,7 +1168,7 @@ func _sync_shading_target() -> void:
 	if doc.get("selected_surface") != null:
 		surface = int(doc.selected_surface)
 	_shading_panel.set_target(object_id, part_path, surface)
-	if _workspace == "shading" and _workspace_panel != null:
+	if _workspace == "material" and _workspace_panel != null:
 		_workspace_panel.set_badge(_shading_badge_text())
 
 
@@ -1140,7 +1382,7 @@ func _open_camera_menu() -> void:
 	_camera_menu.set_layout_mode(layout_mode())
 	_camera_menu.set_empty_text("")
 	var anchor: Control = _context_bar.action_button("camera_view") \
-		if _context_bar != null else _workspace_bar.more_button()
+		if _context_bar != null else _workspace_bar.action_button("menu")
 	_camera_menu.open_menu(anchor, "CAMERA", "", layout_mode() != "desktop")
 	var cameras: Array = []
 	for obj in doc.objects:
@@ -1203,7 +1445,30 @@ func _on_transport_add_key() -> void:
 
 
 func _on_transport_animate() -> void:
-	set_workspace("animate")
+	_set_timeline_expanded(not _timeline_expanded)
+
+
+func _on_transport_assign_graph() -> void:
+	open_graph_picker()
+
+
+## The Timeline's own transport row asks for the same shell operations while the
+## Scene band is expanded.
+func _on_timeline_skip_requested() -> void:
+	_on_transport_skip()
+
+
+func _on_timeline_assign_graph_requested() -> void:
+	_on_transport_assign_graph()
+
+
+func _on_timeline_duration_changed(_value: float) -> void:
+	_sync_context_state()
+
+
+func _on_timeline_fps_changed(_fps: int) -> void:
+	_sync_context_state()
+	_sync_transport_state()
 
 
 func _sync_transport_state() -> void:
@@ -1213,11 +1478,22 @@ func _sync_transport_state() -> void:
 		_transport_bar.set_playing(false)
 		_transport_bar.set_timecode("00:00:00")
 		_transport_bar.set_add_key_enabled(false, "Select an object to add a key.")
+		_transport_bar.set_assign_enabled(false, "Select a segment first")
 		return
 	_transport_bar.set_playing(doc.is_playing)
 	_transport_bar.set_timecode(doc.format_timecode(doc.current_time))
 	_transport_bar.set_add_key_enabled(
 		doc.selected_id != "", "Select an object to add a key.")
+	_sync_assign_state()
+
+
+func _sync_assign_state() -> void:
+	var has_span: bool = doc != null and _timeline != null \
+		and not _timeline.selected_span().is_empty()
+	if _transport_bar != null:
+		_transport_bar.set_assign_enabled(has_span, "Select a segment first")
+	if _timeline != null:
+		_timeline.set_assign_enabled(has_span, "Select a segment first")
 
 
 ## Real frame/time entry. The frame field wins when both are filled; the time
@@ -1506,11 +1782,16 @@ func open_new(meta: Dictionary, template: String) -> void:
 	_overlay.toast("Project created", "check", Kit.SUCCESS)
 
 func open_loaded(meta: Dictionary, data: Dictionary) -> void:
-	_project_meta = meta.duplicate(true)
+	## Load first: a refused project must leave the previous editor untouched.
 	var document := DocumentScript.new()
 	document.project_id = str(meta.get("id", ""))
 	document.project_dir = str(meta.get("path", ""))
-	document.load_project(data, document.project_dir)
+	if not document.load_project(data, document.project_dir):
+		push_warning(document.last_load_error)
+		# The fresh document was never adopted, so free it instead of leaking it.
+		document.free()
+		return
+	_project_meta = meta.duplicate(true)
 	_adopt_document(document)
 	_last_save_auto = false
 	_update_header()
@@ -1530,6 +1811,10 @@ func _adopt_document(document: Node3D) -> void:
 	_outliner.setup(doc)
 	_inspector.setup(doc)
 	_timeline.setup(doc)
+	if _graph_workspace != null and _graph_workspace.has_method("setup"):
+		_graph_workspace.call("setup", doc)
+		if _graph_workspace.has_method("clear_context"):
+			_graph_workspace.call("clear_context")
 	_rig_panel.setup(doc)
 	_shading_panel.setup(doc)
 	# Existing tests inspect the embedded children through these aliases; they
@@ -1568,10 +1853,17 @@ func _adopt_document(document: Node3D) -> void:
 	_update_header()
 	_update_history_buttons()
 	_select_tool(_tool)
-	var saved_workspace := str(Prefs.get_value("editor.workspace", "scene"))
-	_workspace = saved_workspace if saved_workspace in WORKSPACES else "scene"
-	_workspace_panel_open = _workspace in ["shading", "rig", "render"]
-	_workspace_menu_open = false
+	var saved_workspace := ""
+	if Prefs.has_explicit("ui.workspace"):
+		saved_workspace = str(Prefs.get_value("ui.workspace", ""))
+	if saved_workspace == "" or not saved_workspace in CANONICAL_WORKSPACES:
+		var legacy := str(Prefs.get_value("editor.workspace", "scene"))
+		saved_workspace = legacy if legacy in CANONICAL_WORKSPACES \
+			else str(LEGACY_WORKSPACES.get(legacy, "scene"))
+		Prefs.set_value("ui.workspace", saved_workspace)
+	_workspace = saved_workspace
+	_workspace_panel_open = false
+	_set_timeline_expanded(false)
 	# Both calls end with a deferred reframe; arrange the shell once the new
 	# document's deferred work has run so the first frame is already correct.
 	call_deferred("_apply_shell")
@@ -1611,10 +1903,9 @@ func _on_document_rig_selection_changed(_rig_id: String, _bone: String) -> void:
 ## The Rig workspace panel's state badge names the active rig, or says there
 ## is none. Every other workspace keeps an empty badge.
 func _update_rig_badge() -> void:
-	if _workspace_panel == null:
+	if _rig_float == null:
 		return
-	if _workspace != "rig":
-		_workspace_panel.set_badge("")
+	if _workspace != "scene" or not _rig_float.is_open():
 		return
 	var badge := "No rig"
 	if doc != null and doc.rig_system != null:
@@ -1623,7 +1914,7 @@ func _update_rig_badge() -> void:
 			var rig: Dictionary = doc.rig_system.get_rig(rig_id)
 			if not rig.is_empty():
 				badge = str(rig.get("name", "Rig"))
-	_workspace_panel.set_badge(badge)
+	_rig_float.set_badge(badge)
 
 func _on_rig_mode_changed(_enabled: bool) -> void:
 	_sync_rig_overlay()
@@ -1695,6 +1986,8 @@ func _on_graphics_changed() -> void:
 func _on_document_selection_changed(_id: String) -> void:
 	_update_history_buttons()
 	_sync_transport_state()
+	if _workspace == "graph" and doc != null and _timeline != null:
+		select_graph_context(doc.selected_id, str(_timeline.channel()), {})
 	_sync_context_state()
 	_sync_shading_target()
 	if _render_panel != null:
@@ -1921,6 +2214,11 @@ func _on_timeline_mode_changed(mode: String) -> void:
 	_context_bar.set_action_active("dope", mode == "dope")
 	_context_bar.set_action_active("graph", mode == "graph")
 
+
+## The Scene drawer asks to collapse; only the editor owns the expanded flag.
+func _on_timeline_collapse_requested() -> void:
+	_set_timeline_expanded(false)
+
 # -------------------------------------------------------------------------
 # Saving and leaving
 # -------------------------------------------------------------------------
@@ -2008,12 +2306,27 @@ func handle_back() -> bool:
 	if _overlay != null and _overlay.has_modal():
 		_overlay.close_modal()
 		return true
+	if _graph_picker_open:
+		_close_workspace_panel()
+		return true
+	if _graph_workspace != null:
+		var graph_overlay: Control = _graph_workspace.call("workspace_overlay")
+		if graph_overlay != null \
+				and graph_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY:
+			_graph_workspace.call("close_overlay")
+			return true
+	if _workspace == "scene" and _scene_workspace != null \
+			and _scene_workspace.drawer_open():
+		_set_timeline_expanded(false)
+		return true
 	if _workspace_panel != null and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY:
 		_close_workspace_panel()
 		return true
-	if _workspace_menu_open and _workspace_menu != null:
-		_workspace_menu.close()
-		_workspace_menu_open = false
+	if _rig_float != null and _rig_float.is_open():
+		close_rig_float()
+		return true
+	if _render_float != null and _render_float.is_open():
+		close_render_float()
 		return true
 	if _workspace != "scene":
 		set_workspace("scene")
@@ -2027,72 +2340,340 @@ func _notification(what: int) -> void:
 			_save_project(false, true)
 
 # -------------------------------------------------------------------------
-# Animate stage preview
+# Responsive shell
 # -------------------------------------------------------------------------
-
-## The body the Animate split divides: everything below the two fixed bars.
-## Bar sizes are real after layout; their minimums are the honest fallback on
-## the first build.
-func _shell_body_height() -> float:
-	var top := 0.0
-	if _workspace_bar != null:
-		top = _workspace_bar.size.y if _workspace_bar.size.y > 0.0 \
-			else _workspace_bar.custom_minimum_size.y
-	var context := 0.0
-	if _context_bar != null:
-		context = _context_bar.size.y if _context_bar.size.y > 0.0 \
-			else _context_bar.custom_minimum_size.y
-	var instrumentation := 0.0
-	if _instrumentation != null and _instrumentation.visible:
-		instrumentation = _instrumentation.size.y if _instrumentation.size.y > 0.0 \
-			else _instrumentation.custom_minimum_size.y
-	return maxf(0.0, size.y - top - context - instrumentation)
-
-
-func _animate_preview_height() -> float:
-	return clampf(_shell_body_height() * 0.22, 96.0, 200.0)
-
-
-## The tightest case is Graph: the preview must still leave the 120 dp plot
-## floor after the transport, one header and the dope/graph ruler, plus the
-## preset rail (44). A merged header keeps the same total fixed height.
-func _stage_preview_fits() -> bool:
-	var pane_height := _shell_body_height() - _animate_preview_height()
-	return pane_height - 132.0 - 44.0 >= 120.0
-
-
-func _stage_toggle_action() -> Dictionary:
-	var action := _act("stage_toggle", "Stage", "panel-top", 65, false, true, 44.0)
-	if not _stage_preview_fits():
-		action["disabled_reason"] = "Not enough height for stage preview"
-	return action
-
-
-## An explicit choice always wins across sizes; the automatic rule only
-## describes a session that never touched the toggle, and never writes Prefs.
-func _restore_animate_preview() -> void:
-	if Prefs.has_explicit("editor.animate_stage"):
-		_animate_preview_visible = bool(Prefs.get_value("editor.animate_stage", true))
-	else:
-		_animate_preview_visible = size.y >= 480.0
-
-
-func _toggle_animate_preview() -> void:
-	_animate_preview_visible = not _animate_preview_visible
-	Prefs.set_value("editor.animate_stage", _animate_preview_visible)
-	_apply_shell()
-
 
 func _on_graph_tab_changed(tab: String) -> void:
 	Prefs.set_value("editor.graph_tab", tab)
 
 
-# -------------------------------------------------------------------------
-# Responsive shell
-# -------------------------------------------------------------------------
+## The transport chevron folds the Scene sheet and expands the Graph strip. The
+## editor owns the difference because the same Timeline moves between mounts.
+func _on_timeline_close_requested() -> void:
+	if _workspace == "graph":
+		_timeline.set_strip_expanded(not _timeline.strip_expanded())
+	elif _workspace == "scene":
+		# The Scene chevron folds the whole band, not just the sheet. The shell
+		# transport row takes over again as the collapsed band.
+		_set_timeline_expanded(false)
+	else:
+		_timeline.set_sheet_visible(not _timeline.sheet_visible())
+
+
+func _on_timeline_segment_selected(span: Dictionary) -> void:
+	if _graph_workspace == null:
+		return
+	var object_id := doc.selected_id if doc != null else ""
+	var channel := str(_timeline.channel()) if _timeline != null else ""
+	if not span.is_empty():
+		object_id = str(span.get("object", object_id))
+		channel = str(span.get("channel", channel))
+	_graph_workspace.call("set_context", object_id, channel, span)
+	_sync_context_state()
+	_sync_assign_state()
+
+
+## Fires after every selection mutation in the Timeline, including the taps
+## that settle the selected key index after `segment_selected` has been sent.
+## Reading `can_delete_key()` here is what keeps the Delete action honest.
+func _on_timeline_selection_changed() -> void:
+	_sync_context_state()
+
+
+func _on_timeline_graph_dropped(id: String, span: Dictionary) -> void:
+	_apply_saved_graph(id, span)
+
+
+## The Scene transport asks; the editor owns the overlay and the document call.
+## Only a real selected segment can be assigned, so the picker refuses to open
+## without one instead of fabricating a span.
+func open_graph_picker() -> void:
+	if _graph_picker_open or _workspace_panel == null or doc == null \
+			or _timeline == null:
+		return
+	if _timeline.selected_span().is_empty():
+		return
+	_graph_picker_previous_content = _workspace_panel.content()
+	_graph_picker_previous_mode = _workspace_panel.mode()
+	_graph_picker_previous_title = _workspace_panel.state_title()
+	_graph_picker_previous_badge = _workspace_panel.state_badge()
+	var picker: Control = SavedGraphsPanelScene.instantiate()
+	picker.name = "GraphPicker"
+	_workspace_panel.set_content(picker)
+	picker.call("setup", doc)
+	picker.call("set_picker_mode", true)
+	_graph_picker = picker
+	_graph_picker_open = true
+	if picker.has_signal("graph_selected") \
+			and not picker.is_connected("graph_selected", _on_graph_picker_selected):
+		picker.connect("graph_selected", _on_graph_picker_selected)
+	_workspace_panel.set_title("Assign graph")
+	_workspace_panel.set_badge("")
+	_workspace_panel.set_mode(WorkspacePanelScript.Mode.OVERLAY)
+	_scene_workspace.apply_overlay_width(size.x)
+	_sync_context_state()
+
+
+## One cleanup for every close path: header, scrim, Back and a successful
+## apply. The transient picker signal is disconnected exactly once and the host
+## returns to whatever it was showing before.
+func close_graph_picker() -> void:
+	var picker := _graph_picker
+	_graph_picker = null
+	if not _graph_picker_open and picker == null:
+		return
+	_graph_picker_open = false
+	if picker != null and is_instance_valid(picker):
+		if picker.has_signal("graph_selected") \
+				and picker.is_connected("graph_selected", _on_graph_picker_selected):
+			picker.disconnect("graph_selected", _on_graph_picker_selected)
+		if _workspace_panel != null and _workspace_panel.content() == picker:
+			_workspace_panel.set_content(_graph_picker_previous_content)
+		picker.queue_free()
+	if _workspace_panel != null:
+		_workspace_panel.set_title(_graph_picker_previous_title)
+		_workspace_panel.set_badge(_graph_picker_previous_badge)
+		_workspace_panel.set_mode(_graph_picker_previous_mode)
+		_workspace_panel_open = _workspace_panel_is_open()
+	_graph_picker_previous_content = null
+	_graph_picker_previous_mode = WorkspacePanelScript.Mode.HIDDEN
+	_graph_picker_previous_title = ""
+	_graph_picker_previous_badge = ""
+
+
+func _on_graph_picker_selected(id: String) -> void:
+	var span: Dictionary = _timeline.selected_span() if _timeline != null else {}
+	_apply_saved_graph(id, span)
+
+
+## The one assignment path. Document.apply_curve_graph owns the transaction, so
+## there is no second wrapper, history snapshot or duplicate undo entry.
+func _apply_saved_graph(id: String, span := {}) -> Dictionary:
+	if doc == null:
+		return {"ok": false, "id": id,
+			"reason": "The animation system is not available."}
+	var target: Dictionary = span.duplicate(true) if span is Dictionary else {}
+	if target.is_empty() and _timeline != null:
+		target = _timeline.selected_span()
+	if target.is_empty():
+		return {"ok": false, "id": id, "reason": "Select a segment first"}
+	var object_id := str(target.get("object", doc.selected_id))
+	var channel := str(target.get("channel",
+		_timeline.channel() if _timeline != null else ""))
+	var start := float(target.get("start", 0.0))
+	var end := float(target.get("end", 0.0))
+	var result: Dictionary = doc.apply_curve_graph(
+		id, object_id, channel, start, end)
+	if not bool(result.get("ok", false)):
+		if _overlay != null:
+			_overlay.toast(str(result.get("reason", "The saved graph could not be applied.")),
+				"triangle-alert", Kit.WARNING)
+		return result
+	if _graph_picker_open:
+		close_graph_picker()
+	return result
+
+
+func _on_timeline_channel_selected(channel: String) -> void:
+	if _graph_workspace == null or doc == null:
+		return
+	_graph_workspace.call("set_context", doc.selected_id, channel, {})
+	_sync_context_state()
+	_sync_assign_state()
+
+
+func _on_graph_context_requested(object_id: String, channel: String) -> void:
+	select_graph_context(object_id, channel, {})
+
+
+## The one graph selection entry point. The Timeline is moved first, then the
+## workspace stores the same span so the row and the canvas cannot disagree.
+func select_graph_context(object_id: String, channel: String, span := {}) -> void:
+	if doc == null:
+		return
+	if doc.selected_id != object_id and doc.has_method("set_selection"):
+		doc.set_selection(object_id)
+	if _timeline != null:
+		if channel != "":
+			_timeline.set_channel(channel)
+		_timeline.select_span(span)
+	if _graph_workspace != null:
+		var graph_channel := channel
+		if graph_channel == "" and _timeline != null:
+			graph_channel = str(_timeline.channel())
+		_graph_workspace.call("set_context", object_id, graph_channel, span)
+	_sync_context_state()
+	_sync_assign_state()
+
+
+## Empty when the current Graph span can be saved; otherwise the library's own
+## refusal string so the row and Document.save_curve_graph stay one contract.
+func _graph_save_reason() -> String:
+	if doc == null or _graph_workspace == null:
+		return "Only cubic or preset segments can be saved as graphs."
+	var span: Dictionary = _graph_workspace.call("context_span")
+	if span.is_empty() or str(span.get("kind", "")) != "record":
+		return "Only cubic or preset segments can be saved as graphs."
+	var record = span.get("record", {})
+	if record is Dictionary and str((record as Dictionary).get("family", "")) == "baked":
+		return "Baked segments carry keys. Convert to cubic before saving."
+	return ""
+
+
+func _save_graph_with_name(name: String) -> Dictionary:
+	if doc == null or _graph_workspace == null:
+		return {"ok": false, "reason": "The animation system is not available."}
+	var span: Dictionary = _graph_workspace.call("context_span")
+	var object_id := str(span.get("object", doc.selected_id))
+	var channel := str(span.get("channel", _timeline.channel() if _timeline != null else ""))
+	var start := float(span.get("start", 0.0))
+	var end := float(span.get("end", 0.0))
+	return doc.save_curve_graph(name, object_id, channel, start, end)
+
+
+func _rename_graph_with_name(id: String, name: String) -> Dictionary:
+	if doc == null:
+		return {"ok": false, "reason": "The animation system is not available."}
+	return doc.rename_curve_graph(id, name)
+
+
+func _open_save_graph_sheet() -> void:
+	if doc == null or _overlay == null:
+		return
+	var reason := _graph_save_reason()
+	if reason != "":
+		_overlay.toast(reason, "triangle-alert", Kit.WARNING)
+		return
+	_overlay.prompt("Save graph", "Reuse this curve shape on any channel.",
+		"Curve", "Graph name", _on_graph_save_submitted, "Save")
+
+
+func _on_graph_save_submitted(name: String) -> void:
+	var result := _save_graph_with_name(name)
+	if _overlay != null:
+		if bool(result.get("ok", false)):
+			_overlay.toast("Graph saved", "check", Kit.SUCCESS)
+		else:
+			_overlay.toast(str(result.get("reason", "Graph could not be saved.")),
+				"triangle-alert", Kit.WARNING)
+
+
+func _on_graph_rename_requested(id: String) -> void:
+	if doc == null or _overlay == null:
+		return
+	var record: Dictionary = doc.animation_system.graph(id) \
+		if doc.animation_system != null else {}
+	_overlay.prompt("Rename graph", "The curve shape stays unchanged.",
+		str(record.get("name", "Curve")), "Graph name",
+		func(name: String) -> void: _on_graph_rename_submitted(id, name), "Rename")
+
+
+func _on_graph_rename_submitted(id: String, name: String) -> void:
+	var result := _rename_graph_with_name(id, name)
+	if _overlay != null:
+		if bool(result.get("ok", false)):
+			_overlay.toast("Graph renamed", "check", Kit.SUCCESS)
+		else:
+			_overlay.toast(str(result.get("reason", "Graph could not be renamed.")),
+				"triangle-alert", Kit.WARNING)
+
+
+func _on_graph_delete_requested(id: String) -> void:
+	if doc == null:
+		return
+	var result: Dictionary = doc.delete_curve_graph(id)
+	if _overlay != null:
+		if bool(result.get("ok", false)):
+			_overlay.toast("Graph deleted", "trash-2", Kit.SUCCESS)
+		else:
+			_overlay.toast(str(result.get("reason", "Graph could not be deleted.")),
+				"triangle-alert", Kit.WARNING)
+
+
+func _open_graph_component_menu(anchor: Button) -> void:
+	if anchor == null or _timeline == null:
+		return
+	var graph: Control = _timeline.segment_graph()
+	if graph == null:
+		return
+	var components := ["all", "x", "y", "z"]
+	var labels := ["All", "X", "Y", "Z"]
+	var active := str(graph.call("component")) if graph.has_method("component") else "all"
+	var menu := PopupMenu.new()
+	for i in range(components.size()):
+		menu.add_check_item(labels[i], i)
+		menu.set_item_checked(i, components[i] == active)
+	menu.id_pressed.connect(func(index: int) -> void:
+		if index >= 0 and index < components.size():
+			graph.call("set_component", components[index])
+			_sync_context_state()
+		menu.queue_free()
+	)
+	menu.popup_hide.connect(menu.queue_free)
+	# The channel menu uses the same transient-anchor pattern: parenting to the
+	# button puts the popup under it instead of at the editor origin.
+	anchor.add_child(menu)
+	menu.popup_on_parent(Rect2(0.0, anchor.size.y, 1.0, 1.0))
+
 
 func _on_resized() -> void:
 	_apply_shell()
+
+
+## Moves the one Timeline and the one SegmentGraph between their workspace
+## mounts. Parent checks keep the pass idempotent; Material leaves both alive
+## under the previous mount and only hides them.
+func _apply_workspace_mounts(scene: bool) -> void:
+	if _timeline == null:
+		return
+	var graph := _graph_workspace
+	if scene:
+		_timeline.attach_segment_graph()
+		_timeline.set_strip_mode(false)
+		_timeline.set_dope_only(true)
+		_scene_workspace.mount_timeline(_timeline)
+		_timeline.visible = _timeline_expanded
+		if graph != null and graph.has_method("bind_timeline"):
+			graph.call("bind_timeline", _timeline)
+		if graph != null and graph.has_method("close_overlay"):
+			graph.call("close_overlay")
+		return
+	if _workspace == "graph" and graph != null:
+		_timeline.set_dope_only(false)
+		var segment = _timeline.detach_segment_graph() as Control
+		var canvas: Control = graph.call("canvas_mount")
+		if segment != null and canvas != null:
+			if segment.get_parent() != canvas:
+				if segment.get_parent() != null:
+					segment.get_parent().remove_child(segment)
+				canvas.add_child(segment)
+			segment.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			segment.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			segment.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			segment.visible = true
+		var mount: Control = graph.call("timeline_mount")
+		if mount != null and _timeline.get_parent() != mount:
+			if _timeline.get_parent() != null:
+				_timeline.get_parent().remove_child(_timeline)
+			mount.add_child(_timeline)
+		_timeline.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_timeline.visible = true
+		_timeline.set_strip_mode(true)
+		var want_expanded := bool(Prefs.get_value("ui.graph_strip_expanded", false))
+		if _timeline.strip_expanded() != want_expanded:
+			_timeline.set_strip_expanded(want_expanded)
+		if graph.has_method("bind_timeline"):
+			graph.call("bind_timeline", _timeline)
+		graph.call("set_available_width", size.x)
+		return
+	_timeline.visible = false
+	var detached = _timeline.segment_graph() as Control
+	if detached != null:
+		detached.visible = false
+	if graph != null and graph.has_method("close_overlay"):
+		graph.call("close_overlay")
 
 
 ## Arranges the shell for the current workbench mode. Idempotent: it is safe to
@@ -2105,37 +2686,50 @@ func _apply_shell() -> void:
 	# reapplies the shell in one pass.
 	if _render_mode:
 		return
-	_restore_animate_preview()
 	_short = size.y < SHORT_MAX_HEIGHT
-	# The Animate body is exactly the two fixed bars plus the split; the
-	# spec's dp arithmetic counts the pane, not the 1 dp separators.
-	var animate := _workspace == "animate"
-	_layout.add_theme_constant_override("separation",
-		0 if animate else int(Kit.GUTTER))
-	_center.add_theme_constant_override("separation",
-		0 if animate else int(Kit.GUTTER))
-	var preview_height := _animate_preview_height()
-	var preview_on := animate and _animate_preview_visible and _stage_preview_fits()
-	_stage_host.visible = not animate or preview_on
-	if preview_on:
-		_stage_host.custom_minimum_size.y = preview_height
-		_stage_host.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	else:
-		_stage_host.custom_minimum_size.y = 96.0 if _short else 120.0
-		_stage_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_animate_pane.set_stage_preview(preview_on, preview_height)
+	var scene := _workspace == "scene"
+	_layout.add_theme_constant_override("separation", int(Kit.GUTTER))
+	_stage_host.visible = scene
+	if _viewport_host != null:
+		_viewport_host.visible = scene
+	_stage_host.custom_minimum_size.y = 96.0 if _short else 120.0
+	_stage_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_timeline.set_short_layout(_short)
 	_workspace_bar.set_layout_mode(layout_mode())
 	_workspace_bar.set_available_width(size.x)
+	_workspace_bar.set_workspace(_workspace)
 	_context_bar.set_layout_mode(layout_mode())
-	_context_bar.set_available_width(size.x)
+	# The merged strip scrolls; its own More overflow would hide tools behind a
+	# second menu. An unbounded budget keeps every action in the scroll row.
+	_context_bar.set_available_width(-1.0)
 	_transport_bar.set_layout_mode(layout_mode())
 	_instrumentation.visible = _instrumentation_visible and layout_mode() == "desktop"
 	if _overlay != null:
 		_overlay.set_layout_mode(layout_mode())
 	_timeline.set_chrome_mode(layout_mode())
-	_workspace_panel.set_top_bar_height(_workspace_bar.custom_minimum_size.y)
-	_workspace_bar.set_workspace(_workspace)
+	_timeline.set_dope_only(scene)
+	# SceneWorkspace already starts below the top bar; the overlay never
+	# insets itself a second time.
+	_workspace_panel.set_top_bar_height(0.0)
+
+	_scene_workspace.visible = scene
+	_graph_workspace.visible = _workspace == "graph"
+	_material_workspace.visible = _workspace == "material"
+	if _timeline_panel != null:
+		_timeline_panel.visible = scene
+	_apply_workspace_mounts(scene)
+	if scene:
+		_scene_workspace.set_timeline_expanded(_timeline_expanded)
+
+	var docked := scene and size.x >= RIGHT_COLUMN_MIN_WIDTH
+	if docked and not _graph_picker_open:
+		_workspace_panel_open = false
+		_hide_workspace_panel()
+		# The wrappers move into the right column below. Drop the overlay's
+		# reference so a later undock re-hosts the instance instead of showing
+		# an empty panel that still points at the hidden column.
+		_workspace_panel.set_content(null)
+	_dock_scene_panels(docked)
 
 	# Camera look-through is the clean document view: the top bar keeps only
 	# Back, the camera chip and Exit, while every editing row and the workspace
@@ -2145,10 +2739,14 @@ func _apply_shell() -> void:
 		_workspace_bar.set_camera_mode(_camera_name(_look_camera_id))
 		_context_bar.visible = false
 		_transport_bar.visible = false
+		if _timeline_panel != null:
+			_timeline_panel.visible = false
 		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
-		_panel_spacer.custom_minimum_size.x = 0.0
-		_animate_pane.visible = false
+		_rig_float.visible = false
+		_render_float.visible = false
 		_stage_host.visible = true
+		if _viewport_host != null:
+			_viewport_host.visible = true
 		_stage_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_timeline.set_available_width(size.x)
 		_refresh_chrome_values()
@@ -2156,94 +2754,116 @@ func _apply_shell() -> void:
 
 	_workspace_bar.set_camera_mode("")
 	_context_bar.visible = true
-	_transport_bar.visible = _workspace != "animate"
-	_animate_pane.visible = _workspace == "animate"
+	# The expanded Scene band owns its one transport row inside the Timeline.
+	_transport_bar.visible = scene and not _timeline_expanded
 	_update_workspace_panel()
 	_sync_context_actions()
 	_sync_transport_state()
-	var reserved: float = _panel_spacer.custom_minimum_size.x
-	_timeline.set_available_width(maxf(size.x - reserved, 320.0))
+	# The Scene right column takes real width from the stage; floats sit above
+	# the stage and never reserve layout width.
+	if _rig_float != null:
+		_rig_float.visible = _rig_float.is_open() and scene
+	if _render_float != null:
+		_render_float.visible = _render_float.is_open() and scene
+	_timeline.set_available_width(maxf(
+		size.x - (RIGHT_COLUMN_WIDTH
+			if docked and _scene_workspace.right_column_visible() else 0.0), 320.0))
 	_refresh_chrome_values()
 
 
-## One panel host for the scene overlays and the three workspace panels.
-## Scene overlays are always floating; Shading, Rig and Render reserve layout
-## width at 768 dp and above and become overlays below it.
+## Docks the scene tree and inspector wrappers in the Scene right column at
+## wide sizes. Below the break they keep their wrapping but the column yields
+## to the overlay host.
+func _dock_scene_panels(docked: bool) -> void:
+	_scene_workspace.set_right_column_docked(docked)
+	var column: VBoxContainer = _scene_workspace.right_column()
+	if column == null or not docked:
+		return
+	for id in ["outliner", "inspector"]:
+		var panel: PanelContainer = _outliner_panel if id == "outliner" \
+			else _inspector_panel
+		if panel == null:
+			continue
+		if panel.get_parent() != column:
+			if panel.get_parent() != null:
+				panel.get_parent().remove_child(panel)
+			column.add_child(panel)
+		panel.visible = not _scene_workspace.panel_hidden(id)
+
+
+## One overlay host for the Scene tree and Inspector below 1024 dp. Shading is
+## mounted in the Material workspace; Rig and Render are floats.
 func _update_workspace_panel() -> void:
 	var mode := WorkspacePanelScript.Mode.HIDDEN
-	var width := 0.0
-	var spacer := 0.0
-	match _workspace:
-		"scene":
-			if _workspace_panel_open:
-				mode = WorkspacePanelScript.Mode.OVERLAY
-				width = maxf(0.0, minf(size.x - PANEL_OVERLAY_MARGIN, PANEL_OVERLAY_MAX))
-		"shading":
-			_workspace_panel.set_content(_shading_panel)
-			_workspace_panel.set_title("Shading")
-			_workspace_panel.set_badge(_shading_badge_text())
-		"rig":
-			_workspace_panel.set_content(_rig_panel)
-			_workspace_panel.set_title("Rig")
-		"render":
-			_workspace_panel.set_content(_render_panel)
-			_workspace_panel.set_title("Render")
-			_workspace_panel.set_badge(_render_panel.current_output())
-		_:
-			_workspace_panel_open = false
-	if _workspace in ["shading", "rig", "render"] and _workspace_panel_open:
-		if size.x >= PANEL_RESERVE_MIN_WIDTH:
-			mode = WorkspacePanelScript.Mode.RESERVED
-			width = clampf(size.x * 0.34, PANEL_RESERVED_MIN, PANEL_RESERVED_MAX)
-			spacer = width
-		else:
-			mode = WorkspacePanelScript.Mode.OVERLAY
-			width = maxf(0.0, minf(size.x - PANEL_OVERLAY_MARGIN, PANEL_OVERLAY_MAX))
-	_workspace_panel.set_panel_width(width)
+	if _workspace == "scene" \
+			and (_workspace_panel_open or _graph_picker_open) \
+			and _workspace_panel.content() != null:
+		mode = WorkspacePanelScript.Mode.OVERLAY
+		_scene_workspace.apply_overlay_width(size.x)
 	_workspace_panel.set_mode(mode)
-	_panel_spacer.custom_minimum_size.x = spacer
 	_update_rig_badge()
 
 
 ## Scene tree and Inspector share the one overlay slot. Opening either closes
-## the other; tapping the action that is already showing closes the panel.
+## the other; tapping the action that is already showing closes the panel. The
+## Scene workspace owns the docked fold and the overlay slot; the editor only
+## mirrors the open flag for context state, Back precedence and render chrome.
 func _toggle_scene_panel(kind := "scene") -> void:
 	if _workspace != "scene" or _workspace_panel == null:
 		return
-	var target: Control = _outliner_panel if kind == "scene" else _inspector_panel
-	var title := "Scene tree" if kind == "scene" else "Inspector"
-	if _workspace_panel_open and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY 			and _workspace_panel.content() == target:
-		_close_workspace_panel()
-		return
-	_workspace_panel_open = true
-	_workspace_panel.set_content(target)
-	_workspace_panel.set_title(title)
-	_workspace_panel.set_badge("")
+	var id := "outliner" if kind == "scene" else "inspector"
+	if _scene_workspace.right_column_docked():
+		# Docked panels hide completely and release their width.
+		_scene_workspace.set_panel_hidden(id,
+			not _scene_workspace.panel_hidden(id))
+	else:
+		# The narrow window keeps the one-slot overlay behaviour. The persisted
+		# flag mirrors what the user can actually see.
+		_scene_workspace.toggle_panel(id)
+		var target: PanelContainer = _outliner_panel if id == "outliner" \
+			else _inspector_panel
+		var showing: bool = _workspace_panel_is_open() \
+			and _workspace_panel.content() == target
+		_scene_workspace.set_panel_hidden(id, not showing)
+	_workspace_panel_open = _workspace_panel.mode() == \
+		WorkspacePanelScript.Mode.OVERLAY
 	_apply_shell()
 
 
-## The context-row panel action: a reserved panel is permanent, so the action
-## reports why instead of pretending it can toggle. Narrow overlays toggle.
-func _toggle_workspace_panel() -> void:
-	if _workspace not in ["shading", "rig", "render"]:
-		return
-	if _workspace_panel != null and _workspace_panel.mode() == WorkspacePanelScript.Mode.RESERVED:
-		return
-	_workspace_panel_open = not _workspace_panel_open
-	_apply_shell()
+func _on_scene_panel_hidden_changed(_id: String, _hidden: bool) -> void:
+	# Docked hides are immediate; the narrow overlay flag follows the slot.
+	if not _scene_workspace.right_column_docked():
+		_workspace_panel_open = _workspace_panel_is_open()
+	_sync_context_state()
+	if is_inside_tree():
+		_apply_shell()
+
+
+func _hide_workspace_panel() -> void:
+	if _workspace_panel != null:
+		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
+
+
+func _workspace_panel_is_open() -> bool:
+	return _workspace_panel != null \
+		and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY \
+		and _workspace_panel.content() != null
 
 
 func _close_workspace_panel() -> void:
-	_workspace_panel_open = false
-	if _workspace_panel != null:
-		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
-	if _panel_spacer != null:
-		_panel_spacer.custom_minimum_size.x = 0.0
+	var had_picker := _graph_picker_open
+	close_graph_picker()
+	if not had_picker:
+		_workspace_panel_open = false
+		_hide_workspace_panel()
 	_apply_shell()
 
 
 func _on_workspace_panel_closed() -> void:
-	_workspace_panel_open = false
+	var had_picker := _graph_picker_open
+	close_graph_picker()
+	if not had_picker:
+		_workspace_panel_open = false
 	_apply_shell()
 
 
@@ -2290,17 +2910,31 @@ func _apply_collapsed_sections() -> void:
 	var sections: Array = []
 	if raw is Array:
 		sections.assign(raw)
-	_set_section_collapsed("outliner", sections.has("outliner"), false)
-	_set_section_collapsed("inspector", sections.has("inspector"), false)
+	for section in ["outliner", "inspector"]:
+		var expanded := not sections.has(section)
+		var key := "ui.scene.%s_expanded" % section
+		if Prefs.has_explicit(key):
+			expanded = bool(Prefs.get_value(key, true))
+		_set_section_collapsed(section, not expanded, false)
+
+
+## Restores the Scene panels the user fully hid. These are separate from the
+## per-section collapse: a hidden panel leaves the column entirely.
+func _apply_hidden_sections() -> void:
+	if _scene_workspace == null or not _scene_workspace.has_method("set_panel_hidden"):
+		return
+	for section in ["outliner", "inspector"]:
+		_scene_workspace.set_panel_hidden(section,
+			bool(Prefs.get_value("ui.scene.%s_hidden" % section, false)), false)
 
 
 func _set_section_collapsed(section: String, collapsed: bool, persist: bool = true) -> void:
-	if section == "outliner" and _outliner != null:
-		_outliner.set_collapsed(collapsed)
-	elif section == "inspector" and _inspector != null:
-		_inspector.set_collapsed(collapsed)
-	else:
+	var panel: Control = _outliner if section == "outliner" else _inspector
+	if panel == null:
 		return
+	panel.set_collapsed(collapsed)
+	if _scene_workspace != null:
+		_scene_workspace.set_panel_collapsed(section, collapsed)
 	if persist:
 		var raw = Prefs.get_value("editor.collapsed_sections", [])
 		var sections: Array = []
@@ -2312,6 +2946,7 @@ func _set_section_collapsed(section: String, collapsed: bool, persist: bool = tr
 		elif not collapsed and found:
 			sections.erase(section)
 		Prefs.set_value("editor.collapsed_sections", sections)
+		Prefs.set_value("ui.scene.%s_expanded" % section, not collapsed)
 	if is_inside_tree() and _workspace_panel != null:
 		_apply_shell()
 
@@ -3354,12 +3989,17 @@ func _set_render_chrome_hidden() -> void:
 		_transport_bar.visible = false
 	if _instrumentation != null:
 		_instrumentation.visible = false
-	if _animate_pane != null:
-		_animate_pane.visible = false
+	if _rig_float != null:
+		_rig_float.visible = false
+	if _render_float != null:
+		_render_float.visible = false
 	if _workspace_panel != null:
 		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
-	if _panel_spacer != null:
-		_panel_spacer.custom_minimum_size.x = 0.0
+	_scene_workspace.visible = true
+	_graph_workspace.visible = false
+	_material_workspace.visible = false
+	if _timeline_panel != null:
+		_timeline_panel.visible = false
 	# Neither overlay may draw over the review image: the rig handles and the
 	# rotoscope layer belong to the workbench, not to the render.
 	if _video_overlay != null:
@@ -3604,9 +4244,6 @@ func _open_project_menu(anchor: Control) -> void:
 		return
 	if _project_menu == null:
 		return
-	if _workspace_menu != null:
-		_workspace_menu.close()
-	_workspace_menu_open = false
 	_project_menu.set_layout_mode(layout_mode())
 	_project_menu.set_max_width(320.0)
 	_project_menu.open_menu(anchor, "Project", doc.title, layout_mode() != "desktop")

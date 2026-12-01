@@ -32,7 +32,11 @@ var _search_margin: MarginContainer
 var _rule: ColorRect
 var _header_margin: MarginContainer
 var _collapse_button: Button
+var _add_button: Button
 var _empty: VBoxContainer
+var _empty_title: Label
+var _scene_authored := false
+var _bound := false
 ## Root rows by object id. Part rows use a root-id + path key so the same path
 ## on two imports cannot collide.
 var _rows: Dictionary = {}
@@ -57,26 +61,80 @@ var rebuild_count := 0
 func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation", 0)
-	_build()
+	_ensure_built()
+	_bind()
+	_refresh()
 
 func setup(document: Node3D) -> void:
 	doc = document
-	doc.scene_changed.connect(_on_scene_changed)
-	doc.selection_changed.connect(_on_selection_changed)
-	doc.object_changed.connect(_on_object_changed)
-	doc.part_selection_changed.connect(_on_part_selection_changed)
+	if not doc.scene_changed.is_connected(_on_scene_changed):
+		doc.scene_changed.connect(_on_scene_changed)
+	if not doc.selection_changed.is_connected(_on_selection_changed):
+		doc.selection_changed.connect(_on_selection_changed)
+	if not doc.object_changed.is_connected(_on_object_changed):
+		doc.object_changed.connect(_on_object_changed)
+	if not doc.part_selection_changed.is_connected(_on_part_selection_changed):
+		doc.part_selection_changed.connect(_on_part_selection_changed)
 	# New imports reveal one level of their hierarchy. Unlike a project load
 	# (which uses object_spawned), this signal fires exactly once per import and
 	# carries the id before the rest of the import transaction settles.
-	doc.imported_scene_ready.connect(_on_imported_scene_ready)
+	if not doc.imported_scene_ready.is_connected(_on_imported_scene_ready):
+		doc.imported_scene_ready.connect(_on_imported_scene_ready)
 	# Transform edits change values, not rows: the outliner ignores them.
-	doc.keyframes_changed.connect(_on_keyframes_changed)
-	_rebuild()
+	if not doc.keyframes_changed.is_connected(_on_keyframes_changed):
+		doc.keyframes_changed.connect(_on_keyframes_changed)
+	_refresh()
 
-func _build() -> void:
+## The authored scene is the source of truth; the fallback exists only for
+## direct Script.new() tests and for hosts that have not mounted the scene yet.
+func _ensure_built() -> void:
 	if _list != null:
 		return
+	if has_node("TreeScroll"):
+		_scene_authored = true
+		return
+	_build_fallback()
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_header_margin = get_node("%HeaderMargin")
+		_count = get_node("%Count")
+		_add_button = get_node("%AddButton")
+		_collapse_button = get_node("%CollapseButton")
+		_search_margin = get_node("%SearchRow")
+		_search = get_node("%Search")
+		_rule = get_node("%Rule")
+		_scroll = get_node("%TreeScroll")
+		_bottom_guard = get_node("%BottomGuard")
+		_list = get_node("%List")
+		_empty = get_node("%Empty")
+		_empty_title = get_node("%EmptyTitle")
+	if not _add_button.pressed.is_connected(_on_add_pressed):
+		_add_button.pressed.connect(_on_add_pressed)
+	if not _collapse_button.pressed.is_connected(_on_collapse_pressed):
+		_collapse_button.pressed.connect(_on_collapse_pressed)
+	if not _search.text_changed.is_connected(_on_search_changed):
+		_search.text_changed.connect(_on_search_changed)
+	if not _scroll.resized.is_connected(_schedule_fit_rows):
+		_scroll.resized.connect(_schedule_fit_rows)
+
+
+func _refresh() -> void:
+	_rebuild()
+
+
+func _on_add_pressed() -> void:
+	add_requested.emit()
+
+
+func _build_fallback() -> void:
 	var header_margin := MarginContainer.new()
+	header_margin.name = "HeaderMargin"
+	header_margin.unique_name_in_owner = true
 	_header_margin = header_margin
 	header_margin.add_theme_constant_override("margin_left", 12)
 	header_margin.add_theme_constant_override("margin_right", 8)
@@ -85,55 +143,71 @@ func _build() -> void:
 	add_child(header_margin)
 
 	var header := HBoxContainer.new()
+	header.name = "Header"
 	header.add_theme_constant_override("separation", 6)
 	header_margin.add_child(header)
 	var title := Kit.section_label("Scene")
+	title.name = "Title"
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(title)
 	_count = Kit.label("0", 10, Kit.TEXT_DIM, 500)
+	_count.name = "Count"
+	_count.unique_name_in_owner = true
 	_count.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_count)
 	var spacer := Control.new()
+	spacer.name = "Spacer"
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(spacer)
-	var add := Kit.icon_button("plus", "Add object", 26, 14)
-	add.pressed.connect(func() -> void: add_requested.emit())
-	header.add_child(add)
+	_add_button = Kit.icon_button("plus", "Add object", 26, 14)
+	_add_button.name = "AddButton"
+	_add_button.unique_name_in_owner = true
+	header.add_child(_add_button)
 	_collapse_button = Kit.icon_button("chevron-up", "Collapse the scene list", 44, 18)
-	_collapse_button.pressed.connect(_on_collapse_pressed)
+	_collapse_button.name = "CollapseButton"
+	_collapse_button.unique_name_in_owner = true
 	header.add_child(_collapse_button)
 
 	var search_margin := MarginContainer.new()
+	search_margin.name = "SearchRow"
+	search_margin.unique_name_in_owner = true
 	_search_margin = search_margin
 	search_margin.add_theme_constant_override("margin_left", 10)
 	search_margin.add_theme_constant_override("margin_right", 10)
 	search_margin.add_theme_constant_override("margin_bottom", 8)
 	add_child(search_margin)
 	_search = Kit.line_edit("Search scene", Kit.TYPE_EMPHASIS)
+	_search.name = "Search"
+	_search.unique_name_in_owner = true
 	_search.clear_button_enabled = true
-	_search.text_changed.connect(_on_search_changed)
 	search_margin.add_child(_search)
 
 	var rule := Kit.vsep()
+	rule.name = "Rule"
+	rule.unique_name_in_owner = true
 	_rule = rule
 	add_child(rule)
 
 	_scroll = ScrollContainer.new()
+	_scroll.name = "TreeScroll"
+	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	Kit.style_scroll_container(_scroll)
 	add_child(_scroll)
-	_scroll.resized.connect(_schedule_fit_rows)
 
 	# The list clips at the viewport edge. Rounding the viewport down to whole
 	# rows keeps the last visible row intact instead of showing a sliver of the
 	# next one against the panel hairline.
 	_bottom_guard = Control.new()
+	_bottom_guard.name = "BottomGuard"
+	_bottom_guard.unique_name_in_owner = true
 	_bottom_guard.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_bottom_guard)
 
 	var list_margin := MarginContainer.new()
+	list_margin.name = "ListMargin"
 	list_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list_margin.add_theme_constant_override("margin_left", 6)
 	list_margin.add_theme_constant_override("margin_right", 6)
@@ -143,22 +217,30 @@ func _build() -> void:
 	_scroll.add_child(list_margin)
 
 	_list = VBoxContainer.new()
+	_list.name = "List"
+	_list.unique_name_in_owner = true
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.add_theme_constant_override("separation", 1)
 	list_margin.add_child(_list)
 
 	_empty = VBoxContainer.new()
+	_empty.name = "Empty"
+	_empty.unique_name_in_owner = true
 	_empty.alignment = BoxContainer.ALIGNMENT_CENTER
 	_empty.add_theme_constant_override("separation", 4)
 	_empty.visible = false
 	list_margin.add_child(_empty)
 	var empty_icon := Kit.icon("layers", Kit.TEXT_DIM, 22)
+	empty_icon.name = "EmptyIcon"
 	empty_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_empty.add_child(empty_icon)
-	var empty_title := Kit.label("The scene is empty", 12, Kit.TEXT_MUTED, 500)
-	empty_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_empty.add_child(empty_title)
+	_empty_title = Kit.label("The scene is empty", 12, Kit.TEXT_MUTED, 500)
+	_empty_title.name = "EmptyTitle"
+	_empty_title.unique_name_in_owner = true
+	_empty_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty.add_child(_empty_title)
 	var empty_sub := Kit.label("Use the + button to add an object.", 10, Kit.TEXT_DIM)
+	empty_sub.name = "EmptySub"
 	empty_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty.add_child(empty_sub)
 
@@ -299,6 +381,7 @@ func _rebuild() -> void:
 		var has_parts := not parts.is_empty()
 		var root := _make_root_row(obj, has_parts, root_expanded, not forced, parts.size())
 		_list.add_child(root)
+		root.add_to_group("runtime_only")
 		_rows[id] = root
 		if not root_expanded:
 			continue
@@ -311,6 +394,7 @@ func _rebuild() -> void:
 		for part in display_parts:
 			var row := _make_part_row(id, part, child_parents.has(str(part.get("path", ""))), not forced)
 			_list.add_child(row)
+			row.add_to_group("runtime_only")
 			_part_rows[_part_key(id, str(part.get("path", "")))] = row
 	_count.text = str(doc.objects.size())
 	_empty.visible = visible_count == 0
@@ -318,9 +402,8 @@ func _rebuild() -> void:
 		for child in _list.get_children():
 			child.visible = true
 	# Keep the search / empty messaging honest.
-	var empty_title := _empty.get_child(1) as Label
-	if empty_title != null:
-		empty_title.text = "No matching objects" if _filter != "" and not doc.objects.is_empty() else "The scene is empty"
+	if _empty_title != null:
+		_empty_title.text = "No matching objects" if _filter != "" and not doc.objects.is_empty() else "The scene is empty"
 	_refresh_selection()
 	_scroll.scroll_vertical = scroll_pos
 	_schedule_fit_rows()

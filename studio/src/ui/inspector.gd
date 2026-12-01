@@ -30,6 +30,8 @@ var _name_edit: LineEdit
 var _header_margin: MarginContainer
 var _rule: ColorRect
 var _collapse_button: Button
+var _scene_authored := false
+var _bound := false
 var _built_for := ""
 var _updating := false
 var _fields: Dictionary = {"position": [], "rotation": [], "scale": []}
@@ -56,30 +58,71 @@ var section_build_count := 0
 func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation", 0)
-	_build_shell()
-	# setup() runs while the panel is still unmounted, so its first _rebuild()
-	# has no content tree yet. Build the current selection once the panel
-	# actually enters the shell instead of waiting for the next document event.
-	if doc != null:
-		_rebuild()
+	_ensure_built()
+	_bind()
+	_refresh()
 
 func setup(document: Node3D) -> void:
 	doc = document
-	doc.selection_changed.connect(_on_selection_changed)
-	doc.object_changed.connect(_on_object_changed)
+	if not doc.selection_changed.is_connected(_on_selection_changed):
+		doc.selection_changed.connect(_on_selection_changed)
+	if not doc.object_changed.is_connected(_on_object_changed):
+		doc.object_changed.connect(_on_object_changed)
 	# Value-only refreshes: a transform edit never rebuilds the sections.
-	doc.transform_changed.connect(_on_transform_changed)
-	doc.keyframes_changed.connect(_on_keyframes_changed)
-	doc.scene_changed.connect(_on_scene_changed)
-	doc.part_selection_changed.connect(_on_part_selection_changed)
-	if doc.material_system != null:
+	if not doc.transform_changed.is_connected(_on_transform_changed):
+		doc.transform_changed.connect(_on_transform_changed)
+	if not doc.keyframes_changed.is_connected(_on_keyframes_changed):
+		doc.keyframes_changed.connect(_on_keyframes_changed)
+	if not doc.scene_changed.is_connected(_on_scene_changed):
+		doc.scene_changed.connect(_on_scene_changed)
+	if not doc.part_selection_changed.is_connected(_on_part_selection_changed):
+		doc.part_selection_changed.connect(_on_part_selection_changed)
+	if doc.material_system != null \
+			and not doc.material_system.materials_changed.is_connected(_on_materials_changed):
 		doc.material_system.materials_changed.connect(_on_materials_changed)
-	_rebuild()
+	_refresh()
 
-func _build_shell() -> void:
+## Bind the authored scene when it is present, otherwise build the same chrome
+## once for direct Script.new() tests.
+func _ensure_built() -> void:
 	if _content != null:
 		return
+	if has_node("SectionsScroll"):
+		_scene_authored = true
+		return
+	_build_shell()
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_header_margin = get_node("%HeaderMargin")
+		_badge = get_node("%Badge")
+		_collapse_button = get_node("%CollapseButton")
+		_rule = get_node("%Rule")
+		_scroll = get_node("%SectionsScroll")
+		_content = get_node("%Sections")
+		_footer_rule = get_node("%FooterRule")
+		_footer = get_node("%Footer")
+		_actions_row = get_node("%ActionsRow")
+	if not _collapse_button.pressed.is_connected(_on_collapse_pressed):
+		_collapse_button.pressed.connect(_on_collapse_pressed)
+
+
+func _refresh() -> void:
+	_rebuild()
+
+
+func _on_collapse_pressed() -> void:
+	set_collapsed(not collapsed, true)
+
+
+func _build_shell() -> void:
 	var header_margin := MarginContainer.new()
+	header_margin.name = "HeaderMargin"
+	header_margin.unique_name_in_owner = true
 	_header_margin = header_margin
 	header_margin.add_theme_constant_override("margin_left", 12)
 	header_margin.add_theme_constant_override("margin_right", 12)
@@ -87,26 +130,36 @@ func _build_shell() -> void:
 	header_margin.add_theme_constant_override("margin_bottom", 6)
 	add_child(header_margin)
 	var header := HBoxContainer.new()
+	header.name = "Header"
 	header.add_theme_constant_override("separation", 6)
 	header_margin.add_child(header)
 	var title := Kit.section_label("Properties")
+	title.name = "Title"
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(title)
 	var spacer := Control.new()
+	spacer.name = "Spacer"
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(spacer)
 	_badge = Kit.mono_label("", 9, Kit.TEXT_DIM)
+	_badge.name = "Badge"
+	_badge.unique_name_in_owner = true
 	_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_badge)
 	_collapse_button = Kit.icon_button("chevron-up", "Collapse object properties", 44, 18)
-	_collapse_button.pressed.connect(func() -> void: set_collapsed(not collapsed, true))
+	_collapse_button.name = "CollapseButton"
+	_collapse_button.unique_name_in_owner = true
 	header.add_child(_collapse_button)
 
 	var rule := Kit.vsep()
+	rule.name = "Rule"
+	rule.unique_name_in_owner = true
 	_rule = rule
 	add_child(rule)
 
 	_scroll = ScrollContainer.new()
+	_scroll.name = "SectionsScroll"
+	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
@@ -114,6 +167,7 @@ func _build_shell() -> void:
 	add_child(_scroll)
 
 	var margin := MarginContainer.new()
+	margin.name = "SectionsMargin"
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	margin.add_theme_constant_override("margin_left", 12)
@@ -123,6 +177,8 @@ func _build_shell() -> void:
 	_scroll.add_child(margin)
 
 	_content = VBoxContainer.new()
+	_content.name = "Sections"
+	_content.unique_name_in_owner = true
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.add_theme_constant_override("separation", 10)
 	margin.add_child(_content)
@@ -130,9 +186,13 @@ func _build_shell() -> void:
 	# Destructive actions stay on screen. Inside the scroll body they could end
 	# a few pixels below the viewport on a 900 dp desktop and look clipped.
 	_footer_rule = Kit.vsep()
+	_footer_rule.name = "FooterRule"
+	_footer_rule.unique_name_in_owner = true
 	_footer_rule.visible = false
 	add_child(_footer_rule)
 	_footer = MarginContainer.new()
+	_footer.name = "Footer"
+	_footer.unique_name_in_owner = true
 	_footer.visible = false
 	_footer.add_theme_constant_override("margin_left", 12)
 	_footer.add_theme_constant_override("margin_right", 12)
@@ -140,6 +200,8 @@ func _build_shell() -> void:
 	_footer.add_theme_constant_override("margin_bottom", 10)
 	add_child(_footer)
 	_actions_row = HBoxContainer.new()
+	_actions_row.name = "ActionsRow"
+	_actions_row.unique_name_in_owner = true
 	_actions_row.add_theme_constant_override("separation", 6)
 	_footer.add_child(_actions_row)
 
@@ -253,11 +315,19 @@ func _rebuild() -> void:
 	_build_transform_section()
 	_build_specifics(obj)
 	_build_actions()
+	_mark_dynamic()
 	_refresh_values()
 	_refresh_keys()
 
+func _mark_dynamic() -> void:
+	for child in _content.get_children():
+		child.add_to_group("runtime_only")
+	for child in _actions_row.get_children():
+		child.add_to_group("runtime_only")
+
 func _build_empty() -> void:
 	var wrap := VBoxContainer.new()
+	wrap.add_to_group("runtime_only")
 	wrap.alignment = BoxContainer.ALIGNMENT_CENTER
 	wrap.add_theme_constant_override("separation", 8)
 	wrap.custom_minimum_size.y = 180

@@ -76,6 +76,9 @@ jobs:
             exit 1
           }
 
+      - name: Check Basalt class cache
+        run: bash scripts/prepare-basalt.sh --check
+
       - name: Stage project and Android overlay
         run: bash scripts/stage-android.sh "$PWD/godot"
 

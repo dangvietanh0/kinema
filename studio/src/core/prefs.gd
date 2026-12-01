@@ -18,6 +18,17 @@ const DEFAULTS := {
 	"display.fullscreen": false,
 	"editor.autosave_seconds": 30,
 	"editor.workspace": "scene",
+	## The three canonical workspaces. `editor.workspace` remains the 0.1.5
+	## compatibility key; `ui.workspace` is the canonical one.
+	"ui.workspace": "scene",
+	"ui.rig_float.rect": {},
+	"ui.render_float.rect": {},
+	"ui.rig_float.expanded": true,
+	"ui.render_float.expanded": true,
+	"ui.graph_tracks_expanded": true,
+	"ui.graph_library_expanded": true,
+	"ui.graph_strip_expanded": false,
+	"ui.timeline.channel": "position",
 	"editor.confirm_delete": true,
 	"editor.gizmo_size": 1.25,
 	"editor.translate_snap": 0.25,
@@ -28,10 +39,15 @@ const DEFAULTS := {
 	"editor.show_fps": true,
 	"editor.reduce_motion": false,
 	"editor.haptics": false,
-	"editor.animate_stage": true,
 	"editor.graph_tab": "ease",
 	"editor.collapsed_sections": [],
 	"editor.scene_panel_expanded": true,
+	## Scene panel collapse state. `editor.collapsed_sections` remains the
+	## 0.1.5 compatibility key; these are the canonical per-panel switches.
+	"ui.scene.outliner_expanded": true,
+	"ui.scene.inspector_expanded": true,
+	"ui.scene.outliner_hidden": false,
+	"ui.scene.inspector_hidden": false,
 	"editor.project_sort": "recent",
 	"performance.overlay": "compact",
 	"performance.frame_graph": false,
@@ -63,13 +79,15 @@ const ENUMS := {
 	"editor.default_interpolation": ["linear", "cubic"],
 	"editor.timeline_default": ["dope", "graph"],
 	"editor.graph_tab": ["ease", "value", "speed"],
-	"editor.workspace": ["scene", "shading", "rig", "animate", "render"],
+	"editor.workspace": ["scene", "graph", "material", "shading", "rig", "animate", "render"],
+	"ui.workspace": ["scene", "graph", "material"],
 	"editor.project_sort": ["recent", "name"],
 	"performance.overlay": ["off", "compact", "full"],
 	"performance.preview_update": ["on_demand", "always"],
 	"render.mode": ["still", "sequence", "preview"],
 	"media.proxy_fps": [6, 12, 24],
 	"media.proxy_max_width": [640, 960, 1280, 1920],
+	"ui.timeline.channel": ["position", "rotation", "scale"],
 }
 
 const RANGES := {
@@ -268,6 +286,10 @@ func _coerce(key: String, value: Variant) -> Variant:
 				for item in value:
 					out.append(str(item))
 				return out
+			return _duplicate_default(default)
+		TYPE_DICTIONARY:
+			if value is Dictionary:
+				return value.duplicate(true)
 			return _duplicate_default(default)
 	return _duplicate_default(default)
 

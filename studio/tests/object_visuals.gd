@@ -6,7 +6,7 @@ extends Node
 ## clear skip when no display is available.
 
 const DocumentScript = preload("res://src/core/document.gd")
-const EditorAppScript = preload("res://src/app/editor.gd")
+const EditorScene = preload("res://src/app/editor.tscn")
 const EditorViewScript = preload("res://src/viewport/editor_view.gd")
 
 const STAGE_SIZE := Vector2i(915, 412)
@@ -87,7 +87,7 @@ func _setup() -> void:
 	_root.name = "ObjectVisualsStage"
 	_root.size = Vector2(STAGE_SIZE)
 	add_child(_root)
-	_editor = EditorAppScript.new()
+	_editor = EditorScene.instantiate()
 	_editor.name = "Editor"
 	_editor.size = Vector2(STAGE_SIZE)
 	_root.add_child(_editor)
@@ -627,13 +627,14 @@ func _test_look_through() -> void:
 	_check(video_overlay != null and video_overlay.visible, "the rotoscope is visible before look-through")
 	_check(rig_overlay != null and rig_overlay.is_enabled(), "the rig overlay is enabled from the Rig context row before look-through")
 
-	var panel_content = _editor._workspace_panel.content()
+	var float_content = _editor._rig_float.content()
 	var transport_visible: bool = _editor._transport_bar.visible
-	var animate_visible: bool = _editor._animate_pane.visible
+	var animate_visible: bool = _editor._timeline_expanded
 	var sheet_visible: bool = _editor._timeline.sheet_visible()
-	_check(panel_content == _editor._rig_panel, "the reserved slot owns the Rig panel")
-	_check(transport_visible, "the shared transport is visible in the Rig workspace")
-	_check(not animate_visible, "the Animate pane stays closed in the Rig workspace")
+	_check(float_content == _editor._rig_panel, "the Rig float owns the one Rig panel")
+	_check(_editor._rig_float.visible, "the Rig float is open over Scene")
+	_check(transport_visible, "the shared transport is visible with the Rig float")
+	_check(not animate_visible, "the Scene timeline stays closed with the Rig float")
 
 	_editor._enter_look_through(_cam_id)
 	await get_tree().process_frame
@@ -657,13 +658,15 @@ func _test_look_through() -> void:
 	_check(_editor._workspace_bar.action_button("exit_camera").visible,
 		"the top bar keeps the Exit camera control")
 	_check(_editor._workspace_panel.mode() == _editor._workspace_panel.Mode.HIDDEN,
-		"the reserved panel yields the frame in look-through")
-	_check(_editor._workspace_panel.content() == panel_content,
-		"the panel keeps its content while hidden in look-through")
+		"the overlay panel yields the frame in look-through")
+	_check(_editor._rig_float.content() == float_content,
+		"the Rig float keeps its content while hidden in look-through")
 	_check(not _editor._transport_bar.visible, "the transport hides in look-through")
-	_check(_editor._animate_pane.visible == animate_visible
+	_check(not _editor._rig_float.visible,
+		"the Rig float hides in look-through")
+	_check(_editor._timeline_expanded == animate_visible
 		and _editor._timeline.sheet_visible() == sheet_visible,
-		"the Animate pane and Timeline keep their state in look-through")
+		"the Scene timeline keeps its state in look-through")
 	_check(video_overlay != null and not video_overlay.visible, "the rotoscope hides in look-through")
 	_check(rig_overlay != null and not rig_overlay.is_enabled(), "the rig overlay disables in look-through")
 	_check(not pose_button.is_visible_in_tree(), "Pose is not reachable on the clean look-through view")
@@ -711,15 +714,15 @@ func _test_look_through() -> void:
 	_check(rig_overlay != null and rig_overlay.is_enabled(), "exiting restores the rig overlay")
 	_check(_editor._context_bar.visible, "exiting restores the context row")
 	_check(_editor._transport_bar.visible == transport_visible, "exiting restores the transport")
-	_check(_editor._workspace_panel.mode() == _editor._workspace_panel.Mode.RESERVED,
-		"exiting restores the reserved panel")
-	_check(_editor._workspace_panel.content() == _editor._rig_panel,
-		"exiting keeps the Rig panel mounted")
-	_check(_editor._animate_pane.visible == animate_visible
+	_check(_editor._workspace_panel.mode() == _editor._workspace_panel.Mode.HIDDEN,
+		"exiting keeps the overlay host hidden")
+	_check(_editor._rig_float.visible and _editor._rig_float.content() == _editor._rig_panel,
+		"exiting restores the Rig float and its panel")
+	_check(_editor._timeline_expanded == animate_visible
 		and _editor._timeline.sheet_visible() == sheet_visible,
-		"exiting leaves the Animate pane state alone")
-	_check(_editor._workspace_bar.workspace_chip().text == "Rig",
-		"exiting restores the workspace chip")
+		"exiting leaves the Scene timeline state alone")
+	_check(not _editor._workspace_bar.workspace_chip().visible,
+		"exiting hides the camera chip")
 	_check(pose_button.is_visible_in_tree() and add_bone.is_visible_in_tree(),
 		"exiting makes the Rig controls reachable again")
 	if exit_button != null:
@@ -740,6 +743,8 @@ func _test_look_through() -> void:
 	_check(_editor.doc != null and is_instance_valid(_editor) and _editor.is_inside_tree(), "the editor and project stay open after back")
 
 	# Leave the shared editor in its editing arrangement for the capture step.
+	_editor.close_rig_float()
+	_editor.close_render_float()
 	_editor.set_workspace("scene")
 	await get_tree().process_frame
 	if probe_rig != "":

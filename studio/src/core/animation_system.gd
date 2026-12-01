@@ -15,6 +15,18 @@ const SCALE := Animation.TYPE_SCALE_3D
 const SUPPORTED_TYPES := [POSITION, ROTATION, SCALE]
 const MIN_DURATION := 0.04
 const IMPORTED_LAYER := "Imported"
+const CHANNELS := ["position", "rotation", "scale"]
+const CURVE_GRAPH_FAMILIES := ["cubic", "preset"]
+const GRAPH_NAME_LIMIT := 48
+const BAKED_SAVE_REASON := "Baked segments carry keys. Convert to cubic before saving."
+const BAKED_APPLY_REASON := "Baked segments carry keys. Convert to cubic before applying."
+const GRAPH_MISSING_REASON := "The saved graph no longer exists."
+const GRAPH_NAME_EMPTY_REASON := "Enter a graph name."
+const GRAPH_NAME_LONG_REASON := "Graph names are limited to 48 characters."
+const GRAPH_SAVE_MISSING_REASON := "Only cubic or preset segments can be saved as graphs."
+const GRAPH_SAVE_INVALID_REASON := "The curve record is not a valid graph."
+const GRAPH_APPLY_PLAIN_REASON := "Only cubic or preset segments can take a saved graph."
+const GRAPH_APPLY_SPAN_REASON := "The target span is invalid."
 
 var _document = null
 var _clips: Dictionary = {}
@@ -27,6 +39,10 @@ var _next_clip := 1
 var _next_layer := 1
 var _next_strip := 1
 var _silent := false
+## Saved curve graphs are project data, not clip data: one channel-agnostic
+## library per project, owned here and serialized by `to_data()`.
+var _graphs: Array = []
+var _next_graph_id := 1
 
 ## Last concrete reason a destructive operation was refused.
 var last_error := ""
@@ -47,11 +63,13 @@ func reset() -> void:
 func _clear_model() -> void:
 	_clips.clear()
 	_layers.clear()
+	_graphs.clear()
 	_active_clip = ""
 	_active_layer = ""
 	_next_clip = 1
 	_next_layer = 1
 	_next_strip = 1
+	_next_graph_id = 1
 
 
 # -------------------------------------------------------------------------
@@ -317,6 +335,256 @@ func active_animation() -> Animation:
 	if _document != null:
 		return _document.animation
 	return null
+
+
+# -------------------------------------------------------------------------
+# Saved graph library (project format 5)
+# -------------------------------------------------------------------------
+
+## A saved graph is one channel-agnostic curve shape. `graphs()` hands out a
+## sorted deep copy so callers can never mutate the library in place.
+func graphs() -> Array:
+	var out: Array = _graphs.duplicate(true)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_name := str(a.get("name", ""))
+		var b_name := str(b.get("name", ""))
+		if a_name == b_name:
+			return str(a.get("id", "")) < str(b.get("id", ""))
+		return a_name < b_name
+	)
+	return out
+
+
+func graph(id: String) -> Dictionary:
+	for raw in _graphs:
+		if raw is Dictionary and str(raw.get("id", "")) == id:
+			return (raw as Dictionary).duplicate(true)
+	return {}
+
+
+## Save the authored record that owns exactly (object, channel, start, end).
+## Baked records are refused because their keys cannot travel with the shape.
+func save_graph(name: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	last_error = ""
+	var clean_name := name.strip_edges()
+	if clean_name == "":
+		return _graph_failure(GRAPH_NAME_EMPTY_REASON)
+	if clean_name.length() > GRAPH_NAME_LIMIT:
+		return _graph_failure(GRAPH_NAME_LONG_REASON)
+	if not channel in CHANNELS:
+		return _graph_failure("Unknown channel.")
+	var record := _span_record(object_id, channel, start, end)
+	if record.is_empty():
+		return _graph_failure(GRAPH_SAVE_MISSING_REASON)
+	if str(record.get("family", "")) == "baked":
+		return _graph_failure(BAKED_SAVE_REASON)
+	var raw: Dictionary = record.duplicate(true)
+	raw["name"] = clean_name
+	# A saved graph carries a shape, not keys, so the source segment's sample
+	# count is not part of it (design §8.1: 0 for authored curves).
+	raw["samples"] = 0
+	var clean := _sanitize_curve_graph(raw)
+	if clean.is_empty():
+		return _graph_failure(GRAPH_SAVE_INVALID_REASON)
+	var id := _new_graph_id()
+	var stored := _graph_record(id, clean)
+	_graphs.append(stored)
+	return {"ok": true, "id": id, "reason": "", "graph": stored.duplicate(true)}
+
+
+func rename_graph(id: String, name: String) -> Dictionary:
+	last_error = ""
+	var clean_name := name.strip_edges()
+	if clean_name == "":
+		return _graph_failure(GRAPH_NAME_EMPTY_REASON)
+	if clean_name.length() > GRAPH_NAME_LIMIT:
+		return _graph_failure(GRAPH_NAME_LONG_REASON)
+	var index := _graph_index(id)
+	if index < 0:
+		return _graph_failure(GRAPH_MISSING_REASON)
+	_graphs[index]["name"] = clean_name
+	return {"ok": true, "id": id, "reason": ""}
+
+
+func delete_graph(id: String) -> Dictionary:
+	last_error = ""
+	var index := _graph_index(id)
+	if index < 0:
+		return _graph_failure(GRAPH_MISSING_REASON)
+	_graphs.remove_at(index)
+	return {"ok": true, "id": id, "reason": ""}
+
+
+## Apply a saved shape to an explicit object/channel/span. The existing bake
+## paths own the transaction, so this only validates and delegates.
+func apply_graph(id: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	last_error = ""
+	var saved := graph(id)
+	if saved.is_empty():
+		return _graph_failure(GRAPH_MISSING_REASON)
+	if not channel in CHANNELS:
+		return _graph_failure("Unknown channel.")
+	if not is_finite(start) or not is_finite(end) or end <= start:
+		return _graph_failure(GRAPH_APPLY_SPAN_REASON)
+	if _document == null:
+		return _graph_failure("The document is not available.")
+	var record := _span_record(object_id, channel, start, end)
+	if record.is_empty():
+		var keys: Array = []
+		if _document.has_method("get_channel_keys"):
+			keys = _document.get_channel_keys(object_id, channel)
+		if keys.size() < 2:
+			return _graph_failure("The channel has no keys.")
+		return _graph_failure(GRAPH_APPLY_PLAIN_REASON)
+	if str(record.get("family", "")) == "baked":
+		return _graph_failure(BAKED_APPLY_REASON)
+	var result: Dictionary
+	if str(saved.get("family", "")) == "cubic":
+		result = _document.bake_cubic_segment(object_id, channel, start, end,
+			float(saved.get("x1", 1.0 / 3.0)), float(saved.get("y1", 1.0 / 3.0)),
+			float(saved.get("x2", 2.0 / 3.0)), float(saved.get("y2", 2.0 / 3.0)),
+			str(saved.get("preset", "custom")))
+	else:
+		result = _document.bake_curve_family_segment(object_id, channel, start, end,
+			str(saved.get("preset", "")))
+	if not bool(result.get("ok", false)):
+		return _graph_failure(str(result.get("reason", GRAPH_APPLY_SPAN_REASON)))
+	last_error = ""
+	var out: Dictionary = result.duplicate(true)
+	out["id"] = id
+	return out
+
+
+## Sanitizer for library records. Same finite/family rules as a curve segment,
+## minus the object/channel/span identity a saved graph must not carry.
+func _sanitize_curve_graph(raw: Dictionary) -> Dictionary:
+	var name := str(raw.get("name", "")).strip_edges()
+	if name == "" or name.length() > GRAPH_NAME_LIMIT:
+		return {}
+	var family := str(raw.get("family", ""))
+	if not family in CURVE_GRAPH_FAMILIES:
+		return {}
+	var preset := str(raw.get("preset", ""))
+	if preset == "":
+		return {}
+	var samples_value: Variant = raw.get("samples", 0)
+	if not (samples_value is float or samples_value is int):
+		return {}
+	var samples := int(samples_value)
+	if samples < 0:
+		return {}
+	var restore_value: Variant = raw.get("restore_transition", 1.0)
+	if not (restore_value is float or restore_value is int):
+		return {}
+	var restore := float(restore_value)
+	if not is_finite(restore):
+		return {}
+	var out := {
+		"name": name,
+		"family": family,
+		"preset": preset,
+	}
+	if family == "cubic":
+		var handles: Array = []
+		for key in ["x1", "y1", "x2", "y2"]:
+			var value: Variant = raw.get(key, null)
+			if not (value is float or value is int):
+				return {}
+			var number := float(value)
+			if not is_finite(number):
+				return {}
+			handles.append(number)
+		out["x1"] = clampf(float(handles[0]), 0.0, 1.0)
+		out["y1"] = clampf(float(handles[1]), -2.0, 3.0)
+		out["x2"] = clampf(float(handles[2]), 0.0, 1.0)
+		out["y2"] = clampf(float(handles[3]), -2.0, 3.0)
+	out["samples"] = samples
+	out["restore_transition"] = clampf(restore, 0.0, 4.0)
+	return out
+
+
+## Fixed key order so a save/load/save round trip is byte-stable.
+func _graph_record(id: String, clean: Dictionary) -> Dictionary:
+	var record := {"id": id}
+	for key in ["name", "family", "preset", "x1", "y1", "x2", "y2",
+			"samples", "restore_transition"]:
+		if clean.has(key):
+			record[key] = clean[key]
+	return record
+
+
+func _load_graphs(raw_graphs: Variant) -> void:
+	if not raw_graphs is Array:
+		return
+	for raw in raw_graphs:
+		if not raw is Dictionary:
+			continue
+		var clean := _sanitize_curve_graph(raw)
+		if clean.is_empty():
+			continue
+		var id := str(raw.get("id", ""))
+		if not _valid_graph_id(id) or _graph_id_exists(id):
+			id = _new_graph_id()
+		_graphs.append(_graph_record(id, clean))
+	_recompute_graph_ids()
+
+
+## Ids are never reused within a project: the next id is the highest numeric
+## suffix already present plus one, recomputed on every load.
+func _recompute_graph_ids() -> void:
+	var next_id := 1
+	for raw in _graphs:
+		var suffix := str(raw.get("id", "")).substr(6)
+		if suffix.is_valid_int():
+			next_id = maxi(next_id, int(suffix) + 1)
+	_next_graph_id = next_id
+
+
+func _new_graph_id() -> String:
+	while _graph_id_exists("graph_%d" % _next_graph_id):
+		_next_graph_id += 1
+	var id := "graph_%d" % _next_graph_id
+	_next_graph_id += 1
+	return id
+
+
+func _graph_index(id: String) -> int:
+	for index in range(_graphs.size()):
+		if str(_graphs[index].get("id", "")) == id:
+			return index
+	return -1
+
+
+func _graph_id_exists(id: String) -> bool:
+	return _graph_index(id) >= 0
+
+
+func _valid_graph_id(id: String) -> bool:
+	if not id.begins_with("graph_"):
+		return false
+	var suffix := id.substr(6)
+	return suffix.is_valid_int() and int(suffix) > 0
+
+
+func _span_record(object_id: String, channel: String, start: float, end: float) -> Dictionary:
+	for record in curve_segments():
+		if str(record.get("object", "")) != object_id:
+			continue
+		if str(record.get("channel", "")) != channel:
+			continue
+		if absf(float(record.get("start", 0.0)) - start) > 0.000001:
+			continue
+		if absf(float(record.get("end", 0.0)) - end) > 0.000001:
+			continue
+		return record
+	return {}
+
+
+func _graph_failure(reason: String) -> Dictionary:
+	last_error = reason
+	return {"ok": false, "id": "", "reason": reason}
 
 
 func set_active_clip(id: String) -> void:
@@ -1034,6 +1302,12 @@ func load_data(data: Dictionary, _nodes: Dictionary) -> void:
 		_load_layers(data.get("layers", []))
 		_active_clip = str(data.get("active_clip", ""))
 		_active_layer = str(data.get("active_layer", ""))
+	# The library lives at the project root, never inside a clip. The persisted
+	# counter keeps deleted ids retired across save/load and undo snapshots.
+	_load_graphs(data.get("graphs", []))
+	var persisted_id: Variant = data.get("next_graph_id", 1)
+	if persisted_id is float or persisted_id is int:
+		_next_graph_id = maxi(_next_graph_id, int(persisted_id))
 	_ensure_active()
 	_sync_document_loop()
 	_sequence_time = clampf(float(data.get("current_time", 0.0)), 0.0, sequence_duration())
@@ -1159,6 +1433,8 @@ func to_data() -> Dictionary:
 	var data := {
 		"clips": clips,
 		"layers": _layers.duplicate(true),
+		"graphs": _graphs.duplicate(true),
+		"next_graph_id": _next_graph_id,
 	}
 	if _active_clip != "":
 		data["active_clip"] = _active_clip

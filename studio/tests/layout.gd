@@ -25,9 +25,9 @@ const SIZES := [
 const MODES := ["compact", "studio", "desktop"]
 const LayoutMath = preload("res://src/app/layout_math.gd")
 const PROJECT_TITLE := "Layout Matrix"
-const PANEL_THRESHOLD := 768.0
+const PANEL_DOCK_BREAK := 1024.0
 const STAGE_FLOOR := 480.0
-const TIMELINE_FLOOR := 140.0
+const TIMELINE_FLOOR := 120.0
 const HIT_FLOOR := 43.5
 const DESKTOP_FIT_MIN := Vector2(960.0, 600.0)
 
@@ -76,6 +76,97 @@ func _ready() -> void:
 	editor._overlay.clear_toast()
 	Prefs.set_value("editor.workspace", "scene")
 
+	# The Scene workspace is one authored surface: the stage and docked column
+	# share the body, and the Timeline is a band at the bottom. On a short
+	# landscape window the band is a drawer over the stage.
+	await _resize(main, Vector2i(915, 412))
+	editor.set_layout_mode("studio")
+	editor.set_workspace("scene")
+	editor._set_timeline_expanded(false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var scene = editor._scene_workspace
+	_check(scene != null, "the Scene workspace scene is mounted")
+	_check(editor._timeline.get_parent() == scene.timeline_mount(),
+		"the timeline is mounted in Scene")
+	_check(scene.stage_mount().size.y >= 160.0,
+		"the stage keeps its 160 dp floor")
+	_check(editor._workspace_bar.size.y >= 43.5 and editor._workspace_bar.size.y <= 44.5,
+		"the merged top bar is one 44 dp row")
+	print("LAYOUT INFO: 915x412 scene body height ", editor._workspace_host.size.y,
+		" (pre-merge baseline 322.0)")
+	var expected_body: float = editor.size.y - editor._workspace_bar.size.y \
+		- float(Kit.GUTTER)
+	_check(absf(editor._workspace_host.size.y - expected_body) <= 1.0,
+		"the workspace body starts directly below the single top row")
+	_check(editor._workspace_host.size.y >= 366.0,
+		"the merged top row returns one 44 dp band to the viewport")
+	_check(editor._context_bar.get_parent() == editor._workspace_bar.tool_host(),
+		"the context bar is hosted in the top row")
+	_check(not editor._context_bar.overflow_visible(),
+		"the merged tool strip never collapses tools into More")
+	_check(scene.timeline_expanded() == false,
+		"the timeline starts collapsed on a short screen")
+	_check(editor._timeline.mode() == "dope", "Scene is a dope sheet")
+	_check(not editor._timeline.mode_switch_visible(),
+		"Scene hides the Dope/Graph switch")
+	_check(editor._workspace_bar.workspace_index("graph") >= 0,
+		"the workspace switch owns the Graph entry")
+	_check(editor._context_bar.action_button("graph") == null,
+		"the Scene tool strip does not duplicate the Graph workspace")
+	_check(editor._context_bar.action_button("stage_toggle") == null,
+		"the Scene tool strip does not duplicate the timeline chevron")
+	_check(editor._transport_bar.animate_button().text.is_empty()
+		and editor._transport_bar.animate_button().tooltip_text
+			== "Expand the Scene timeline",
+		"the transport expand control is an icon-only chevron")
+	_check(editor._outliner_panel.get_parent() == scene.right_column(),
+		"the outliner wrapper docks in the Scene right column")
+	_check(editor._inspector_panel.get_parent() == scene.right_column(),
+		"the inspector wrapper docks in the Scene right column")
+	_check(editor._outliner.get_parent() == editor._outliner_panel,
+		"the captured Outliner lives inside its authored wrapper")
+	_check(editor._workspace_panel.get_parent() == scene.overlay_host(),
+		"the narrow overlay host is mounted in Scene")
+	editor._toggle_scene_panel("scene")
+	await get_tree().process_frame
+	_check(editor._workspace_panel.mode() ==
+		editor._workspace_panel.Mode.OVERLAY,
+		"915x412 opens the Scene tree as an overlay")
+	_check(editor._workspace_panel.content() == editor._outliner_panel,
+		"the overlay hosts the authored outliner wrapper")
+	editor._close_workspace_panel()
+	await get_tree().process_frame
+	scene.set_timeline_expanded(true)
+	await get_tree().process_frame
+	_check(scene.timeline_expanded(), "the timeline expands")
+	_check(absf(scene.timeline_band().size.y - 120.0) <= 1.0,
+		"the short-window drawer uses the shallow 120 dp band")
+	_check(absf(scene.timeline_mount().size.y - 120.0) <= 1.0,
+		"the drawer gives the whole shallow band to the timeline")
+	_check(scene.timeline_mount().size.y >= 120.0,
+		"the drawer keeps a usable timeline")
+
+	await _resize(main, Vector2i(1280, 800))
+	editor.set_workspace("scene")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(scene.right_column_docked(),
+		"1280x800 docks the Scene right column")
+	_check(scene.right_column().size.x >= 299.5 and
+		scene.right_column().size.x <= 300.5,
+		"the docked column reserves 300 dp")
+	_check(scene.stage_mount().size.x >= STAGE_FLOOR,
+		"the docked column leaves a 480 dp stage")
+	_check(editor._workspace_panel.mode() ==
+		editor._workspace_panel.Mode.HIDDEN,
+		"the overlay host is hidden while the column docks")
+	_check(editor._outliner_panel.get_parent() == scene.right_column() and
+		editor._inspector_panel.get_parent() == scene.right_column(),
+		"docking reparents the same wrappers into the column")
+	editor._set_timeline_expanded(false)
+	await get_tree().process_frame
+
 	for size in SIZES:
 		await _resize(main, size)
 		for mode in MODES:
@@ -89,9 +180,10 @@ func _ready() -> void:
 			# The band heights below describe the Scene arrangement; earlier
 			# iterations end in Animate, where the shared transport is hidden.
 			editor.set_workspace("scene")
+			editor._set_timeline_expanded(false)
 			await get_tree().process_frame
 			var top_h := 44.0 if mode != "desktop" else 32.0
-			var context_h := 44.0 if mode != "desktop" else 36.0
+			var context_h := 44.0 if mode != "desktop" else 32.0
 			var transport_h := 44.0 if mode != "desktop" else 32.0
 			_check(absf(editor._workspace_bar.size.y - top_h) < 1.0,
 				label + ": top bar height")
@@ -104,38 +196,45 @@ func _ready() -> void:
 			_check(not editor._stage_host.is_ancestor_of(editor._timeline),
 				label + ": no timeline node over the stage in Scene")
 
-			# Workspace-specific panel rules at every size. The threshold is
-			# measured on the shell's real canvas: Desktop fit can make a small
-			# window wider in logical dp than its physical size.
-			for workspace_id in ["scene", "shading", "rig", "render"]:
+			# The legacy ids now fold into the three canonical workspaces. They
+			# never take the overlay host, and the docked Scene column follows
+			# the 1024 dp break.
+			for workspace_id in ["shading", "rig", "render"]:
 				editor.set_workspace(workspace_id)
 				await get_tree().process_frame
-				if workspace_id != "scene":
-					var wide: bool = editor.size.x >= PANEL_THRESHOLD
-					var expected_mode: int = editor._workspace_panel.Mode.RESERVED if wide \
-						else editor._workspace_panel.Mode.OVERLAY
-					_check(editor._workspace_panel.mode() == expected_mode,
-						label + "/" + workspace_id +
-						": panel mode follows the 768 dp threshold")
-					if wide:
-						_check(editor._stage_host.size.x >= STAGE_FLOOR,
-							label + "/" + workspace_id +
-							": stage keeps 480 dp beside the panel")
-				else:
-					_check(editor._workspace_panel.mode() ==
-						editor._workspace_panel.Mode.HIDDEN,
-						label + ": scene has no reserved panel")
+				_check(editor._workspace_panel.mode() ==
+					editor._workspace_panel.Mode.HIDDEN,
+					label + "/" + workspace_id + ": no overlay host")
+			editor.close_rig_float()
+			editor.close_render_float()
+			editor.set_workspace("scene")
+			await get_tree().process_frame
+			_check(editor._workspace_panel.mode() ==
+				editor._workspace_panel.Mode.HIDDEN,
+				label + ": scene has no reserved panel")
+			var docked: bool = editor.size.x >= PANEL_DOCK_BREAK
+			_check(editor._scene_workspace.right_column_docked() == docked,
+				label + ": the Scene right column follows the 1024 dp break")
+			if docked:
+				_check(editor._stage_host.size.x >= STAGE_FLOOR,
+					label + ": stage keeps 480 dp beside the right column")
 
-			# Animate plot budget.
+			# Timeline budget. On a short window the band is a drawer over the
+			# stage; on a tall one it docks below the stage. Either way the
+			# Timeline keeps a usable plot and stays inside the workspace.
 			editor.set_workspace("animate")
 			await get_tree().process_frame
-			_check(editor._animate_pane.visible, label + ": animate pane visible")
-			_check(not editor._stage_host.visible or
-				editor._animate_pane.get_global_rect().position.y >=
-				editor._stage_host.get_global_rect().end.y - 0.5,
-				label + ": animate pane below the stage")
+			await get_tree().process_frame
+			_check(editor._timeline_panel.visible, label + ": timeline band visible")
+			_check(editor._timeline.get_parent() ==
+				editor._scene_workspace.timeline_mount(),
+				label + ": timeline mounted in the Scene band")
 			_check(editor._timeline.size.y >= TIMELINE_FLOOR,
-				label + ": animate keeps a usable timeline")
+				label + ": the timeline keeps a usable plot")
+			_check(editor._stage_host.is_visible_in_tree(),
+				label + ": the stage stays visible")
+			_check(editor._timeline_panel.get_global_rect().end.y <=
+				editor.size.y + 0.5, label + ": the band sits at the bottom")
 			for button in editor._workspace_bar.find_children(
 					"*", "BaseButton", true, false) + \
 					editor._context_bar.find_children("*", "BaseButton", true, false) + \
@@ -169,9 +268,8 @@ func _ready() -> void:
 					label + ": the editor reports the fit percentage")
 			print("LAYOUT OK: " + label)
 
-	# The secondary-workspace menu is capped at 280 dp and never overflows even
-	# on the narrowest phone and the shortest landscape window. The top bar
-	# itself must still fit its width with a named secondary workspace.
+	# The old More workspace menu is removed. The three-segment switch and the
+	# legacy ids must keep the top bar inside the narrowest widths.
 	editor.set_workspace("scene")
 	for menu_size in [Vector2i(360, 640), Vector2i(800, 360)]:
 		await _resize(main, menu_size)
@@ -180,7 +278,7 @@ func _ready() -> void:
 		await get_tree().process_frame
 		main.refresh_layout_scale()
 		await get_tree().process_frame
-		var menu_label := "%dx%d workspace menu" % [menu_size.x, menu_size.y]
+		var menu_label := "%dx%d top bar" % [menu_size.x, menu_size.y]
 		_check(editor._workspace_bar.get_combined_minimum_size().x <=
 			float(menu_size.x) + 0.5,
 			menu_label + ": the top bar fits the width")
@@ -189,26 +287,10 @@ func _ready() -> void:
 			await get_tree().process_frame
 			_check(editor._workspace_bar.get_combined_minimum_size().x <=
 				float(menu_size.x) + 0.5,
-				menu_label + ": the named top bar fits with " + workspace_id)
+				menu_label + ": the top bar fits with " + workspace_id)
+		editor.close_rig_float()
+		editor.close_render_float()
 		editor.set_workspace("scene")
-		await get_tree().process_frame
-		editor._workspace_bar.more_button().pressed.emit()
-		await get_tree().process_frame
-		_check_no_overflow(editor._workspace_menu, menu_label)
-		# MenuPanel is the full-rect overlay; its surface is the floating
-		# panel that must fit, not the scrim that catches the outside tap.
-		_check(editor._workspace_menu._panel.size.x <= 280.0,
-			menu_label + ": secondary menu <= 280 dp")
-		_check(editor._workspace_menu.row_count() == 2,
-			menu_label + ": the secondary menu has two rows")
-		_check(editor._workspace_menu._header.custom_minimum_size.y <= 32.5,
-			menu_label + ": the secondary menu header is 32 dp")
-		for row_id in ["rig", "render"]:
-			var row: Button = editor._workspace_menu.row_button(row_id)
-			_check(row != null and row.custom_minimum_size.y >= HIT_FLOOR,
-				menu_label + ": the " + row_id + " row keeps the 44 dp floor")
-		_check(editor._workspace_menu.is_open(), menu_label + ": the menu opens")
-		editor._workspace_menu.close()
 		await get_tree().process_frame
 
 	# The project menu is taller than the 800x360 viewport at studio scale.

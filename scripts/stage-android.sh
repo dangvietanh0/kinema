@@ -42,6 +42,10 @@ mkdir -p "$APP/src/main/assets"
 cp "$STUDIO/project.godot" "$APP/src/main/assets/project.godot"
 cp -R "$STUDIO/assets" "$APP/src/main/assets/assets"
 cp -R "$STUDIO/src" "$APP/src/main/assets/src"
+cp -R "$STUDIO/basalt_ui" "$APP/src/main/assets/basalt_ui"
+mkdir -p "$APP/src/main/assets/.godot"
+cp "$STUDIO/android/class_cache/global_script_class_cache.cfg" \
+   "$APP/src/main/assets/.godot/global_script_class_cache.cfg"
 
 # Java sources for the Android media backend (WS-B). Source:
 # studio/android/app/java -> $APP/src/main/java. The directory is absent in a
@@ -58,6 +62,8 @@ cp "$OVERLAY/AndroidManifest.xml" "$APP/src/main/AndroidManifest.xml"
 
 for required in \
     "$APP/src/main/assets/project.godot" \
+    "$APP/src/main/assets/basalt_ui/controls/bs_button.gd" \
+    "$APP/src/main/assets/.godot/global_script_class_cache.cfg" \
     "$APP/src/main/assets/src/app/main.tscn" \
     "$APP/src/main/assets/src/core/gfx.gd" \
     "$APP/src/main/assets/src/core/obj_importer.gd" \

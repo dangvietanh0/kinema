@@ -1,0 +1,33 @@
+[gd_resource type="Resource" script_class="BSPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://basalt_ui/bs_preset.gd" id="1_bsp"]
+
+[resource]
+script = ExtResource("1_bsp")
+display_name = "Basalt dark"
+density = -1
+ui_scale = 1.0
+toggle_shape = 0
+accent = Color(0.23137, 0.48627, 0.76863, 1.0)
+success = Color(0.24706, 0.61569, 0.41961, 1.0)
+warning = Color(0.83137, 0.60392, 0.16471, 1.0)
+danger = Color(0.83137, 0.34118, 0.30980, 1.0)
+info = Color(0.24706, 0.57647, 0.72157, 1.0)
+screen = Color(0.01961, 0.01961, 0.01961, 1.0)
+field = Color(0.04314, 0.04314, 0.04314, 1.0)
+base = Color(0.06667, 0.06667, 0.06667, 1.0)
+panel = Color(0.09020, 0.09020, 0.09020, 1.0)
+control_lo = Color(0.11373, 0.11373, 0.11373, 1.0)
+control = Color(0.14510, 0.14510, 0.14510, 1.0)
+control_hi = Color(0.18431, 0.18431, 0.18431, 1.0)
+line = Color(0.16471, 0.16471, 0.16471, 1.0)
+line_strong = Color(0.23529, 0.23529, 0.23529, 1.0)
+line_hover = Color(0.34510, 0.34510, 0.34510, 1.0)
+text = Color(0.87059, 0.87059, 0.87059, 1.0)
+text_hi = Color(1.00000, 1.00000, 1.00000, 1.0)
+text_dim = Color(0.60784, 0.60784, 0.60784, 1.0)
+text_faint = Color(0.40784, 0.40784, 0.40784, 1.0)
+text_off = Color(0.29412, 0.29412, 0.29412, 1.0)
+hover_tint = Color(1, 1, 1, 0.04)
+font_size_offset = 0
+tabular_numbers = true

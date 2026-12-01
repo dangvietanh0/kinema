@@ -1,0 +1,33 @@
+[gd_resource type="Resource" script_class="BSPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://basalt_ui/bs_preset.gd" id="1_bsp"]
+
+[resource]
+script = ExtResource("1_bsp")
+display_name = "Godot-like"
+density = -1
+ui_scale = 1.0
+toggle_shape = 1
+accent = Color(0.27843, 0.54902, 0.74902, 1.0)
+success = Color(0.30980, 0.68235, 0.42353, 1.0)
+warning = Color(0.87843, 0.64314, 0.22745, 1.0)
+danger = Color(0.87843, 0.37647, 0.36078, 1.0)
+info = Color(0.35294, 0.66275, 0.83922, 1.0)
+screen = Color(0.06275, 0.07059, 0.08627, 1.0)
+field = Color(0.07843, 0.08627, 0.10588, 1.0)
+base = Color(0.11373, 0.12157, 0.14510, 1.0)
+panel = Color(0.13725, 0.14902, 0.18039, 1.0)
+control_lo = Color(0.15686, 0.17255, 0.20784, 1.0)
+control = Color(0.18431, 0.20392, 0.24706, 1.0)
+control_hi = Color(0.22745, 0.25098, 0.30196, 1.0)
+line = Color(0.16863, 0.18431, 0.22353, 1.0)
+line_strong = Color(0.25490, 0.28235, 0.34118, 1.0)
+line_hover = Color(0.35686, 0.39608, 0.47059, 1.0)
+text = Color(0.87843, 0.88627, 0.90980, 1.0)
+text_hi = Color(1.00000, 1.00000, 1.00000, 1.0)
+text_dim = Color(0.61176, 0.63529, 0.69020, 1.0)
+text_faint = Color(0.39216, 0.41961, 0.47843, 1.0)
+text_off = Color(0.28235, 0.30588, 0.35686, 1.0)
+hover_tint = Color(1, 1, 1, 0.045)
+font_size_offset = 0
+tabular_numbers = true

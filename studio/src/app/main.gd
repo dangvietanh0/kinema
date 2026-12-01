@@ -7,8 +7,9 @@ extends Control
 ## round trip into the editor.
 
 const HomeScript = preload("res://src/app/home.gd")
-const EditorShellScript = preload("res://src/app/editor.gd")
+const EditorScene = preload("res://src/app/editor.tscn")
 const LayoutMath = preload("res://src/app/layout_math.gd")
+const DocumentScript = preload("res://src/core/document.gd")
 
 var _safe_margin: MarginContainer
 var _host: Control
@@ -203,11 +204,20 @@ func _on_open_project_requested(id: String) -> void:
 		_opening = false
 		_show_home_error("This project could not be opened.", "The project file may be missing or incomplete.")
 		return
+	## A file from a newer Kinema is refused at the shell: no editor is built,
+	## so the browser and every open surface stay exactly as they were.
+	var loaded_format: Variant = loaded.get("data", {}).get("format", 1)
+	if (loaded_format is float or loaded_format is int) \
+			and int(loaded_format) > DocumentScript.FORMAT_VERSION:
+		_opening = false
+		_show_home_error("This project was made with a newer version of Kinema.",
+			"Update Kinema to open this project.")
+		return
 	_open_editor(loaded, "", true)
 	_opening = false
 
 func _open_editor(record: Dictionary, template: String, loaded: bool) -> void:
-	var editor := EditorShellScript.new()
+	var editor: Control = EditorScene.instantiate()
 	_host.add_child(editor)
 	editor.exit_requested.connect(_on_editor_exit)
 	if not editor.layout_mode_changed.is_connected(_on_layout_mode_changed):

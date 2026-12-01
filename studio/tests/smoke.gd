@@ -336,9 +336,9 @@ func _ready() -> void:
 	if doc.rig_system != null:
 		_check(doc.rig_system._document == doc, "rig subsystem is owned by the document")
 	var contract_data: Dictionary = doc.to_data()
-	_check(int(contract_data.get("format", 0)) == 4, "documents serialize as format 4")
-	for key in ["clips", "layers", "rigs", "media", "materials"]:
-		_check(contract_data.has(key), "format 4 carries %s" % key)
+	_check(int(contract_data.get("format", 0)) == 5, "documents serialize as format 5")
+	for key in ["clips", "layers", "graphs", "next_graph_id", "rigs", "media", "materials"]:
+		_check(contract_data.has(key), "format 5 carries %s" % key)
 	_check(is_equal_approx(doc.sequence_duration(), doc.duration), "sequence duration falls back to the active clip")
 	_check(is_equal_approx(doc.sequence_time(), doc.current_time), "sequence time falls back to the clip time")
 	_check(not doc.is_sequence_playing(), "sequence is stopped by default")
@@ -672,10 +672,16 @@ func _ready() -> void:
 	print("SMOKE INFO: compact shell minimum width ", compact_min)
 	_check(compact_min <= 360.5, "compact shell fits the 360x640 budget")
 	_check(editor._workspace_bar.get_combined_minimum_size().x <= 360.5, "the top bar fits 360 dp")
-	_check(editor._context_bar.get_combined_minimum_size().x <= 360.5, "the context row fits 360 dp")
+	var tool_host: ScrollContainer = editor._workspace_bar.tool_host()
+	_check(tool_host != null and editor._context_bar.get_parent() == tool_host,
+		"the context strip is hosted in the merged top bar")
+	_check(tool_host != null and editor._context_bar.size.x > tool_host.size.x,
+		"the phone tool strip scrolls sideways")
+	_check(not editor._context_bar.overflow_visible(),
+		"the merged tool strip never collapses tools into More")
 	_check(editor._transport_bar.get_combined_minimum_size().x <= 360.5, "the transport fits 360 dp")
-	_check(not editor._context_bar.visible_action_ids().has("view"),
-		"the context row demotes the lowest-priority scene action on a phone")
+	_check(editor._context_bar.visible_action_ids().has("view"),
+		"the scrolling tool strip keeps the lowest-priority scene action reachable")
 	var move_button: Button = editor._context_bar.action_button("move")
 	_check(move_button != null, "the context row exposes the Move tool")
 	if move_button != null:
@@ -804,10 +810,10 @@ func _ready() -> void:
 	print("SMOKE STEP: material workspace")
 	var smoke_target_id: String = doc.selected_id
 	var smoke_material: String = doc.material_system.create_material("Smoke Paint", "matte")
-	editor.set_workspace("shading")
+	editor.set_workspace("material")
 	for _i in 2:
 		await get_tree().process_frame
-	_check(editor.workspace() == "shading", "the Shading workspace opens")
+	_check(editor.workspace() == "material", "the Material workspace opens")
 	_check(not editor._overlay.has_modal(), "Shading is embedded, not modal")
 	var shading_panel = editor._shading_panel
 	_check(shading_panel != null, "the embedded Shading panel is mounted")
@@ -849,7 +855,7 @@ func _ready() -> void:
 	editor._inspector.edit_material_button().pressed.emit()
 	for _i in 2:
 		await get_tree().process_frame
-	_check(editor.workspace() == "shading", "the inspector handoff switches workspace")
+	_check(editor.workspace() == "material", "the inspector handoff switches workspace")
 	_check(editor._shading_panel.material_editor().material_id() == smoke_material,
 		"the handoff loads the assigned material")
 	_check(not editor._overlay.has_modal(), "the inspector handoff opens no modal")
@@ -909,16 +915,19 @@ func _ready() -> void:
 	editor.set_layout_mode("studio")
 	await get_tree().process_frame
 	editor.set_workspace("scene")
-	editor._toggle_scene_panel("scene")
 	for _i in 3:
 		await get_tree().process_frame
-	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY,
-		"the scene tree is an overlay at 1280 dp")
-	var stage_before: float = editor._stage_host.size.x
-	_check(editor._workspace_panel.content() == editor._outliner_panel,
-		"the scene overlay owns the one outliner")
-	_check(absf(editor._stage_host.size.x - stage_before) < 0.5,
-		"the overlay never reserves a scene column")
+	_check(editor._scene_workspace.right_column_docked(),
+		"the Scene right column docks at 1280 dp")
+	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.HIDDEN,
+		"the overlay host yields to the docked column at 1280 dp")
+	_check(editor._outliner_panel.get_parent() == editor._scene_workspace.right_column()
+		and editor._inspector_panel.get_parent() == editor._scene_workspace.right_column(),
+		"the docked column owns the one outliner and inspector")
+	_check(editor._scene_workspace.right_column().custom_minimum_size.x >= 299.5,
+		"the docked column reserves 300 dp")
+	_check(editor._stage_host.size.x <= editor.size.x - 299.0,
+		"the docked column takes real width from the stage")
 
 	var scene_outliner = editor._outliner
 	var scene_pick: String = doc.selected_id
@@ -945,6 +954,26 @@ func _ready() -> void:
 	var scene_scroll: int = scene_outliner._scroll.scroll_vertical
 	_check(scene_scroll > 0, "the scene list scrolls to a non-zero offset")
 
+	# Below 1024 dp the same one-slot overlay host takes the two panels.
+	await _resize_shell(main, editor, Vector2(412.0, 915.0))
+	editor.set_workspace("scene")
+	editor._toggle_scene_panel("scene")
+	for _i in 2:
+		await get_tree().process_frame
+	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY,
+		"below 1024 dp the scene tree opens as an overlay")
+	_check(editor._workspace_panel.content() == editor._outliner_panel,
+		"the scene overlay owns the one outliner")
+	# The overlay is shorter than the docked column, so re-anchor the scroll at
+	# the size it keeps across the page swaps and the close/reopen cycle.
+	scene_outliner._search.text = scene_filter
+	scene_outliner._on_search_changed(scene_filter)
+	for _i in 2:
+		await get_tree().process_frame
+	scene_outliner._scroll.scroll_vertical = 200
+	await get_tree().process_frame
+	scene_scroll = scene_outliner._scroll.scroll_vertical
+	_check(scene_scroll > 0, "the overlay scene list scrolls")
 	editor._toggle_scene_panel("inspector")
 	for _i in 2:
 		await get_tree().process_frame
@@ -995,8 +1024,8 @@ func _ready() -> void:
 	_check(editor.layout_mode() == "desktop", "desktop mode applies on any screen")
 	_check(editor._workspace_bar.size.y >= 31.5 and editor._workspace_bar.size.y <= 32.5,
 		"desktop top bar is 32 dp")
-	_check(editor._context_bar.size.y >= 35.5 and editor._context_bar.size.y <= 36.5,
-		"desktop context row is 36 dp")
+	_check(editor._context_bar.size.y >= 31.5 and editor._context_bar.size.y <= 32.5,
+		"desktop merged context strip is 32 dp")
 	_check(editor._transport_bar.size.y >= 31.5 and editor._transport_bar.size.y <= 32.5,
 		"desktop transport is 32 dp")
 	_check(not editor._instrumentation.visible,
@@ -1010,31 +1039,37 @@ func _ready() -> void:
 	editor.set_workspace("animate")
 	for _i in 2:
 		await get_tree().process_frame
-	_check(editor._animate_pane.visible, "the Animate workspace opens the pane")
-	_check(editor._timeline.get_parent() == editor._animate_pane,
+	_check(editor._timeline_panel.visible, "the Animate workspace opens the pane")
+	_check(editor._timeline.get_parent() ==
+		editor._scene_workspace.timeline_mount(),
 		"the timeline is mounted in the Animate pane")
 	_check(editor._stage_host.get_global_rect().end.y <=
-		editor._animate_pane.get_global_rect().position.y + 0.5,
+		editor._timeline_panel.get_global_rect().position.y + 0.5,
 		"the pane sits below the stage and never covers it")
 	_check(not editor._transport_bar.visible,
-		"the shared transport yields to the timeline transport")
+		"the expanded Animate pane hides the shell transport row")
 	var animate_transport: Control = editor._timeline.transport_panel()
-	_check(animate_transport != null and editor._animate_pane.is_ancestor_of(animate_transport),
+	_check(animate_transport != null and editor._timeline_panel.is_ancestor_of(animate_transport),
 		"the timeline transport lives inside the pane")
 	_check(editor._timeline.sheet_visible(), "the dope sheet opens with the workspace")
+	_check(editor._timeline.visible_channel_count() == 1,
+		"the Animate scene pane shows exactly one channel row")
 	var animate_view_before: Vector2 = editor._view.size
 	editor._timeline.set_mode("graph")
 	await get_tree().process_frame
-	_check(editor._timeline.mode() == "graph", "the pane switches to graph mode")
-	_check(editor._timeline.segment_graph().plot_rect().size.x > 100.0,
-		"the graph plot has a real drawing area")
+	_check(editor._timeline.mode() == "dope",
+		"the dope-only Scene refuses the graph body")
+	_check(not editor._timeline.graph_header().visible,
+		"the Scene pane hides the graph header")
+	_check(editor._timeline.segment_graph() != null,
+		"the one SegmentGraph instance stays alive for the Graph workspace")
 	editor._timeline.set_mode("dope")
 	await get_tree().process_frame
 	editor._timeline.set_sheet_visible(false)
 	await get_tree().process_frame
 	_check(not editor._timeline.sheet_visible(),
 		"the pane folds the sheet without leaving Animate")
-	_check(editor._animate_pane.visible
+	_check(editor._timeline_panel.visible
 		and editor._timeline.transport_panel().is_visible_in_tree(),
 		"the folded pane keeps its transport reachable")
 	editor._timeline.set_sheet_visible(true)
@@ -1067,7 +1102,7 @@ func _ready() -> void:
 	if time_tl.has_method("scrollbar_caption"):
 		_check(time_tl.scrollbar_caption() == "Fit · pinch to zoom",
 			"fit mode captions the pinch gesture")
-	# Duration truth: the chip always names the active clip and, when the
+	# Duration truth: the top-strip action names the active clip and, when the
 	# sequence is longer, keeps the two clocks visibly distinct.
 	var clip_id: String = doc.active_clip_id()
 	var layer_id: String = doc.animation_system.active_layer_id()
@@ -1081,29 +1116,34 @@ func _ready() -> void:
 	time_tl._sync_duration_row()
 	_check(doc.sequence_duration() > doc.duration + 0.05,
 		"the duration probe makes the sequence longer than the clip")
-	_check(time_tl.has_method("duration_chip_text"),
-		"the sheet exposes the duration chip text")
-	if time_tl.has_method("duration_chip_text"):
-		var chip_text: String = time_tl.duration_chip_text()
-		_check(chip_text.contains("Seq"), "the chip names the longer sequence clock")
-		_check(chip_text.contains("s"), "the chip names the clip length in seconds")
-		var chip: Button = time_tl.duration_chip()
-		var chip_font: Font = chip.get_theme_font("font")
-		var chip_size: int = chip.get_theme_font_size("font_size")
-		var full_width: float = chip_font.get_string_size(
-			chip_text, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_size).x
-		_check(chip.text == chip_text,
-			"the chip renders its full clip and sequence string")
-		_check(not chip.clip_text,
-			"the duration chip is not clipped")
-		_check(chip.get_combined_minimum_size().x >= full_width,
-			"the chip lays out the full sequence half (needs %.1f dp)" % full_width)
-	_check(time_tl.has_method("duration_chip") and time_tl.has_method("open_duration_row"),
-		"the chip is a tappable control")
-	if time_tl.has_method("duration_chip") and time_tl.has_method("open_duration_row"):
-		time_tl.duration_chip().pressed.emit()
+	_check(time_tl.has_method("duration_text"),
+		"the timeline exposes the live duration text")
+	var duration_action: Button = editor._context_bar.action_button("duration")
+	_check(duration_action != null,
+		"the Scene top strip owns the duration action")
+	if time_tl.has_method("duration_text") and duration_action != null:
+		var duration_label: String = time_tl.duration_text()
+		_check(duration_label.contains("Seq"),
+			"the duration action names the longer sequence clock")
+		_check(duration_label.contains("s"),
+			"the duration action names the clip length in seconds")
+		_check(duration_action.text == duration_label,
+			"the top strip renders the live clip and sequence string")
+		var duration_font: Font = duration_action.get_theme_font("font")
+		var duration_font_size: int = duration_action.get_theme_font_size("font_size")
+		var duration_width: float = duration_font.get_string_size(
+			duration_label, HORIZONTAL_ALIGNMENT_LEFT, -1, duration_font_size).x
+		_check(not duration_action.clip_text,
+			"the duration action is not clipped")
+		_check(duration_action.get_combined_minimum_size().x >= duration_width,
+			"the duration action lays out its full text (needs %.1f dp)" % duration_width)
+	_check(time_tl.has_method("open_duration_row"),
+		"the duration row stays reachable from the action")
+	if duration_action != null and time_tl.has_method("open_duration_row"):
+		editor._on_context_action("duration")
 		await get_tree().process_frame
-		_check(time_tl.duration_row_visible(), "tapping the chip opens the duration row")
+		_check(time_tl.duration_row_visible(),
+			"tapping the duration action opens the duration row")
 		_check(time_tl._duration_row.get_combined_minimum_size().y >= 44.0 - 0.5,
 			"the duration row keeps a 44 dp target")
 		_check(time_tl._duration_field.min_value <= 0.25 + 0.001
@@ -1557,6 +1597,10 @@ func _ready() -> void:
 	await _resize_shell(main, editor, Vector2(915.0, 412.0))
 	editor.set_layout_mode("studio")
 	await get_tree().process_frame
+	# The earlier Animate step left the Scene band expanded; the shared
+	# transport is the collapsed-band surface this step measures.
+	editor._set_timeline_expanded(false)
+	await get_tree().process_frame
 	_check(editor._short, "915x412 resolves as a short landscape shell")
 	_check(editor._workspace_bar.size.y >= 43.5, "landscape top bar is 44 dp")
 	_check(editor._context_bar.size.y >= 43.5, "landscape context row is 44 dp")
@@ -1565,9 +1609,9 @@ func _ready() -> void:
 	editor.set_workspace("animate")
 	for _i in 2:
 		await get_tree().process_frame
-	_check(editor._animate_pane.visible, "landscape Animate opens the pane")
-	_check(editor._animate_pane.size.y >= 120.0, "landscape gives the pane a real share")
-	_check(editor._timeline.size.x <= editor._animate_pane.size.x + 1.0,
+	_check(editor._timeline_panel.visible, "landscape Animate opens the pane")
+	_check(editor._timeline_panel.size.y >= 120.0, "landscape gives the pane a real share")
+	_check(editor._timeline.size.x <= editor._timeline_panel.size.x + 1.0,
 		"the landscape timeline fits the pane")
 	# A hidden sheet keeps the size it had before the resize, so its cached plot
 	# rect would be a stale measurement from the previous shell. Open it first.
@@ -1575,9 +1619,11 @@ func _ready() -> void:
 	editor._timeline.set_mode("graph")
 	for _i in 3:
 		await get_tree().process_frame
-	_check(editor._timeline.sheet_visible(), "the landscape graph opens the sheet")
-	_check(editor._timeline.segment_graph().plot_rect().size.y > 40.0,
-		"the landscape graph keeps a real plot")
+	_check(editor._timeline.sheet_visible(), "the landscape sheet stays open")
+	_check(editor._timeline.mode() == "dope",
+		"the landscape Scene refuses the graph body")
+	_check(editor._timeline.segment_graph() != null,
+		"the SegmentGraph stays alive for the Graph workspace")
 	editor._timeline.set_mode("dope")
 	editor.set_workspace("scene")
 	await get_tree().process_frame
@@ -1592,7 +1638,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.HIDDEN,
 		"the narrow shell starts with no reserved panel")
-	_check(editor._panel_spacer.custom_minimum_size.x <= 0.5,
+	_check(editor._scene_workspace.right_column().custom_minimum_size.x <= 0.5,
 		"the narrow shell reserves no panel width")
 	_check(editor._stage_host.size.x >= 300.0, "narrow studio stage keeps a usable width")
 	var view_rect: Rect2 = editor._view.get_global_rect()
@@ -1625,22 +1671,25 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(editor._timeline.transport_panel().size.y >= 43.5,
 		"the pane transport keeps its 44 dp row")
-	_check(editor._timeline.pane_header().size.y >= 43.5,
-		"the pane header keeps its 44 dp row")
+	_check(not editor._timeline.pane_header().visible,
+		"the dope-only Scene hides the pane header")
 	_check(editor._timeline.play_button() != null
 		and editor._timeline.time_button() != null
-		and editor._timeline.snap_button() != null,
-		"the pane transport owns play, time and snap")
-	editor._timeline.dope_tab().pressed.emit()
-	await get_tree().process_frame
+		and editor._timeline.skip_button() != null
+		and editor._timeline.assign_button() != null,
+		"the pane transport owns play, time, skip and assign")
+	_check(
+		Kit.font_regular.get_height(Kit.TYPE_BODY)
+			+ int(Kit.theme.get_constant("v_separation", "PopupMenu")) >= 44,
+		"easing menu rows meet the 44 dp touch floor")
+	_check(not editor._timeline.dope_tab().visible,
+		"the dope-only Scene hides the Dope/Graph tabs")
 	_check(editor._timeline.mode() == "dope" and editor._timeline.dope_sheet_visible(),
-		"the pane header Dope tab shows the sheet")
+		"the pane stays on the dope sheet")
 	editor._timeline.graph_tab_button().pressed.emit()
 	await get_tree().process_frame
-	_check(editor._timeline.mode() == "graph" and not editor._timeline.dope_sheet_visible(),
-		"the pane header Graph tab shows the segment graph")
-	editor._timeline.dope_tab().pressed.emit()
-	await get_tree().process_frame
+	_check(editor._timeline.mode() == "dope" and editor._timeline.dope_sheet_visible(),
+		"the hidden Graph tab cannot leave the dope sheet")
 	editor._timeline.set_sheet_visible(false)
 	editor.set_workspace("scene")
 	await get_tree().process_frame
@@ -1709,13 +1758,12 @@ func _ready() -> void:
 	editor.set_workspace("rig")
 	for _i in 2:
 		await get_tree().process_frame
-	_check(editor.workspace() == "rig", "the Rig workspace activates")
-	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.RESERVED,
-		"the Rig workspace reserves its panel at 915 dp")
-	_check(editor._workspace_panel.content() == rig_panel,
-		"the reserved panel owns the one rig frame")
-	_check(editor._panel_spacer.custom_minimum_size.x >= 280.0,
-		"the reserved panel takes its clamped 34 percent width")
+	_check(editor.workspace() == "scene" and editor._rig_float.visible,
+		"the Rig float opens over Scene")
+	_check(editor._rig_float.content() == rig_panel,
+		"the Rig float owns the one rig frame")
+	_check(not editor._render_float.visible,
+		"the Render float stays closed while Rig is open")
 	var rig_id: String = doc.rig_system.create_rig("Smoke Rig", Vector3.ZERO)
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -1741,6 +1789,7 @@ func _ready() -> void:
 	if rig_overlay != null:
 		_check(str(rig_overlay._rig_id) == "", "the rig overlay clears with the last rig")
 		_check(not rig_overlay.is_enabled(), "deleting the last rig disables the overlay")
+	editor.close_rig_float()
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -1865,16 +1914,21 @@ func _ready() -> void:
 	editor._timeline.set_sheet_visible(false)
 	await get_tree().process_frame
 
-	print("SMOKE STEP: graph fold contract")
-	editor._timeline.set_mode("graph")
+	print("SMOKE STEP: scene chevron fold contract")
+	_check(editor._timeline_expanded, "the Animate band starts expanded")
+	editor._timeline.toggle_button().pressed.emit()
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(not editor._timeline.sheet_visible(), "graph mode does not reopen a folded sheet")
-	_check(editor._timeline.transport_panel().is_visible_in_tree(),
-		"folded graph keeps the transport reachable")
-	_check(not editor._timeline._sheet.visible, "folded graph hides the sheet body")
+	_check(not editor._timeline_expanded,
+		"the Scene chevron collapses the whole band")
+	_check(editor._transport_bar.visible,
+		"the collapsed band hands the row back to the shell transport")
+	editor._set_timeline_expanded(true)
+	await get_tree().process_frame
+	_check(editor._timeline_expanded
+		and editor._timeline.transport_panel().is_visible_in_tree(),
+		"toggling again restores the one Scene transport row")
 	editor._timeline.set_sheet_visible(true)
-	editor._timeline.set_mode("dope")
 	await get_tree().process_frame
 
 	print("SMOKE STEP: collapsible panels")
@@ -1931,21 +1985,33 @@ func _ready() -> void:
 				"channel transition clamps low")
 			doc.set_channel_transition(key_id, "position", 1.0)
 
+		# Scene is a dope sheet: the compatibility set_mode("graph") call must
+		# not open a graph body, header or tabs there.
+		var scene_pane_height: float = timeline.size.y
 		timeline.set_mode("graph")
-		_check(timeline.mode() == "graph", "graph mode activates")
-		_check(
-			Kit.font_regular.get_height(Kit.TYPE_BODY) + int(Kit.theme.get_constant("v_separation", "PopupMenu")) >= 44,
-			"easing menu rows meet the 44 dp touch floor"
-		)
 		await get_tree().process_frame
-		await get_tree().process_frame
-		var graph_panel_height: float = timeline.size.y
-		_check(graph_panel_height > 180.0, "the Animate pane gives the graph a real height")
+		_check(timeline.mode() == "dope", "the dope-only Scene refuses graph mode")
+		_check(not timeline.graph_header().visible,
+			"the Scene hides the graph header")
+		_check(not timeline.dope_tab().visible,
+			"the Scene hides the Dope/Graph tabs")
+		_check(not timeline.pane_header().visible,
+			"the Scene hides the pane header")
+		_check(timeline.segment_graph() != null,
+			"the one SegmentGraph instance stays alive")
+
+		# The Graph workspace owns the real graph body and its tabs.
+		editor.set_workspace("graph")
+		for _i in 2:
+			await get_tree().process_frame
 		var graph = timeline.segment_graph()
-		_check(graph != null, "graph mode mounts the segment graph")
+		_check(graph != null, "the Graph workspace mounts the segment graph")
 		if graph != null:
+			graph.set_context(key_id, "position")
+			graph.refresh()
+			await get_tree().process_frame
+			await get_tree().process_frame
 			_check(graph.plot_rect().size.x > 100.0, "graph plot has a real drawing area")
-			_check(graph.plot_rect().size.y >= 120.0, "graph plot keeps the 120 dp floor")
 			_check(graph.handle_hit_radius() == 22.0 and graph.key_hit_radius() == 22.0,
 				"graph handles and keys keep 22 dp hit radii")
 			_check(graph.key_points().size() >= 3, "the graph draws the real channel keys")
@@ -1956,9 +2022,6 @@ func _ready() -> void:
 			graph.set_tab("ease")
 			_check(graph.tab() == "ease", "graph returns to the Ease tab")
 
-		timeline.set_sheet_visible(true)
-		timeline.set_mode("graph")
-		await get_tree().process_frame
 		timeline.set_channel("position")
 		_check(timeline.channel() == "position", "graph switches channels directly")
 		var span: Dictionary = doc.segment_span_at(key_id, "position", 0.5)
@@ -1973,34 +2036,24 @@ func _ready() -> void:
 		timeline.set_channel("rotation")
 		_check(timeline.channel() == "rotation", "the graph header switches channels")
 		_check(timeline.selected_span().is_empty(), "a channel switch clears the stale span")
-		timeline.set_channel("position")
-		await get_tree().process_frame
-		await get_tree().process_frame
 
 		print("SMOKE STEP: landscape graph budget")
-		await _resize_shell(main, editor, Vector2(915.0, 412.0))
-		editor.set_layout_mode("studio")
 		editor.set_workspace("animate")
-		timeline.set_sheet_visible(true)
-		timeline.set_mode("graph")
 		await get_tree().process_frame
 		await get_tree().process_frame
-		_check(editor._stage_host.size.y >= 96.0, "915x412 graph keeps a usable viewport")
+		_check(timeline.size.y >= 120.0 and timeline.size.y <= 180.5,
+			"the Animate band stays inside the shallow budget")
 		_check(timeline.plot_height() > 40.0,
-			"the 915x412 graph keeps a real plot")
-		_check(timeline.pane_compacted(), "915x412 uses the merged single-row header")
-		await _resize_shell(main, editor, Vector2(412.0, 915.0))
-		editor.set_layout_mode("studio")
-		editor.set_workspace("animate")
-		timeline.set_sheet_visible(true)
-		await get_tree().process_frame
-		await get_tree().process_frame
-
+			"the shallow dope sheet keeps a real plot")
+		_check(not timeline.pane_header().visible,
+			"the Scene never merges a second header row")
 		timeline.set_mode("dope")
 		await get_tree().process_frame
-		_check(timeline.mode() == "dope", "dope mode restores")
-		_check(timeline.size.y <= graph_panel_height + 0.5,
-			"dope mode stays inside the graph's pane height")
+		_check(timeline.mode() == "dope", "dope mode stays active")
+		_check(timeline.size.y >= 120.0 and timeline.size.y <= 180.5,
+			"the band stays shallow after the workspace round trip")
+		_check(absf(scene_pane_height - timeline.size.y) <= 0.5,
+			"the Scene band keeps its shallow height")
 		doc.set_selection(ease_id)
 		doc.seek(0.0)
 
@@ -2566,7 +2619,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	editor._timeline.set_sheet_visible(true)
 	await get_tree().process_frame
-	_check(editor._animate_pane.visible, "render mode starts from the Animate pane")
+	_check(editor._timeline_panel.visible, "render mode starts from the Animate pane")
 	var render_view_size: Vector2 = editor._view.size
 	editor._enter_render_mode()
 	await get_tree().process_frame
@@ -2576,7 +2629,7 @@ func _ready() -> void:
 	_check(not editor._workspace_bar.visible, "render mode hides the workspace bar")
 	_check(not editor._context_bar.visible, "render mode hides the context row")
 	_check(not editor._transport_bar.visible, "render mode hides the shared transport")
-	_check(not editor._animate_pane.visible, "render mode hides the Animate pane")
+	_check(not editor._timeline_panel.visible, "render mode hides the Animate pane")
 	_check(not render_view._hud_root.visible, "render mode hides the editing HUD")
 	_check(editor._render_hud.visible, "render transport is visible")
 	_check(doc.is_playing, "render mode plays the document in real time")
@@ -2597,7 +2650,7 @@ func _ready() -> void:
 	_check(not editor._render_mode, "render mode exits")
 	_check(not render_view.render_mode, "viewport returns to editing")
 	_check(editor._workspace_bar.visible, "editing chrome returns")
-	_check(editor._animate_pane.visible, "render mode restores the Animate pane")
+	_check(editor._timeline_panel.visible, "render mode restores the Animate pane")
 	_check(is_equal_approx(editor._view.size.x, render_view_size.x) and
 		is_equal_approx(editor._view.size.y, render_view_size.y),
 		"entering and leaving render mode never resizes the 3D view")

@@ -64,6 +64,18 @@ var _fit_label: Label
 var _stats_labels: Dictionary = {}
 var _renderer_choice := ""
 var _renderer_restart: Button
+var _body: VBoxContainer
+var _scene_authored := false
+var _bound := false
+
+
+func _ready() -> void:
+	if not Perf.sample_updated.is_connected(_refresh_stats):
+		Perf.sample_updated.connect(_refresh_stats)
+	_ensure_built()
+	_bind()
+	_refresh()
+	_refresh_stats(Perf.sample())
 
 
 func setup(editor_ref: Node) -> void:
@@ -73,6 +85,8 @@ func setup(editor_ref: Node) -> void:
 	# the page without scrolling the navigation itself. Use a two-column grid
 	# there so every category stays on screen and keeps its touch target.
 	_short = editor != null and editor.size.y < 560.0
+	if _bound:
+		_refresh()
 
 
 func categories() -> Array[String]:
@@ -129,18 +143,52 @@ func refresh_fit() -> void:
 # Layout
 # -------------------------------------------------------------------------
 
+func _ensure_built() -> void:
+	if _body != null:
+		return
+	if has_node("Body"):
+		_scene_authored = true
+		return
+	_body = VBoxContainer.new()
+	_body.name = "Body"
+	_body.unique_name_in_owner = true
+	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body.add_theme_constant_override("separation", 0)
+	add_child(_body)
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_body = get_node("%Body")
+
+
+func _refresh() -> void:
+	_rebuild()
+
+
 func _rebuild() -> void:
+	_ensure_built()
+	_bind()
 	_clear()
 	add_theme_constant_override("separation", 0)
+	_body.add_theme_constant_override("separation", 0)
 	if _wide:
 		_build_wide()
 	else:
 		_build_compact()
+	for child in _body.get_children():
+		child.add_to_group("runtime_only")
 
 
 func _clear() -> void:
-	for child in get_children():
-		remove_child(child)
+	if _body == null:
+		return
+	for child in _body.get_children():
+		_body.remove_child(child)
 		child.queue_free()
 	_nav_buttons.clear()
 	_stats_labels.clear()
@@ -151,8 +199,9 @@ func _clear() -> void:
 
 func _build_wide() -> void:
 	var root := HBoxContainer.new()
+	root.name = "Wide"
 	root.add_theme_constant_override("separation", 20)
-	add_child(root)
+	_body.add_child(root)
 
 	var nav := VBoxContainer.new()
 	nav.custom_minimum_size.x = 240.0 if _short else 200.0
@@ -185,8 +234,9 @@ func _build_wide() -> void:
 func _build_compact() -> void:
 	if not _compact_detail:
 		var list := VBoxContainer.new()
+		list.name = "CompactList"
 		list.add_theme_constant_override("separation", 2)
-		add_child(list)
+		_body.add_child(list)
 		list.add_child(Kit.section_label("Settings"))
 		for category in CATEGORIES:
 			var row := _nav_button(category)
@@ -199,6 +249,7 @@ func _build_compact() -> void:
 		return
 
 	var back := Kit.text_button("All settings", "chevron-left", false, true)
+	back.name = "Back"
 	back.custom_minimum_size.y = 44.0
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	back.pressed.connect(func() -> void:
@@ -206,10 +257,11 @@ func _build_compact() -> void:
 		active = "general"
 		_rebuild()
 	)
-	add_child(back)
+	_body.add_child(back)
 	var content := VBoxContainer.new()
+	content.name = "CompactContent"
 	content.add_theme_constant_override("separation", 12)
-	add_child(content)
+	_body.add_child(content)
 	_build_category(content, active)
 
 
@@ -1256,11 +1308,6 @@ func _section_reset(parent: Control, section: String, label_text: String) -> voi
 # -------------------------------------------------------------------------
 # Runtime wiring
 # -------------------------------------------------------------------------
-
-func _ready() -> void:
-	Perf.sample_updated.connect(_refresh_stats)
-	_refresh_stats(Perf.sample())
-
 
 func _exit_tree() -> void:
 	if Perf.sample_updated.is_connected(_refresh_stats):

@@ -1,30 +1,29 @@
 extends PanelContainer
 ## The one top bar for every layout.
 ##
-## Left: Back, the three permanent workspace tabs, the More workspaces control
-## and a spacer. Right: Undo, Redo, Save and the project menu. Undo and Redo
-## leave the bar below 600 dp and stay reachable in the project menu. The
-## project title is not shown here; the secondary-workspace menu carries it.
+## One 44 dp row: Back, the three permanent workspaces as one segmented switch,
+## a 1 px divider, the current workspace's scrolling tool strip, and the project
+## cluster. Undo and Redo leave the bar below 600 dp and stay reachable in the
+## project menu. The switch swaps to the compact labels below 600 dp so all three
+## workspaces stay readable. The tool strip scrolls sideways instead of folding
+## into an overflow menu, so every workspace action stays one tap away.
 ##
-## While looking through a camera the tabs give way to `Camera: <name>` and an
-## Exit control replaces the edit actions. The bar only reports intent; the
-## editor owns every action and every workspace switch.
+## While looking through a camera the tabs and tools give way to
+## `Camera: <name>` and an Exit control replaces the edit actions. The bar only
+## reports intent; the editor owns every action and every workspace switch.
 
 signal action_requested(action: String)
 signal workspace_tab_requested(id: String)
-signal more_workspaces_requested
 signal camera_exit_requested
 
 const HEIGHT_TOUCH := 44
 const HEIGHT_DESKTOP := 32
 const TAB_HEIGHT_TOUCH := 44
 const TAB_HEIGHT_DESKTOP := 28
-const TAB_MIN_WIDTH := 44.0
-const TAB_FONT_SIZE := 11
-const MORE_MIN_WIDTH := 60.0
 const NARROW_BAR := 600.0
-const PRIMARY_TABS := ["scene", "shading", "animate"]
-const SECONDARY_WORKSPACES := ["rig", "render"]
+const WORKSPACES := ["scene", "graph", "material"]
+const TAB_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Material"}
+const COMPACT_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Mat"}
 
 const ACTION_ICONS := {
 	"back": "chevron-left",
@@ -41,103 +40,157 @@ var _project_title := "Untitled"
 var _dirty := false
 var _camera_mode := ""
 var _available_width := -1.0
+var _compact_labels := false
 
 var _row: HBoxContainer
+var _switch_host: HBoxContainer
+var _divider: ColorRect
+var _tool_host: ScrollContainer
+var _segments: BSSegmented
 var _back_button: Button
-var _tabs_group: HBoxContainer
-var _tabs: Dictionary = {}
-var _more_button: Button
 var _dirty_dot: ColorRect
 var _undo_button: Button
 var _redo_button: Button
 var _save_button: Button
 var _menu_button: Button
+var _camera_chip: Button
 var _camera_exit_button: Button
 var _action_buttons: Dictionary = {}
 
 
 func _ready() -> void:
 	add_theme_constant_override("separation", 0)
-	_build()
+	_ensure_built()
+	_bind()
 	_apply_mode()
+	_apply_workspace_state()
 	_apply_camera_mode()
 
 
-func _build() -> void:
-	_row = HBoxContainer.new()
-	_row.add_theme_constant_override("separation", 4)
-	add_child(_row)
+## The authored scene supplies the row, the switch host, the divider and the
+## scrolling tool host. A direct `Script.new()` builds the same structure so the
+## contract never depends on which path mounted the bar.
+func _ensure_built() -> void:
+	_row = get_node_or_null("%Row") as HBoxContainer
+	if _row == null:
+		_row = HBoxContainer.new()
+		_row.name = "Row"
+		_row.unique_name_in_owner = true
+		_row.add_theme_constant_override("separation", 4)
+		add_child(_row)
 
-	_back_button = _make_action_button("back", "Back")
-	_row.add_child(_back_button)
+	_switch_host = get_node_or_null("%SwitchHost") as HBoxContainer
+	if _switch_host == null:
+		_switch_host = HBoxContainer.new()
+		_switch_host.name = "SwitchHost"
+		_switch_host.unique_name_in_owner = true
+		_switch_host.add_theme_constant_override("separation", 0)
+		_switch_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_row.add_child(_switch_host)
 
-	_tabs_group = HBoxContainer.new()
-	_tabs_group.add_theme_constant_override("separation", 0)
-	_tabs_group.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_row.add_child(_tabs_group)
-	for id in PRIMARY_TABS:
-		var tab := _make_tab(str(id))
-		_tabs_group.add_child(tab)
-		_tabs[id] = tab
+	_divider = get_node_or_null("%Divider") as ColorRect
+	if _divider == null:
+		_divider = ColorRect.new()
+		_divider.name = "Divider"
+		_divider.unique_name_in_owner = true
+		_divider.custom_minimum_size = Vector2(1, 0)
+		_divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_row.add_child(_divider)
+	_divider.color = Kit.BORDER
 
-	_more_button = Button.new()
-	_more_button.focus_mode = Control.FOCUS_NONE
-	_more_button.custom_minimum_size = Vector2(TAB_MIN_WIDTH, TAB_HEIGHT_TOUCH)
-	_more_button.tooltip_text = "More workspaces"
-	_more_button.add_theme_font_override("font", Kit.font_medium)
-	_more_button.add_theme_font_size_override("font_size", TAB_FONT_SIZE)
-	_more_button.add_theme_constant_override("h_separation", 4)
-	_more_button.pressed.connect(func() -> void: more_workspaces_requested.emit())
-	_row.add_child(_more_button)
+	_tool_host = get_node_or_null("%ToolHost") as ScrollContainer
+	if _tool_host == null:
+		_tool_host = ScrollContainer.new()
+		_tool_host.name = "ToolHost"
+		_tool_host.unique_name_in_owner = true
+		_tool_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_tool_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		_tool_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		_row.add_child(_tool_host)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_row.add_child(spacer)
+	if _back_button == null:
+		_back_button = _make_action_button("back", "Back")
+		_row.add_child(_back_button)
+		_row.move_child(_back_button, 0)
 
-	_undo_button = _make_action_button("undo", "Undo")
-	_redo_button = _make_action_button("redo", "Redo")
-	_save_button = _make_action_button("save", "Save project")
-	_menu_button = _make_action_button("menu", "Project menu")
-	for button in [_undo_button, _redo_button, _save_button, _menu_button]:
-		_row.add_child(button)
+	_undo_button = _ensure_action_button("undo", "Undo")
+	_redo_button = _ensure_action_button("redo", "Redo")
+	_save_button = _ensure_action_button("save", "Save project")
+	_menu_button = _ensure_action_button("menu", "Project menu")
 
-	_dirty_dot = ColorRect.new()
-	_dirty_dot.color = Kit.TEXT
-	_dirty_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_dirty_dot.visible = false
-	_dirty_dot.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_dirty_dot.offset_left = -8
-	_dirty_dot.offset_top = 3
-	_dirty_dot.offset_right = -2
-	_dirty_dot.offset_bottom = 9
-	_save_button.add_child(_dirty_dot)
+	if _dirty_dot == null:
+		_dirty_dot = ColorRect.new()
+		_dirty_dot.name = "DirtyDot"
+		_dirty_dot.color = Kit.TEXT
+		_dirty_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_dirty_dot.visible = false
+		_dirty_dot.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		_dirty_dot.offset_left = -8
+		_dirty_dot.offset_top = 3
+		_dirty_dot.offset_right = -2
+		_dirty_dot.offset_bottom = 9
+		_save_button.add_child(_dirty_dot)
 
-	_camera_exit_button = _make_action_button("exit_camera", "Exit camera view")
-	_camera_exit_button.pressed.connect(func() -> void: camera_exit_requested.emit())
-	_row.add_child(_camera_exit_button)
+	if _camera_chip == null:
+		_camera_chip = Button.new()
+		_camera_chip.name = "CameraChip"
+		_camera_chip.unique_name_in_owner = true
+		_camera_chip.focus_mode = Control.FOCUS_NONE
+		_camera_chip.disabled = true
+		_camera_chip.visible = false
+		_camera_chip.add_theme_font_override("font", Kit.font_medium)
+		_camera_chip.add_theme_font_size_override("font_size", 11)
+		_row.add_child(_camera_chip)
 
-	_apply_workspace_state()
+	if _camera_exit_button == null:
+		_camera_exit_button = _make_action_button("exit_camera", "Exit camera view")
+		_camera_exit_button.pressed.connect(func() -> void: camera_exit_requested.emit())
+		_row.add_child(_camera_exit_button)
 
 
-func _make_tab(id: String) -> Button:
-	var tab := Button.new()
-	tab.text = _label_for(id)
-	tab.focus_mode = Control.FOCUS_NONE
-	tab.custom_minimum_size = Vector2(TAB_MIN_WIDTH, TAB_HEIGHT_TOUCH)
-	tab.add_theme_font_override("font", Kit.font_medium)
-	tab.add_theme_font_size_override("font_size", TAB_FONT_SIZE)
-	tab.set_meta("workspace_tab", id)
-	tab.pressed.connect(func() -> void: workspace_tab_requested.emit(id))
-	return tab
+func _bind() -> void:
+	if _segments == null:
+		_segments = BSSegmented.new()
+		_switch_host.add_child(_segments)
+	_segments.name = "Workspaces"
+	_segments.unique_name_in_owner = true
+	_segments.items = PackedStringArray(_labels())
+	_segments.current = workspace_index(_workspace)
+	_segments.custom_minimum_size.y = tab_height()
+	_segments.row_height = tab_height()
+	if not _segments.selected.is_connected(_on_segment_selected):
+		_segments.selected.connect(_on_segment_selected)
+
+
+func _labels() -> Array:
+	var source: Dictionary = COMPACT_LABELS if _compact_labels else TAB_LABELS
+	var out: Array = []
+	for id in WORKSPACES:
+		out.append(str(source.get(id, id)))
+	return out
+
+
+func _on_segment_selected(index: int) -> void:
+	if index < 0 or index >= WORKSPACES.size():
+		return
+	workspace_tab_requested.emit(WORKSPACES[index])
 
 
 func _make_action_button(action_id: String, tooltip: String) -> Button:
-	var button := Kit.icon_button(str(ACTION_ICONS.get(action_id, "")), tooltip)
+	var button: Button = Kit.icon_button(str(ACTION_ICONS.get(action_id, "")), tooltip)
 	button.set_meta("action_id", action_id)
 	button.set_meta("action_icon", str(ACTION_ICONS.get(action_id, "")))
 	button.pressed.connect(func() -> void: action_requested.emit(action_id))
 	_action_buttons[action_id] = button
+	return button
+
+
+func _ensure_action_button(action_id: String, tooltip: String) -> Button:
+	var existing := _action_buttons.get(action_id) as Button
+	if existing != null:
+		return existing
+	var button := _make_action_button(action_id, tooltip)
+	_row.add_child(button)
 	return button
 
 
@@ -152,7 +205,7 @@ func set_mode(mode: String) -> void:
 
 
 func set_workspace(id: String) -> void:
-	_workspace = id if id in ["scene", "shading", "rig", "animate", "render"] else "scene"
+	_workspace = id if id in WORKSPACES else "scene"
 	_apply_workspace_state()
 
 
@@ -160,7 +213,7 @@ func set_project(title: String, dirty: bool) -> void:
 	_project_title = title if title != "" else "Untitled"
 	_dirty = dirty
 	_apply_dirty_state()
-	_tabs_group.tooltip_text = _project_title
+	_switch_host.tooltip_text = _project_title
 
 
 func set_history(can_undo: bool, can_redo: bool) -> void:
@@ -177,25 +230,31 @@ func set_camera_mode(camera_name: String) -> void:
 
 func set_available_width(value: float) -> void:
 	_available_width = value
+	var compact := value > 0.0 and value < NARROW_BAR
+	if compact != _compact_labels:
+		_compact_labels = compact
+		if _segments != null:
+			_segments.items = PackedStringArray(_labels())
+			_segments.current = workspace_index(_workspace)
 	_refresh_visibility()
 
 
-## The named workspace surface. Retained as a compatibility alias for older
-## callers that read the current name or the camera chip; new code uses
-## `more_button()`.
+## The look-through chip. It is hidden outside camera mode so it never takes
+## bar width from the three workspaces.
 func workspace_chip() -> Button:
-	return _more_button
+	return _camera_chip
 
 
-## One permanent primary-workspace tab, or null for a secondary workspace.
-func workspace_tab(id: String) -> Button:
-	return _tabs.get(id, null)
+func segments() -> BSSegmented:
+	return _segments
 
 
-## The compact control that carries the current name and opens the two-row
-## secondary-workspace menu.
-func more_button() -> Button:
-	return _more_button
+func workspace_index(id: String) -> int:
+	return WORKSPACES.find(id)
+
+
+func workspace_label(id: String) -> String:
+	return str((COMPACT_LABELS if _compact_labels else TAB_LABELS).get(id, ""))
 
 
 func action_button(action_id: String) -> Button:
@@ -211,90 +270,11 @@ func visible_action_ids() -> PackedStringArray:
 	return ids
 
 
-func _label_for(id: String) -> String:
-	match id:
-		"scene":
-			return "Scene"
-		"shading":
-			return "Shading"
-		"rig":
-			return "Rig"
-		"animate":
-			return "Animate"
-		"render":
-			return "Render"
-	return "Scene"
-
-
 func _apply_workspace_state() -> void:
-	for id in _tabs.keys():
-		_apply_tab_style(_tabs[id], str(id) == _workspace)
-	if _camera_mode == "":
-		_refresh_more()
-
-
-func _refresh_more() -> void:
-	var secondary := _workspace in SECONDARY_WORKSPACES
-	if secondary:
-		_more_button.text = _label_for(_workspace)
-		_more_button.icon = Kit.icon_texture("chevron-down")
-		_more_button.set_meta("action_icon", "chevron-down")
-		_more_button.custom_minimum_size.x = MORE_MIN_WIDTH
-		_more_button.add_theme_constant_override("icon_max_width", 12)
-		_more_button.tooltip_text = "More workspaces"
-		_apply_tab_style(_more_button, true)
-	else:
-		_more_button.text = ""
-		_more_button.icon = Kit.icon_texture("ellipsis-horizontal")
-		_more_button.set_meta("action_icon", "ellipsis-horizontal")
-		_more_button.custom_minimum_size.x = _icon_side()
-		_more_button.add_theme_constant_override("icon_max_width", 18)
-		_more_button.tooltip_text = "More workspaces"
-		_apply_tab_style(_more_button, false)
-
-
-func _apply_tab_style(button: Button, active: bool) -> void:
-	if active:
-		button.add_theme_stylebox_override("normal", _tab_style(Kit.FOCUS))
-		button.add_theme_stylebox_override("hover", _tab_style(Kit.FOCUS_BRIGHT))
-		button.add_theme_stylebox_override("pressed", _tab_style(Kit.FOCUS.darkened(0.14)))
-		button.add_theme_stylebox_override("hover_pressed",
-			_tab_style(Kit.FOCUS.darkened(0.14)))
-		button.add_theme_stylebox_override("focus",
-			_tab_style(Color(0, 0, 0, 0), Kit.FOCUS_BRIGHT))
-		for slot in ["font_color", "font_hover_color", "font_pressed_color",
-				"font_hover_pressed_color", "font_focus_color"]:
-			button.add_theme_color_override(slot, Kit.BG)
-		for slot in ["icon_normal_color", "icon_hover_color", "icon_pressed_color",
-				"icon_hover_pressed_color"]:
-			button.add_theme_color_override(slot, Kit.BG)
-	else:
-		button.add_theme_stylebox_override("normal", _tab_style(Color(0, 0, 0, 0)))
-		button.add_theme_stylebox_override("hover", _tab_style(Kit.SURFACE_HOVER))
-		button.add_theme_stylebox_override("pressed", _tab_style(Kit.SURFACE_ACTIVE))
-		button.add_theme_stylebox_override("hover_pressed", _tab_style(Kit.SURFACE_ACTIVE))
-		button.add_theme_stylebox_override("focus", _tab_style(Color(0, 0, 0, 0)))
-		button.add_theme_color_override("font_color", Kit.TEXT)
-		button.add_theme_color_override("font_hover_color", Kit.TEXT)
-		button.add_theme_color_override("font_pressed_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("font_hover_pressed_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("font_focus_color", Kit.TEXT)
-		button.add_theme_color_override("icon_normal_color", Kit.TEXT_MUTED)
-		button.add_theme_color_override("icon_hover_color", Kit.TEXT)
-		button.add_theme_color_override("icon_pressed_color", Kit.FOCUS_BRIGHT)
-		button.add_theme_color_override("icon_hover_pressed_color", Kit.FOCUS_BRIGHT)
-
-
-func _tab_style(fill: Color, border := Color(0, 0, 0, 0)) -> StyleBoxFlat:
-	return Kit.style_with_margins(fill, Kit.R_CONTROL, border, 0, Vector4(4, 0, 4, 0))
-
-
-func _icon_side() -> float:
-	return 28.0 if _layout_mode == "desktop" else 44.0
-
-
-func _tab_height() -> float:
-	return TAB_HEIGHT_DESKTOP if _layout_mode == "desktop" else TAB_HEIGHT_TOUCH
+	if _segments != null:
+		var index := workspace_index(_workspace)
+		if index >= 0:
+			_segments.current = index
 
 
 func _apply_mode() -> void:
@@ -316,36 +296,35 @@ func _apply_mode() -> void:
 		button.add_theme_constant_override("icon_max_width", 18)
 		if desktop:
 			Kit.exempt_from_hit_floor(button)
-	var tab_height := _tab_height()
-	for id in _tabs.keys():
-		var tab: Button = _tabs[id]
-		tab.custom_minimum_size = Vector2(TAB_MIN_WIDTH, tab_height)
+	var tab_height := tab_height()
+	if _segments != null:
+		_segments.custom_minimum_size.y = tab_height
+		_segments.row_height = tab_height
 		if desktop:
-			Kit.exempt_from_hit_floor(tab)
-	_more_button.custom_minimum_size.y = tab_height
+			Kit.exempt_from_hit_floor(_segments)
+	if _tool_host != null:
+		_tool_host.custom_minimum_size.y = height
+	_camera_chip.custom_minimum_size = Vector2(0, tab_height)
 	if desktop:
-		Kit.exempt_from_hit_floor(_more_button)
-	if _camera_mode == "":
-		_refresh_more()
-	else:
-		_more_button.custom_minimum_size.y = tab_height
+		Kit.exempt_from_hit_floor(_camera_chip)
 	_refresh_visibility()
 
 
 func _apply_camera_mode() -> void:
 	var active := _camera_mode != ""
-	_tabs_group.visible = not active
+	_switch_host.visible = not active
+	_back_button.visible = not active
+	if _divider != null:
+		_divider.visible = not active
+	if _tool_host != null:
+		_tool_host.visible = not active
 	if active:
-		_more_button.text = "Camera: " + _camera_mode
-		_more_button.icon = null
-		_more_button.set_meta("action_icon", "")
-		_more_button.custom_minimum_size.x = 0.0
-		_more_button.tooltip_text = "Looking through %s" % _camera_mode
-		_more_button.disabled = true
-		_apply_tab_style(_more_button, false)
+		_camera_chip.text = "Camera: " + _camera_mode
+		_camera_chip.visible = true
+		_camera_chip.tooltip_text = "Looking through %s" % _camera_mode
 	else:
-		_more_button.disabled = false
-		_refresh_more()
+		_camera_chip.text = ""
+		_camera_chip.visible = false
 	_apply_dirty_state()
 	_refresh_visibility()
 
@@ -362,3 +341,33 @@ func _refresh_visibility() -> void:
 	_save_button.visible = not camera
 	_menu_button.visible = not camera
 	_camera_exit_button.visible = camera
+
+
+func _tab_height() -> float:
+	return TAB_HEIGHT_DESKTOP if _layout_mode == "desktop" else TAB_HEIGHT_TOUCH
+
+
+func tab_height() -> float:
+	return _tab_height()
+
+
+func switch_host() -> HBoxContainer:
+	return _switch_host
+
+
+## The scrolling strip between the divider and the project cluster. The editor
+## reparents the one authored ContextBar here after ready.
+func tool_host() -> ScrollContainer:
+	return _tool_host
+
+
+func divider() -> Control:
+	return _divider
+
+
+## The real width the selector uses. The switch never expands to fill the row,
+## so its minimum is the width a tap target needs.
+func workspace_switch_width() -> float:
+	if _segments == null:
+		return 0.0
+	return _segments.get_combined_minimum_size().x

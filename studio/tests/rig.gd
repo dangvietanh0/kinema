@@ -2263,7 +2263,8 @@ func _test_rig_toolbar() -> void:
 	editor.set_workspace("rig")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(editor.workspace() == "rig", "the Rig workspace is active")
+	_check(editor.workspace() == "scene" and editor._rig_float.visible,
+		"legacy Rig opens the float over the Scene workspace")
 
 	var pose_button: Button = editor._context_bar.action_button("pose")
 	var edit_button: Button = editor._context_bar.action_button("edit")

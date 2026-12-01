@@ -451,6 +451,7 @@ func _rebuild() -> void:
 		var button := Kit.text_toggle(id.to_upper(), "", true)
 		button.button_group = group
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.custom_minimum_size.x = 44.0
 		button.button_pressed = id == _format
 		if id == "mp4" and not mp4_available():
 			button.disabled = true

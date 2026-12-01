@@ -36,70 +36,146 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	z_index = 12
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_build()
-	resized.connect(_apply_geometry)
+	_ensure_built()
+	_bind()
+	set_mode(Mode.HIDDEN)
+	if not resized.is_connected(_apply_geometry):
+		resized.connect(_apply_geometry)
 
 
-func _build() -> void:
+## The authored scene supplies the surface, header and content host. A direct
+## `Script.new()` builds the same structure so the contract never depends on
+## which path mounted the panel.
+func _ensure_built() -> void:
+	if get_node_or_null("%Panel") != null:
+		return
 	_scrim = ColorRect.new()
-	_scrim.color = Kit.SCRIM
+	_scrim.name = "Scrim"
+	_scrim.unique_name_in_owner = true
 	_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_scrim.visible = false
-	_scrim.gui_input.connect(_on_scrim_input)
 	add_child(_scrim)
 
 	_panel = PanelContainer.new()
-	_panel.name = "WorkspacePanelSurface"
+	_panel.name = "Panel"
+	_panel.unique_name_in_owner = true
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	var style := Kit.flat_style(Kit.SURFACE, 0, Kit.BORDER_SOFT, 0)
-	style.border_width_left = 1
-	style.content_margin_left = 0
-	style.content_margin_right = 0
-	style.content_margin_top = 0
-	style.content_margin_bottom = 0
-	_panel.add_theme_stylebox_override("panel", style)
 	add_child(_panel)
 
 	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.unique_name_in_owner = true
 	column.add_theme_constant_override("separation", 0)
 	_panel.add_child(column)
 
-	_header = HBoxContainer.new()
-	_header.custom_minimum_size.y = HEADER_H
-	_header.add_theme_constant_override("separation", 6)
 	var head_margin := MarginContainer.new()
+	head_margin.name = "HeaderMargin"
+	head_margin.unique_name_in_owner = true
 	head_margin.add_theme_constant_override("margin_left", 12)
 	head_margin.add_theme_constant_override("margin_right", 4)
 	head_margin.add_theme_constant_override("margin_top", 0)
 	head_margin.add_theme_constant_override("margin_bottom", 0)
-	head_margin.add_child(_header)
 	column.add_child(head_margin)
 
-	_title_label = Kit.label("", 13, Kit.TEXT, 600)
+	_header = HBoxContainer.new()
+	_header.name = "Header"
+	_header.unique_name_in_owner = true
+	_header.custom_minimum_size.y = HEADER_H
+	_header.add_theme_constant_override("separation", 6)
+	head_margin.add_child(_header)
+
+	_title_label = Label.new()
+	_title_label.name = "Title"
+	_title_label.unique_name_in_owner = true
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_title_label.clip_text = true
 	_header.add_child(_title_label)
 
-	_badge_label = Kit.label("", 11, Kit.TEXT_MUTED)
+	_badge_label = Label.new()
+	_badge_label.name = "Badge"
+	_badge_label.unique_name_in_owner = true
 	_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_badge_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_badge_label.clip_text = true
 	_badge_label.visible = false
 	_header.add_child(_badge_label)
 
-	_close = Kit.icon_button("x", "Close the panel", 44, 20)
+	_close = Button.new()
+	_close.name = "Close"
+	_close.unique_name_in_owner = true
 	_close.visible = false
-	_close.pressed.connect(_on_close_pressed)
 	_header.add_child(_close)
 
 	_content_host = VBoxContainer.new()
+	_content_host.name = "ContentHost"
+	_content_host.unique_name_in_owner = true
 	_content_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_content_host.add_theme_constant_override("separation", 0)
 	column.add_child(_content_host)
 
+
+func _bind() -> void:
+	# Override only the refs the authored tree actually supplies, so the direct
+	# `Script.new()` path keeps the nodes `_ensure_built()` created.
+	var scrim := get_node_or_null("%Scrim") as ColorRect
+	if scrim != null:
+		_scrim = scrim
+	var panel := get_node_or_null("%Panel") as PanelContainer
+	if panel != null:
+		_panel = panel
+	var header := get_node_or_null("%Header") as HBoxContainer
+	if header != null:
+		_header = header
+	var title := get_node_or_null("%Title") as Label
+	if title != null:
+		_title_label = title
+	var badge := get_node_or_null("%Badge") as Label
+	if badge != null:
+		_badge_label = badge
+	var close_button := get_node_or_null("%Close") as Button
+	if close_button != null:
+		_close = close_button
+	var content_host := get_node_or_null("%ContentHost") as VBoxContainer
+	if content_host != null:
+		_content_host = content_host
+	if _scrim != null:
+		_scrim.color = Kit.SCRIM
+		_scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+		_scrim.visible = false
+		if not _scrim.gui_input.is_connected(_on_scrim_input):
+			_scrim.gui_input.connect(_on_scrim_input)
+	if _panel != null:
+		var style := Kit.flat_style(Kit.SURFACE, 0, Kit.BORDER_SOFT, 0)
+		style.border_width_left = 1
+		style.content_margin_left = 0
+		style.content_margin_right = 0
+		style.content_margin_top = 0
+		style.content_margin_bottom = 0
+		_panel.add_theme_stylebox_override("panel", style)
+	if _title_label != null:
+		_title_label.text = _title
+		_title_label.add_theme_color_override("font_color", Kit.TEXT)
+		_title_label.add_theme_font_override("font", Kit.font_for(600))
+		_title_label.add_theme_font_size_override("font_size", 13)
+		_title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_title_label.clip_text = true
+	if _badge_label != null:
+		_badge_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+		_badge_label.add_theme_font_override("font", Kit.font_for(400))
+		_badge_label.add_theme_font_size_override("font_size", 11)
+		_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_badge_label.text = _badge
+		_badge_label.visible = _badge != ""
+	if _close != null:
+		Kit.style_icon_button(_close, "x", 44, 20)
+		_close.tooltip_text = "Close the panel"
+		_close.visible = false
+		if not _close.pressed.is_connected(_on_close_pressed):
+			_close.pressed.connect(_on_close_pressed)
 	_apply_geometry()
 
 
@@ -157,6 +233,14 @@ func set_content(control: Control) -> void:
 	if _content_host == null:
 		return
 	if control == _content:
+		if control == null:
+			return
+		# The wrapper can move to the docked right column while the overlay
+		# still points at it. Re-host it instead of showing an empty panel.
+		if control.get_parent() != _content_host:
+			if control.get_parent() != null:
+				control.get_parent().remove_child(control)
+			_content_host.add_child(control)
 		control.visible = true
 		return
 	if _content != null and is_instance_valid(_content) and _content.get_parent() == _content_host:

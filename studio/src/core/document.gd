@@ -26,6 +26,8 @@ signal rig_selection_changed(rig_id: String, bone: String)
 signal imported_scene_ready(object_id: String, node: Node)
 signal rig_adopted(object_id: String, bone_count: int)
 signal object_spawned(object_id: String, node: Node)
+## Emitted after the saved curve-graph library changes (save, rename, delete).
+signal graph_library_changed
 ## Emitted when the selected import part changes. An empty id/path pair means
 ## the part highlight was cleared; the import root stays selected either way.
 signal part_selection_changed(object_id: String, part_path: String)
@@ -53,7 +55,11 @@ const TRACK_TYPES := {
 	"scale": Animation.TYPE_SCALE_3D,
 }
 const ANIMATION_NAME := "Take 01"
-const FORMAT_VERSION := 4
+## Project format 5 adds the saved curve-graph library at the project root.
+## The loader accepts 1–5 and refuses anything newer without touching state.
+const FORMAT_VERSION := 5
+const NEWER_FORMAT_ERROR := "This project was made with a newer version of Kinema."
+const HISTORY_LIMIT := 40
 
 var project_id := ""
 var project_dir := ""
@@ -91,6 +97,14 @@ var _loading := false
 var _next_id := 1
 var _last_emitted_time := -1.0
 var _sequence_playing := false
+## Monotonic count of entries appended by `_push_history()`. An operation that
+## records nothing leaves it unchanged, so a wrapper that must always produce
+## one step compares it around the call.
+var _history_marks := 0
+## Last concrete reason the saved-graph library refused an operation.
+var last_error := ""
+## Set by `load_project()` when a project is refused before any state change.
+var last_load_error := ""
 
 func _init() -> void:
 	animation_system = AnimationSystemScript.new()
@@ -202,6 +216,14 @@ func new_project(p_title: String = "Untitled", template: String = "blank") -> vo
 	seek(0.0, true)
 
 func load_project(data: Dictionary, p_project_dir: String = "") -> bool:
+	## The version gate runs before `_loading`, before `_clear_runtime()` and
+	## before any assignment, so a refused file leaves the live document alone.
+	last_load_error = ""
+	var raw_format: Variant = data.get("format", 1)
+	var version := int(raw_format) if (raw_format is float or raw_format is int) else 1
+	if version > FORMAT_VERSION:
+		last_load_error = NEWER_FORMAT_ERROR
+		return false
 	project_dir = p_project_dir
 	_loading = true
 	_clear_runtime()
@@ -211,6 +233,8 @@ func load_project(data: Dictionary, p_project_dir: String = "") -> bool:
 	_dirty = false
 	_undo_stack.clear()
 	_redo_stack.clear()
+	_history_marks = 0
+	last_load_error = ""
 	dirty_changed.emit(false)
 	history_changed.emit()
 	scene_changed.emit()
@@ -259,6 +283,8 @@ func to_data() -> Dictionary:
 		"objects": json_objects,
 		"clips": clips,
 		"layers": anim_data.get("layers", []),
+		"graphs": anim_data.get("graphs", []),
+		"next_graph_id": int(anim_data.get("next_graph_id", 1)),
 		"rigs": rig_data.get("rigs", []),
 		"media": media_data.get("media", {}),
 		"materials": material_data.get("materials", []),
@@ -311,6 +337,7 @@ func _apply_data(data: Dictionary) -> void:
 	var anim_data: Dictionary = data.get("animation", {})
 	if not anim_data.is_empty():
 		_load_animation_tracks(anim_data)
+	# `data` is the project root, so it already carries the root "graphs" array.
 	animation_system.load_data(data, nodes)
 	rig_system.load_data(data, nodes)
 	media_system.load_data(data, project_dir)
@@ -1761,6 +1788,74 @@ func _apply_key_edits_raw(id: String, channel: String, edits: Array, _label: Str
 
 
 # -------------------------------------------------------------------------
+# Saved curve graphs (project format 5)
+# -------------------------------------------------------------------------
+
+## Every library mutation is one `begin_edit`/`end_edit` pair, so one Undo
+## reverses it. A refusal validates before mutating, so nothing is recorded.
+func save_curve_graph(name: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	if animation_system == null:
+		return _refuse_graph_mutation("The animation system is not available.")
+	begin_edit("Save curve graph")
+	var result: Dictionary = animation_system.save_graph(name, object_id, channel, start, end)
+	end_edit()
+	return _finish_graph_mutation(result)
+
+
+func rename_curve_graph(id: String, name: String) -> Dictionary:
+	if animation_system == null:
+		return _refuse_graph_mutation("The animation system is not available.")
+	begin_edit("Rename curve graph")
+	var result: Dictionary = animation_system.rename_graph(id, name)
+	end_edit()
+	return _finish_graph_mutation(result)
+
+
+func delete_curve_graph(id: String) -> Dictionary:
+	if animation_system == null:
+		return _refuse_graph_mutation("The animation system is not available.")
+	begin_edit("Delete curve graph")
+	var result: Dictionary = animation_system.delete_graph(id)
+	end_edit()
+	return _finish_graph_mutation(result)
+
+
+## Apply delegates to the real bake path, which already owns exactly one
+## `begin_edit`/`end_edit` pair. A bake of the identical shape records nothing,
+## yet applying a graph is one user action and must undo in one step, so the
+## wrapper promotes that successful no-op into one history entry.
+func apply_curve_graph(graph_id: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	if animation_system == null:
+		return _refuse_graph_mutation("The animation system is not available.")
+	var marks_before := _history_marks
+	var result: Dictionary = animation_system.apply_graph(
+		graph_id, object_id, channel, start, end)
+	if not bool(result.get("ok", false)):
+		last_error = str(result.get("reason", ""))
+		return result
+	last_error = ""
+	if _history_marks == marks_before:
+		_push_history("Apply curve graph", to_data())
+	return result
+
+
+func _finish_graph_mutation(result: Dictionary) -> Dictionary:
+	if bool(result.get("ok", false)):
+		last_error = ""
+		graph_library_changed.emit()
+	else:
+		last_error = str(result.get("reason", ""))
+	return result
+
+
+func _refuse_graph_mutation(reason: String) -> Dictionary:
+	last_error = reason
+	return {"ok": false, "id": "", "reason": reason}
+
+
+# -------------------------------------------------------------------------
 # Cubic, family and engine-ease baking
 # -------------------------------------------------------------------------
 
@@ -2654,15 +2749,23 @@ func end_edit() -> void:
 	var before := JSON.stringify(_edit_snapshot)
 	var after := JSON.stringify(to_data())
 	if before != after:
-		_undo_stack.append({"label": _edit_label, "data": _edit_snapshot})
-		if _undo_stack.size() > 40:
-			_undo_stack.pop_front()
-		_redo_stack.clear()
-		history_changed.emit()
-		_dirty = true
-		dirty_changed.emit(true)
+		_push_history(_edit_label, _edit_snapshot)
 	_edit_snapshot = {}
 	_edit_label = ""
+
+
+## The one place an undo entry enters the stack, so the dirty/history fan-out
+## can never drift from the stack itself.
+func _push_history(label_text: String, data: Dictionary) -> void:
+	_undo_stack.append({"label": label_text, "data": data})
+	if _undo_stack.size() > HISTORY_LIMIT:
+		_undo_stack.pop_front()
+	_redo_stack.clear()
+	_history_marks += 1
+	history_changed.emit()
+	_dirty = true
+	dirty_changed.emit(true)
+
 
 func cancel_edit() -> void:
 	if _edit_snapshot.is_empty():
