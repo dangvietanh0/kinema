@@ -378,12 +378,14 @@ func _test_directional_light() -> void:
 	_check(_v_near(hit.get("point", Vector3.ZERO), Vector3(0.0, 0.0, 2.0), SHORT_EPS), "the document light endpoint is the analytic ground point")
 	_check(_v_near(_view.arrow_endpoint(_light_id), hit.get("point", Vector3.ZERO), 0.02), "the arrow endpoint uses the ground-hit helper")
 	var segments: Array = _view.light_arrow_segments(_light_id)
-	_check(segments.size() >= 3, "the directional arrow includes a shaft, an arrowhead and a ground ring")
-	if not segments.is_empty() and (segments[0] as PackedVector2Array).size() >= 2:
-		var shaft: PackedVector2Array = segments[0]
-		var projected_end := shaft[shaft.size() - 1]
-		_check(projected_end.distance_to(_view.world_to_screen(hit.get("point", Vector3.ZERO))) < 1.5, "the projected arrow endpoint matches the helper")
-		_check(shaft[0].distance_to(_view.world_to_screen(node.global_position)) < 1.5, "the arrow starts at the light body")
+	_check(segments.size() >= 15, "the sun helper includes a disk, spokes, a shaft, an arrowhead and dashed ground segments")
+	var origin_screen: Vector2 = _view.world_to_screen(node.global_position)
+	var hit_screen: Vector2 = _view.world_to_screen(hit.get("point", Vector3.ZERO))
+	var shaft := _find_segment(segments, origin_screen, hit_screen, 1.5)
+	_check(not shaft.is_empty(), "the directional shaft joins the light body to the real ground point")
+	if not shaft.is_empty():
+		_check(shaft[1].distance_to(hit_screen) < 1.5, "the projected arrow endpoint matches the helper")
+		_check(shaft[0].distance_to(origin_screen) < 1.5, "the arrow starts at the light body")
 	# An upward light draws no fake ground ring.
 	var up_rot := Quaternion(Vector3.RIGHT, deg_to_rad(90.0))
 	_doc.set_object_transform(_light_id, Vector3(0.0, 4.0, 2.0), up_rot, Vector3.ONE, false)
@@ -407,19 +409,24 @@ func _test_omni_light() -> void:
 	var obj: Dictionary = _doc.get_object(_omni_id)
 	_check(_near(_view.footprint_radius(obj), float(obj.get("light_range", 0.0)), SHORT_EPS), "footprint_radius equals the object's real light_range")
 	var segments: Array = _view.footprint_segments(_omni_id)
-	_check(segments.size() == 3, "the omni footprint draws the outer ring plus two inner rings")
-	if segments.size() == 3:
+	_check(segments.size() == 1, "the omni ground aid is the single real sphere/plane intersection circle")
+	if segments.size() == 1:
 		for i in range(segments.size()):
 			var ring: PackedVector2Array = segments[i]
-			_check(ring.size() >= 24, "omni footprint ring %d is a real projected circle" % (i + 1))
-	_check(_view.footprint_visible(_omni_id), "the footprint is drawn for an omni above the ground")
+			_check(ring.size() >= 24, "the omni ground circle %d is a real projected circle" % (i + 1))
+	_check(_view.footprint_visible(_omni_id), "the ground circle is drawn for an omni whose range sphere crosses the floor")
 	_check(_view.light_arrow_segments(_omni_id).is_empty(), "an omni gets no directional arrow")
 	var node: Node3D = _doc.nodes.get(_omni_id)
 	var saved := node.position
+	var radius: float = _view.footprint_radius(_doc.get_object(_omni_id))
 	_doc.set_object_transform(_omni_id, Vector3(saved.x, -1.0, saved.z), node.quaternion, node.scale, false)
 	await _refresh()
-	_check(not _view.footprint_visible(_omni_id), "the footprint hides when the omni is below the ground plane")
-	_check(_view.footprint_segments(_omni_id).is_empty(), "no footprint geometry is drawn below the ground plane")
+	_check(_view.footprint_visible(_omni_id), "a sphere crossing below the floor keeps its real intersection")
+	_check(_view.footprint_segments(_omni_id).size() == 1, "the crossing sphere's ground aid is one analytic circle")
+	_doc.set_object_transform(_omni_id, Vector3(saved.x, -(radius + 2.0), saved.z), node.quaternion, node.scale, false)
+	await _refresh()
+	_check(not _view.footprint_visible(_omni_id), "the footprint hides when the range sphere is fully below the ground plane")
+	_check(_view.footprint_segments(_omni_id).is_empty(), "no footprint geometry is drawn for a fully buried sphere")
 	_doc.set_object_transform(_omni_id, saved, node.quaternion, node.scale, false)
 	await _refresh()
 
@@ -432,6 +439,19 @@ func _midpoint(poly: PackedVector2Array) -> Vector2:
 	if poly.size() < 2:
 		return Vector2.INF
 	return (poly[0] + poly[poly.size() - 1]) * 0.5
+
+
+## Find the exact two-point helper segment between two projected endpoints.
+func _find_segment(segments: Array, a: Vector2, b: Vector2, epsilon: float) -> PackedVector2Array:
+	for poly in segments:
+		var line: PackedVector2Array = poly
+		if line.size() != 2:
+			continue
+		if line[0].distance_to(a) <= epsilon and line[1].distance_to(b) <= epsilon:
+			return line
+		if line[0].distance_to(b) <= epsilon and line[1].distance_to(a) <= epsilon:
+			return line
+	return PackedVector2Array()
 
 
 func _only_visible(ids: Array) -> void:

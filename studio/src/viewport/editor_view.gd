@@ -13,18 +13,37 @@ const DRAFT_IDLE_DELAY := 0.45
 ## The passive readout samples at 4 Hz, never once per frame.
 const FPS_SAMPLE_INTERVAL := 0.25
 
-## Projected camera/light chrome. A 2 px colour line over a 1 px dark underlay
-## survives both the black stage and the brightest material, the same
-## technique the selection box uses.
-const MARKER_OVERLAY_WIDTH := 2.0
+## Projected camera/light chrome. A 1.2 dp colour line over a 3 dp dark
+## underlay survives both the black stage and the brightest material, the same
+## technique the selection box uses. The width is constant in screen space.
+const MARKER_OVERLAY_WIDTH := 1.2
+const MARKER_OVERLAY_UNDERLAY_WIDTH := MARKER_OVERLAY_WIDTH + 1.8
 const MARKER_OVERLAY_PICK := 12.0
-const MARKER_OVERLAY_COLOR := Color(0.72, 0.74, 0.78, 0.95)
-const MARKER_OVERLAY_SELECTED := Color(0.95, 0.96, 0.98, 1.0)
 const MARKER_OVERLAY_DARK := Color(0.005, 0.005, 0.005, 0.62)
+## The document stores these two light types; no spot/area helper is invented.
+const LIGHT_HELPER_TYPES := ["directional", "omni"]
 ## A camera's display frustum is legible, not the document's 500 m far plane.
 const FRUSTUM_DISPLAY_SCALE := 0.24
 const FRUSTUM_MIN_DEPTH := 1.2
 const FRUSTUM_MAX_DEPTH := 8.0
+## Camera helper proportions in camera-local space.
+const CAMERA_LENS_DEPTH := 0.24
+const CAMERA_NEAR_RATIO := 0.18
+const CAMERA_BODY_BACK := 0.16
+const CAMERA_BODY_MIN_HALF := 0.09
+const CAMERA_BODY_FRACTION := 0.30
+const CAMERA_TARGET_CROSS_RATIO := 0.06
+## Sun helper geometry. The disk ring/spokes share the light's local XY plane.
+const SUN_DISK_RADIUS := 0.5
+const SUN_SPOKE_COUNT := 8
+const SUN_SPOKE_SCALE := 1.45
+const SUN_RING_SEGMENTS := 48
+const LIGHT_DASH_EXTENT := 1.25
+const LIGHT_DASH_LENGTH := 0.18
+const LIGHT_DASH_GAP := 0.12
+## Omni range sphere; three great circles at the real light_range.
+const OMNI_RING_SEGMENTS := 48
+const OMNI_CENTER_DOT_RATIO := 0.05
 const LOCATOR_EDGE_MARGIN := 28.0
 
 ## The viewport header owns the visible camera/grid controls; the view reports
@@ -1100,8 +1119,78 @@ func _update_multi_gesture() -> void:
 # Picking and gizmo
 # -------------------------------------------------------------------------
 
+## The explicit 26 px marker-origin target, shared by normal picking and the
+## overlay helper path. A visible origin wins over a projected helper line from
+## another object crossing the same point.
+func _marker_origin_hit(point: Vector2) -> String:
+	if doc == null or _camera == null:
+		return ""
+	var best := ""
+	var best_depth := INF
+	for obj in doc.objects:
+		var kind := str(obj.get("kind", ""))
+		if kind != "camera" and kind != "light" and kind != "empty":
+			continue
+		var id := str(obj.get("id", ""))
+		if id == "" or not bool(obj.get("visible", true)):
+			continue
+		var node: Node3D = doc.nodes.get(id)
+		if node == null or not node.visible:
+			continue
+		# update_marker_scales() hides a locator that is too close to the editor
+		# camera; a hidden marker must not keep a live 26 px pick target.
+		var marker := node.get_node_or_null("Marker") as Node3D
+		if marker != null and not marker.visible:
+			continue
+		if _camera.is_position_behind(node.global_position):
+			continue
+		var screen := _to_ui(_camera.unproject_position(node.global_position))
+		if screen.distance_to(point) >= 26.0:
+			continue
+		var depth := _camera.global_position.distance_to(node.global_position)
+		if depth < best_depth:
+			best_depth = depth
+			best = id
+	# The origin target beats a helper line crossing it, but not a mesh that is
+	# actually nearer to the camera at the same screen point.
+	if best != "" and _nearest_mesh_depth(point) < best_depth:
+		return ""
+	return best
+
+## Nearest visible mesh whose projected AABB contains `point`. This mirrors the
+## mesh branch of `_pick()` so an origin target cannot punch through geometry
+## that is in front of it.
+func _nearest_mesh_depth(point: Vector2) -> float:
+	if doc == null or _camera == null:
+		return INF
+	var best := INF
+	for obj in doc.objects:
+		var kind := str(obj.get("kind", "mesh"))
+		if kind == "camera" or kind == "light" or kind == "empty":
+			continue
+		var id := str(obj.get("id", ""))
+		if id == "" or not bool(obj.get("visible", true)):
+			continue
+		var node: Node3D = doc.nodes.get(id)
+		if node == null or not node.visible:
+			continue
+		var aabb: AABB = doc.get_object_aabb(id)
+		if aabb.size.length() <= 0.002:
+			continue
+		var rect := _project_aabb_rect(aabb)
+		if rect.has_area() and rect.grow(5.0).has_point(point):
+			best = minf(best, _camera.global_position.distance_to(aabb.get_center()))
+	return best
+
 func _pick(point: Vector2) -> void:
 	if doc == null or render_mode or look_through:
+		return
+	# A marker origin is a direct editing target. It beats a helper line that
+	# merely crosses it, such as another light's range sphere passing through
+	# this light's origin.
+	var direct := _marker_origin_hit(point)
+	if direct != "":
+		doc.set_selection(direct)
 		return
 	var best_id := ""
 	var best_depth := INF
@@ -1129,11 +1218,6 @@ func _pick(point: Vector2) -> void:
 			if overlay_distance <= MARKER_OVERLAY_PICK:
 				hit = true
 				depth = minf(depth, _camera.global_position.distance_to(node.global_position))
-			if not _camera.is_position_behind(node.global_position):
-				var screen := _to_ui(_camera.unproject_position(node.global_position))
-				if screen.distance_to(point) < 26.0:
-					hit = true
-					depth = minf(depth, _camera.global_position.distance_to(node.global_position))
 		if hit and depth < best_depth:
 			best_depth = depth
 			best_id = id
@@ -1145,6 +1229,9 @@ func _pick(point: Vector2) -> void:
 func pick_marker_overlay(point: Vector2) -> String:
 	if doc == null or _camera == null or render_mode or look_through:
 		return ""
+	var direct := _marker_origin_hit(point)
+	if direct != "":
+		return direct
 	var best_id := ""
 	var best_depth := INF
 	for obj in doc.objects:
@@ -1158,9 +1245,6 @@ func pick_marker_overlay(point: Vector2) -> String:
 		if node == null or not node.visible:
 			continue
 		var hit := _marker_overlay_distance(id, point) <= MARKER_OVERLAY_PICK
-		if not hit and not _camera.is_position_behind(node.global_position):
-			var screen := _to_ui(_camera.unproject_position(node.global_position))
-			hit = screen.distance_to(point) < 26.0
 		if not hit:
 			continue
 		var depth := _camera.global_position.distance_to(node.global_position)
@@ -1354,10 +1438,10 @@ func _pixel_length_for_axis(axis: Vector3) -> float:
 func _draw() -> void:
 	if _camera == null or doc == null:
 		return
-	if render_mode or look_through:
+	if not helpers_visible():
 		# Render mode is the clean frame. Look-through is the document camera's
-		# view; locators, selection, gizmo, compass and transient HUD text are
-		# all editing chrome and must not leak into it.
+		# view; helpers, locators, selection, gizmo, compass and transient HUD
+		# text are all editing chrome and must not leak into it.
 		return
 	_draw_object_markers()
 	_draw_object_overlays()
@@ -1482,7 +1566,25 @@ func camera_display_depth(id: String) -> float:
 	var dist := _camera.global_position.distance_to(node.global_position)
 	return clampf(dist * FRUSTUM_DISPLAY_SCALE, FRUSTUM_MIN_DEPTH, FRUSTUM_MAX_DEPTH)
 
-func camera_frustum_segments(id: String) -> Array:
+## The near-plane display depth. It is a small real fraction of the legible far
+## depth, never a fixed screen distance, so the near rectangle stays between
+## the lens and the far plane at every zoom.
+func camera_near_depth(id: String) -> float:
+	var far := camera_display_depth(id)
+	# The fixed lens offset sits behind the near plane; without this floor the
+	# near rectangle folds behind the lens at close zoom and the lens-to-near
+	# edges invert. The display range keeps it below the far plane.
+	var near := maxf(CAMERA_LENS_DEPTH * 1.05, far * CAMERA_NEAR_RATIO)
+	near = minf(near, far * 0.45)
+	assert(near > CAMERA_LENS_DEPTH,
+		"the near plane must sit in front of the camera lens")
+	return near
+
+## The complete Blender-style camera helper: body plate, lens, near rectangle,
+## frustum sides, far rectangle, local -Z axis and target cross. Every point is
+## projected from camera-local 3D; segments with an endpoint behind the editor
+## camera are dropped by `_append_projected*`.
+func camera_helper_segments(id: String) -> Array:
 	var segments: Array = []
 	if doc == null or _camera == null:
 		return segments
@@ -1493,15 +1595,60 @@ func camera_frustum_segments(id: String) -> Array:
 	if node == null or not node.visible:
 		return segments
 	var fov := clampf(float(obj.get("camera_fov", 45.0)), 12.0, 100.0)
-	var corners := frustum_corners(fov, stage_aspect(), camera_display_depth(id))
-	var lens := node.global_transform * Vector3(0.0, 0.0, -0.24)
-	var world_corners: Array = []
-	for corner in corners:
-		world_corners.append(node.global_transform * corner)
-	for corner in world_corners:
+	var aspect := stage_aspect()
+	var far_depth := camera_display_depth(id)
+	var near_depth := camera_near_depth(id)
+	var xform := node.global_transform
+	var near_corners := frustum_corners(fov, aspect, near_depth)
+	var far_corners := frustum_corners(fov, aspect, far_depth)
+	var lens := xform * Vector3(0.0, 0.0, -CAMERA_LENS_DEPTH)
+
+	# Body plate behind the lens. Its half height follows the real FOV at the
+	# near depth, so the body reads as the back of the same camera.
+	var body_half_h := maxf(
+		CAMERA_BODY_MIN_HALF,
+		tan(deg_to_rad(fov) * 0.5) * near_depth * CAMERA_BODY_FRACTION
+	)
+	var body_half_w := body_half_h * aspect
+	var body_local: Array[Vector3] = [
+		Vector3(-body_half_w, body_half_h, CAMERA_BODY_BACK),
+		Vector3(body_half_w, body_half_h, CAMERA_BODY_BACK),
+		Vector3(body_half_w, -body_half_h, CAMERA_BODY_BACK),
+		Vector3(-body_half_w, -body_half_h, CAMERA_BODY_BACK),
+	]
+	var body_corners: Array = []
+	for corner in body_local:
+		body_corners.append(xform * corner)
+	_append_projected_ring(segments, body_corners)
+	for corner in body_corners:
+		_append_projected(segments, corner, lens)
+
+	var near_world: Array = []
+	for corner in near_corners:
+		near_world.append(xform * corner)
+	for corner in near_world:
 		_append_projected(segments, lens, corner)
-	_append_projected_ring(segments, world_corners)
+	_append_projected_ring(segments, near_world)
+
+	var far_world: Array = []
+	for corner in far_corners:
+		far_world.append(xform * corner)
+	for index in range(4):
+		_append_projected(segments, near_world[index], far_world[index])
+	_append_projected_ring(segments, far_world)
+
+	# Local -Z axis from the lens to the forward display point, plus the cross
+	# that marks the document camera's forward target (it stores no look target).
+	var far_center := xform * Vector3(0.0, 0.0, -far_depth)
+	_append_projected(segments, lens, far_center)
+	var cross := maxf(0.14, far_depth * CAMERA_TARGET_CROSS_RATIO)
+	_append_projected(segments, far_center - xform.basis.x * cross, far_center + xform.basis.x * cross)
+	_append_projected(segments, far_center - xform.basis.y * cross, far_center + xform.basis.y * cross)
 	return segments
+
+## Compatibility wrapper: the complete camera helper is the projected frustum.
+func camera_frustum_segments(id: String) -> Array:
+	return camera_helper_segments(id)
 
 func _append_projected(out: Array, a: Vector3, b: Vector3) -> void:
 	if _camera == null:
@@ -1516,15 +1663,42 @@ func _append_projected(out: Array, a: Vector3, b: Vector3) -> void:
 func _append_projected_ring(out: Array, world_points: Array) -> void:
 	if _camera == null or world_points.size() < 2:
 		return
-	var points := PackedVector2Array()
+	# Clip per sample instead of discarding the whole ring: a circle that
+	# straddles the editor camera plane still has a visible arc, and the omni
+	# range sphere must not vanish when the orbit camera enters it.
+	var run := PackedVector2Array()
+	var clipped := false
 	for point in world_points:
 		var world: Vector3 = point
 		if _camera.is_position_behind(world):
-			return
-		points.append(_to_ui(_camera.unproject_position(world)))
-	if points.size() >= 2:
-		points.append(points[0])
-		out.append(points)
+			clipped = true
+			if run.size() >= 2:
+				out.append(run)
+			run = PackedVector2Array()
+			continue
+		run.append(_to_ui(_camera.unproject_position(world)))
+	if run.size() >= 2:
+		# Close the polyline only when every sample was visible, so a clipped
+		# arc never draws a false chord across the camera plane.
+		if not clipped and run[0].distance_to(run[run.size() - 1]) > 0.001:
+			run.append(run[0])
+		out.append(run)
+
+## Projected dashes along a real world-space axis. Ground aids use this so the
+## gap is a world interval, not a screen-space pattern that changes with zoom.
+func _append_projected_dashed(out: Array, origin: Vector3, direction: Vector3,
+		extent: float, dash: float, gap: float) -> void:
+	if _camera == null or direction.length() < 0.00001:
+		return
+	var axis := direction.normalized()
+	var step := maxf(0.01, dash + gap)
+	var count := maxi(1, int(ceil(extent * 2.0 / step)))
+	for index in range(count):
+		var start := -extent + float(index) * step
+		var finish := minf(extent, start + dash)
+		if finish <= start:
+			continue
+		_append_projected(out, origin + axis * start, origin + axis * finish)
 
 ## Analytic intersection of a light ray with the ground plane y = 0. No hit is
 ## reported for an upward or horizontal ray, so the drawing path cannot fake
@@ -1560,9 +1734,56 @@ func _light_hit(id: String) -> Dictionary:
 		return {"visible": false, "point": Vector3.ZERO}
 	return light_ground_hit(node.global_position, _light_direction(node))
 
+## True when `origin + direction * distance` is in front of the editor camera
+## and inside the inset viewport frame.
+func _arrow_point_on_screen(origin: Vector3, direction: Vector3, distance: float,
+		frame: Rect2) -> bool:
+	if _camera == null:
+		return false
+	var point := origin + direction * distance
+	if _camera.is_position_behind(point):
+		return false
+	return frame.has_point(_to_ui(_camera.unproject_position(point)))
+
+## Largest shaft length along the real direction whose endpoint still projects
+## inside the viewport. The fallback world bound alone lets the arrowhead leave
+## the frame at normal orbit distances, which the brief forbids.
+func _arrow_screen_length(origin: Vector3, direction: Vector3, length: float) -> float:
+	if _camera == null or length <= 0.0:
+		return length
+	var margin := 24.0
+	var frame := Rect2(Vector2(margin, margin), size - Vector2(margin, margin) * 2.0)
+	if frame.size.x <= 1.0 or frame.size.y <= 1.0:
+		return length
+	if _arrow_point_on_screen(origin, direction, length, frame):
+		return length
+	# Walk from the far end toward the origin: the first on-screen sample bounds
+	# the visible span, then bisect so the arrowhead sits just inside the frame.
+	var step := length / 48.0
+	var low := 0.0
+	var high := length
+	var found := false
+	for index in range(48, 0, -1):
+		var t := step * float(index)
+		if _arrow_point_on_screen(origin, direction, t, frame):
+			low = t
+			high = minf(length, t + step)
+			found = true
+			break
+	if not found:
+		return length
+	for _i in range(20):
+		var mid := (low + high) * 0.5
+		if _arrow_point_on_screen(origin, direction, mid, frame):
+			low = mid
+		else:
+			high = mid
+	return low
+
 ## The displayed arrow endpoint. A real ground hit is used while it stays
-## inside the visible stage; otherwise the arrow is clamped along the real
-## direction, and the ground ring is not drawn.
+## inside the visible stage; otherwise the shaft is clamped along the real
+## direction. The endpoint is never moved off that direction, so upward and
+## grazing lights keep an honest shaft and simply draw no ground aid.
 func arrow_endpoint(id: String) -> Vector3:
 	if doc == null:
 		return Vector3.ZERO
@@ -1575,15 +1796,14 @@ func arrow_endpoint(id: String) -> Vector3:
 	var origin := node.global_position
 	var direction := _light_direction(node)
 	var max_length := _light_max_length(origin)
+	var length := max_length
 	var hit := light_ground_hit(origin, direction)
 	if bool(hit.get("visible", false)):
 		var point: Vector3 = hit.get("point", origin)
-		if origin.distance_to(point) <= max_length:
-			return point
-		return origin + direction * max_length
-	var end := origin + direction * max_length
-	end.y = clampf(end.y, 0.0, 8.0)
-	return end
+		var hit_length := origin.distance_to(point)
+		if hit_length <= max_length:
+			length = hit_length
+	return origin + direction * _arrow_screen_length(origin, direction, length)
 
 func light_ground_ring_visible(id: String) -> bool:
 	var obj := doc.get_object(id) if doc != null else {}
@@ -1598,88 +1818,164 @@ func light_ground_ring_visible(id: String) -> bool:
 	var point: Vector3 = hit.get("point", Vector3.ZERO)
 	return node.global_position.distance_to(point) <= _light_max_length(node.global_position)
 
-func light_arrow_segments(id: String) -> Array:
+## The Blender-style sun helper: a disk ring with radial spokes, the direction
+## shaft along the real -Z, an arrowhead, and a dashed ground line only when the
+## light really reaches y = 0. No spot/area geometry is fabricated.
+func directional_helper_segments(id: String) -> Array:
 	var segments: Array = []
 	if doc == null or _camera == null:
 		return segments
 	var obj := doc.get_object(id)
 	if obj.is_empty() or str(obj.get("kind", "")) != "light":
 		return segments
-	if str(obj.get("light_type", "directional")) == "omni":
+	var light_type := str(obj.get("light_type", "directional"))
+	if light_type != "directional":
 		return segments
 	var node: Node3D = doc.nodes.get(id)
 	if node == null or not node.visible:
 		return segments
 	var origin := node.global_position
+	var basis := node.global_transform.basis
+	var right := basis.x.normalized()
+	var up := basis.y.normalized()
+	var ring: Array = []
+	for index in range(SUN_RING_SEGMENTS + 1):
+		var angle := TAU * float(index) / float(SUN_RING_SEGMENTS)
+		ring.append(origin + right * cos(angle) * SUN_DISK_RADIUS
+			+ up * sin(angle) * SUN_DISK_RADIUS)
+	_append_projected_ring(segments, ring)
+	for index in range(SUN_SPOKE_COUNT):
+		var angle := TAU * float(index) / float(SUN_SPOKE_COUNT)
+		var radial := right * cos(angle) + up * sin(angle)
+		_append_projected(segments, origin + radial * SUN_DISK_RADIUS,
+			origin + radial * SUN_DISK_RADIUS * SUN_SPOKE_SCALE)
 	var end := arrow_endpoint(id)
 	_append_projected(segments, origin, end)
 	var length := origin.distance_to(end)
 	if length > 0.05:
-		var direction := (end - origin).normalized()
-		var side := direction.cross(Vector3.UP)
+		var shaft := (end - origin).normalized()
+		var side := shaft.cross(Vector3.UP)
 		if side.length() < 0.001:
-			side = direction.cross(Vector3.RIGHT)
+			side = shaft.cross(Vector3.RIGHT)
 		side = side.normalized()
-		var back := end - direction * minf(0.5, length * 0.28)
-		_append_projected(segments, end, back + side * 0.24)
-		_append_projected(segments, end, back - side * 0.24)
+		var back := end - shaft * minf(0.5, length * 0.28)
+		var head := clampf(length * 0.08, 0.18, 0.32)
+		_append_projected(segments, end, back + side * head)
+		_append_projected(segments, end, back - side * head)
 	if light_ground_ring_visible(id):
 		var hit := _light_hit(id)
 		var point: Vector3 = hit.get("point", Vector3.ZERO)
-		var ring: Array = []
-		var radius := 0.45
-		for index in range(49):
-			var angle := TAU * float(index) / 48.0
-			ring.append(Vector3(
-				point.x + cos(angle) * radius,
-				0.02,
-				point.z + sin(angle) * radius
-			))
-		_append_projected_ring(segments, ring)
+		var direction := _light_direction(node)
+		var ground_direction := Vector3(direction.x, 0.0, direction.z)
+		if ground_direction.length() < 0.001:
+			ground_direction = Vector3.RIGHT
+		_append_projected_dashed(segments, point + Vector3(0.0, 0.02, 0.0),
+			ground_direction, LIGHT_DASH_EXTENT, LIGHT_DASH_LENGTH, LIGHT_DASH_GAP)
 	return segments
+
+## Compatibility wrapper: the directional helper replaces the old flat arrow,
+## so the hit test and every existing caller use the same visible lines.
+func light_arrow_segments(id: String) -> Array:
+	return directional_helper_segments(id)
 
 ## The footprint radius is the object's real light_range at the ground plane,
 ## per the W7 contract.
 func footprint_radius(obj: Dictionary) -> float:
 	return maxf(0.0, float(obj.get("light_range", 8.0)))
 
-func footprint_visible(id: String) -> bool:
-	if doc == null or _camera == null:
-		return false
+## The real sphere/plane intersection radius. A fully buried or fully raised
+## sphere has no ground intersection, so no ring is invented; a sphere that
+## genuinely crosses y = 0 exposes the analytic radius.
+func omni_ground_radius(id: String) -> float:
+	if doc == null:
+		return -1.0
 	var obj := doc.get_object(id)
 	if obj.is_empty() or str(obj.get("kind", "")) != "light":
-		return false
+		return -1.0
 	if str(obj.get("light_type", "directional")) != "omni":
-		return false
+		return -1.0
 	var node: Node3D = doc.nodes.get(id)
 	if node == null or not node.visible:
-		return false
-	# At or below the ground plane the projected disc would fake a hit.
-	return node.global_position.y > 0.01 and footprint_radius(obj) > 0.001
+		return -1.0
+	var radius := footprint_radius(obj)
+	if radius <= 0.001:
+		return -1.0
+	var height := absf(node.global_position.y)
+	if height >= radius - 0.0001:
+		return -1.0
+	var intersection := sqrt(maxf(0.0, radius * radius - height * height))
+	return intersection if intersection > 0.001 else -1.0
 
+func footprint_visible(id: String) -> bool:
+	return omni_ground_radius(id) > 0.001
+
+## The ground-intersection subset of the omni helper. It stays a real
+## analytic circle and never stands in for the whole range sphere.
 func footprint_segments(id: String) -> Array:
 	var segments: Array = []
-	if not footprint_visible(id):
+	var radius := omni_ground_radius(id)
+	if radius <= 0.001:
 		return segments
-	var obj := doc.get_object(id)
 	var node: Node3D = doc.nodes.get(id)
 	if node == null:
 		return segments
-	var radius := footprint_radius(obj)
 	var center := Vector3(node.global_position.x, 0.02, node.global_position.z)
-	for ratio in [1.0, 0.66, 0.33]:
-		var ring: Array = []
-		for index in range(49):
-			var angle := TAU * float(index) / 48.0
-			ring.append(Vector3(
-				center.x + cos(angle) * radius * float(ratio),
-				center.y,
-				center.z + sin(angle) * radius * float(ratio)
-			))
-		_append_projected_ring(segments, ring)
+	var ring: Array = []
+	for index in range(OMNI_RING_SEGMENTS + 1):
+		var angle := TAU * float(index) / float(OMNI_RING_SEGMENTS)
+		ring.append(Vector3(
+			center.x + cos(angle) * radius,
+			center.y,
+			center.z + sin(angle) * radius
+		))
+	_append_projected_ring(segments, ring)
 	return segments
 
-func _marker_overlay_segments(id: String) -> Array:
+## The Blender-style omni range sphere: three orthogonal great circles at the
+## real light_range, a 3-axis centre dot, and radius spokes. The sphere is
+## drawn even when it is below the ground plane; only a genuine intersection
+## adds the ground circle.
+func omni_helper_segments(id: String) -> Array:
+	var segments: Array = []
+	if doc == null or _camera == null:
+		return segments
+	var obj := doc.get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "light":
+		return segments
+	if str(obj.get("light_type", "directional")) != "omni":
+		return segments
+	var node: Node3D = doc.nodes.get(id)
+	if node == null or not node.visible:
+		return segments
+	var center := node.global_position
+	var radius := footprint_radius(obj)
+	if radius <= 0.001:
+		return segments
+	for plane in range(3):
+		var ring: Array = []
+		for index in range(OMNI_RING_SEGMENTS + 1):
+			var angle := TAU * float(index) / float(OMNI_RING_SEGMENTS)
+			var c := cos(angle) * radius
+			var s := sin(angle) * radius
+			if plane == 0:
+				ring.append(center + Vector3(c, s, 0.0))
+			elif plane == 1:
+				ring.append(center + Vector3(c, 0.0, s))
+			else:
+				ring.append(center + Vector3(0.0, c, s))
+		_append_projected_ring(segments, ring)
+	var dot := maxf(0.04, radius * OMNI_CENTER_DOT_RATIO)
+	_append_projected(segments, center - Vector3.RIGHT * dot, center + Vector3.RIGHT * dot)
+	_append_projected(segments, center - Vector3.UP * dot, center + Vector3.UP * dot)
+	_append_projected(segments, center - Vector3.BACK * dot, center + Vector3.BACK * dot)
+	for axis in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
+		_append_projected(segments, center, center + axis * radius)
+	segments.append_array(footprint_segments(id))
+	return segments
+
+## One dispatch for drawing and hit testing, so a visible helper line is
+## always a hittable line. Unsupported light data receives no fake geometry.
+func marker_helper_segments(id: String) -> Array:
 	if doc == null:
 		return []
 	var obj := doc.get_object(id)
@@ -1687,12 +1983,27 @@ func _marker_overlay_segments(id: String) -> Array:
 		return []
 	match str(obj.get("kind", "")):
 		"camera":
-			return camera_frustum_segments(id)
+			return camera_helper_segments(id)
 		"light":
-			if str(obj.get("light_type", "directional")) == "omni":
-				return footprint_segments(id)
-			return light_arrow_segments(id)
+			var light_type := str(obj.get("light_type", "directional"))
+			if light_type == "directional":
+				return directional_helper_segments(id)
+			if light_type == "omni":
+				return omni_helper_segments(id)
 	return []
+
+## Selected helpers use the bright focus token; all others use the time token.
+func helper_color(id: String) -> Color:
+	if doc != null and id != "" and id == doc.selected_id:
+		return Kit.FOCUS_BRIGHT
+	return Kit.TIME
+
+## Render mode and look-through are clean frames; no editing helper may leak.
+func helpers_visible() -> bool:
+	return not render_mode and not look_through
+
+func _marker_overlay_segments(id: String) -> Array:
+	return marker_helper_segments(id)
 
 func _marker_overlay_distance(id: String, point: Vector2) -> float:
 	var best := INF
@@ -1703,10 +2014,11 @@ func _marker_overlay_distance(id: String, point: Vector2) -> float:
 			best = minf(best, point.distance_to(closest))
 	return best
 
-## Draw the projected frustum, directional arrow and omni footprint. Every
-## segment comes from the same helpers the hit test uses.
+## Draw the projected camera body/frustum and the sun/omni helpers. Every
+## segment comes from the same helper the hit test uses, so a visible line is
+## always hittable. Selected objects use FOCUS_BRIGHT, others TIME.
 func _draw_object_overlays() -> void:
-	if doc == null or _camera == null:
+	if doc == null or _camera == null or not helpers_visible():
 		return
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", ""))
@@ -1715,18 +2027,20 @@ func _draw_object_overlays() -> void:
 		var id := str(obj.get("id", ""))
 		if id == "" or not bool(obj.get("visible", true)):
 			continue
+		if kind == "light" and not LIGHT_HELPER_TYPES.has(str(obj.get("light_type", "directional"))):
+			continue
 		var node: Node3D = doc.nodes.get(id)
 		if node == null or not node.visible:
 			continue
-		var segments := _marker_overlay_segments(id)
+		var segments := marker_helper_segments(id)
 		if segments.is_empty():
 			continue
-		var color := MARKER_OVERLAY_SELECTED if id == doc.selected_id else MARKER_OVERLAY_COLOR
+		var color := helper_color(id)
 		for poly in segments:
 			var points: PackedVector2Array = poly
 			if points.size() < 2:
 				continue
-			draw_polyline(points, MARKER_OVERLAY_DARK, MARKER_OVERLAY_WIDTH + 1.0, true)
+			draw_polyline(points, MARKER_OVERLAY_DARK, MARKER_OVERLAY_UNDERLAY_WIDTH, true)
 			draw_polyline(points, color, MARKER_OVERLAY_WIDTH, true)
 
 ## The stage feedback for the current selection: an AABB box, a dot for a
