@@ -576,7 +576,6 @@ func line_edit(placeholder: String = "", size: int = TYPE_EMPHASIS) -> LineEdit:
 ##
 ## Task 16 owns the helper and the shared 8/44 metrics; Task 13 owns the
 ## toolbar's specialized arrows/thumb and may keep its own drawing on top.
-const SCROLL_TRACK := 8.0
 const SCROLL_HIT := 44.0
 const SCROLL_DEADZONE := 8.0
 const SCROLL_PAD := 8.0
