@@ -267,11 +267,10 @@ func _ensure_built() -> void:
 	_chevron.unique_name_in_owner = true
 	_header.add_child(_chevron)
 
-	_body = ScrollContainer.new()
+	_body = Kit.make_scroll("vertical")
 	_body.name = "Body"
 	_body.unique_name_in_owner = true
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_body.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_column.add_child(_body)
 
 	_list = VBoxContainer.new()
@@ -310,6 +309,8 @@ func _bind() -> void:
 	_list = get_node_or_null("%List") as VBoxContainer
 	_empty = get_node_or_null("%Empty") as Control
 	_empty_title = get_node_or_null("%EmptyTitle") as Label
+	if _body != null:
+		Kit.configure_scroll(_body, "vertical")
 	if _chevron != null:
 		Kit.style_icon_button(_chevron, "chevron-up", 44, 18)
 		if not _chevron.pressed.is_connected(_on_chevron_pressed):

@@ -175,7 +175,7 @@ var _transport_buttons: Array[Button] = []
 ## squeezing the whole duration into the canvas width. The initial window is
 ## the full duration, so the default view is unchanged.
 const SCROLLBAR_HIT := 44.0
-const SCROLLBAR_TRACK_H := 6.0
+const SCROLLBAR_TRACK_H := 8.0  # Task 16 shared track; Task 12 owns behavior.
 const MIN_VIEW_SPAN := 0.5
 const TRANSPORT_H := 44.0
 const HEADER_H := 44.0

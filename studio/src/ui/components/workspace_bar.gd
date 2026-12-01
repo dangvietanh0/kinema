@@ -100,13 +100,13 @@ func _ensure_built() -> void:
 
 	_tool_host = get_node_or_null("%ToolHost") as ScrollContainer
 	if _tool_host == null:
-		_tool_host = ScrollContainer.new()
+		_tool_host = Kit.make_scroll("horizontal")
 		_tool_host.name = "ToolHost"
 		_tool_host.unique_name_in_owner = true
 		_tool_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_tool_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-		_tool_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		_row.add_child(_tool_host)
+	if _tool_host != null:
+		Kit.configure_scroll(_tool_host, "horizontal")
 
 	if _back_button == null:
 		_back_button = _make_action_button("back", "Back")

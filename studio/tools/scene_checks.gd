@@ -123,7 +123,7 @@ const MANIFESTS := {
 			"Badge": "Label",
 			"Chevron": "Button",
 			"Close": "Button",
-			"Body": "ScrollContainer",
+			"Body": "VBoxContainer",
 		},
 	},
 	"res://src/app/render_float.tscn": {
@@ -135,7 +135,7 @@ const MANIFESTS := {
 			"Badge": "Label",
 			"Chevron": "Button",
 			"Close": "Button",
-			"Body": "ScrollContainer",
+			"Body": "VBoxContainer",
 		},
 	},
 	"res://src/ui/scenes/workspace_bar.tscn": {

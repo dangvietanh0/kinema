@@ -86,12 +86,14 @@ func _build() -> void:
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# The header stays fixed; the rows own the scroll so a project menu taller
 	# than a short viewport never clips its last action.
-	_scroll = ScrollContainer.new()
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_scroll = Kit.make_scroll("vertical")
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.add_child(_rows_box)
+	var scroll_body := Kit.scroll_body(_scroll)
+	if scroll_body != null:
+		scroll_body.add_child(_rows_box)
+	else:
+		_scroll.add_child(_rows_box)
 	_column.add_child(_scroll)
 
 	_empty_label = Kit.label("", 12, Kit.TEXT_MUTED)

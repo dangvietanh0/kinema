@@ -162,10 +162,8 @@ func _build_shell() -> void:
 	_mode_hint.autowrap_mode = TextServer.AUTOWRAP_OFF
 	mode_box.add_child(_mode_hint)
 
-	_scroll = ScrollContainer.new()
+	_scroll = Kit.make_scroll("vertical")
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	Kit.style_scroll_container(_scroll)
 	add_child(_scroll)
 	var margin := MarginContainer.new()
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL

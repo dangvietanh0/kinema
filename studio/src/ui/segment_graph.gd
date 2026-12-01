@@ -557,10 +557,7 @@ func bind_tab_buttons(parent: Control) -> void:
 func _build_controls() -> void:
 	if _rail_row != null:
 		return
-	_rail_scroll = ScrollContainer.new()
-	_rail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	_rail_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_rail_scroll.clip_contents = true
+	_rail_scroll = Kit.make_scroll("horizontal")
 	_rail_scroll.focus_mode = Control.FOCUS_NONE
 	add_child(_rail_scroll)
 	_rail_row = HBoxContainer.new()

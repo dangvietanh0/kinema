@@ -152,20 +152,20 @@ func _build() -> void:
 	close.pressed.connect(close_modal)
 	header.add_child(close)
 
-	_body_scroll = ScrollContainer.new()
-	_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_body_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_body_scroll = Kit.make_scroll("vertical")
 	_body_scroll.custom_minimum_size = Vector2(0, 0)
 	_body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_body_scroll.mouse_filter = Control.MOUSE_FILTER_STOP
-	Kit.style_scroll_container(_body_scroll)
 	_panel_content.add_child(_body_scroll)
 
 	_body_host = VBoxContainer.new()
 	_body_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_body_host.add_theme_constant_override("separation", 10)
 	_body_host.mouse_filter = Control.MOUSE_FILTER_STOP
-	_body_scroll.add_child(_body_host)
+	var scroll_body := Kit.scroll_body(_body_scroll)
+	if scroll_body != null:
+		scroll_body.add_child(_body_host)
+	else:
+		_body_scroll.add_child(_body_host)
 
 	_footer_margin = MarginContainer.new()
 	_footer_margin.mouse_filter = Control.MOUSE_FILTER_STOP

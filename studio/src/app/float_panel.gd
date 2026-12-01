@@ -33,7 +33,7 @@ var _title_label: Label
 var _badge_label: Label
 var _chevron: Button
 var _close: Button
-var _body: ScrollContainer
+var _body: Container
 
 
 func _ready() -> void:
@@ -120,13 +120,13 @@ func _ensure_built() -> void:
 		_close.unique_name_in_owner = true
 		_header.add_child(_close)
 
-	_body = get_node_or_null("%Body") as ScrollContainer
+	_body = get_node_or_null("%Body") as Container
 	if _body == null:
-		_body = ScrollContainer.new()
+		_body = VBoxContainer.new()
 		_body.name = "Body"
 		_body.unique_name_in_owner = true
+		_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_body.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		_column.add_child(_body)
 
 

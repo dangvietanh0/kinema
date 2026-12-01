@@ -113,6 +113,7 @@ func _bind() -> void:
 		_list = get_node("%List")
 		_empty = get_node("%Empty")
 		_empty_title = get_node("%EmptyTitle")
+		Kit.configure_scroll(_scroll, "vertical")
 	if not _add_button.pressed.is_connected(_on_add_pressed):
 		_add_button.pressed.connect(_on_add_pressed)
 	if not _collapse_button.pressed.is_connected(_on_collapse_pressed):
@@ -188,13 +189,10 @@ func _build_fallback() -> void:
 	_rule = rule
 	add_child(rule)
 
-	_scroll = ScrollContainer.new()
+	_scroll = Kit.make_scroll("vertical")
 	_scroll.name = "TreeScroll"
 	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	Kit.style_scroll_container(_scroll)
 	add_child(_scroll)
 
 	# The list clips at the viewport edge. Rounding the viewport down to whole

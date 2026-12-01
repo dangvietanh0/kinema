@@ -34,12 +34,9 @@ func _ready() -> void:
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 	_build_top()
-	_scroll = ScrollContainer.new()
+	_scroll = Kit.make_scroll("vertical", false)
 	_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_scroll.offset_top = 48
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	Kit.style_scroll_container(_scroll)
 	add_child(_scroll)
 	_overlay = OverlayScript.new()
 	add_child(_overlay)
@@ -121,9 +118,11 @@ func _rebuild_content() -> void:
 	if _scroll == null or not is_inside_tree():
 		return
 	var scroll_pos := _scroll.scroll_vertical
-	for child in _scroll.get_children():
-		_scroll.remove_child(child)
-		child.queue_free()
+	var content_root: Node = _scroll
+	for child in content_root.get_children():
+		if child is Control:
+			content_root.remove_child(child)
+			child.queue_free()
 	_layout = null
 	_outer = null
 
@@ -134,8 +133,8 @@ func _rebuild_content() -> void:
 	outer.add_theme_constant_override("margin_left", side)
 	outer.add_theme_constant_override("margin_right", side)
 	outer.add_theme_constant_override("margin_top", 24)
-	outer.add_theme_constant_override("margin_bottom", 24)
-	_scroll.add_child(outer)
+	outer.add_theme_constant_override("margin_bottom", 32)
+	content_root.add_child(outer)
 
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 20)

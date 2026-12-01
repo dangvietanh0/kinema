@@ -30,20 +30,14 @@ func _ensure_built() -> void:
 		return
 	_built = true
 	add_theme_constant_override("separation", 8)
-	_library_scroll = ScrollContainer.new()
+	_library_scroll = Kit.make_scroll("vertical")
 	_library_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_library_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_library_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	Kit.style_scroll_container(_library_scroll)
 	_library_scroll.custom_minimum_size.y = 44.0
 	add_child(_library_scroll)
 
-	_editor_scroll = ScrollContainer.new()
+	_editor_scroll = Kit.make_scroll("vertical")
 	_editor_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_editor_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_editor_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_editor_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	Kit.style_scroll_container(_editor_scroll)
 	add_child(_editor_scroll)
 	resized.connect(_apply_library_height)
 	_apply_library_height()

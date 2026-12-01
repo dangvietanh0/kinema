@@ -112,9 +112,7 @@ func refresh() -> void:
 	# The body lives in a scroll shell: when the overlay budget caps the
 	# section, the header stays put and the rows scroll instead of the whole
 	# media section vanishing.
-	_body_scroll = ScrollContainer.new()
-	_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_body_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_body_scroll = Kit.make_scroll("vertical")
 	_body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(_body_scroll)
 	_body = VBoxContainer.new()

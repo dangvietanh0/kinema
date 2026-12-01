@@ -107,6 +107,7 @@ func _bind() -> void:
 		_footer_rule = get_node("%FooterRule")
 		_footer = get_node("%Footer")
 		_actions_row = get_node("%ActionsRow")
+		Kit.configure_scroll(_scroll, "vertical")
 	if not _collapse_button.pressed.is_connected(_on_collapse_pressed):
 		_collapse_button.pressed.connect(_on_collapse_pressed)
 
@@ -157,13 +158,10 @@ func _build_shell() -> void:
 	_rule = rule
 	add_child(rule)
 
-	_scroll = ScrollContainer.new()
+	_scroll = Kit.make_scroll("vertical")
 	_scroll.name = "SectionsScroll"
 	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	Kit.style_scroll_container(_scroll)
 	add_child(_scroll)
 
 	var margin := MarginContainer.new()
