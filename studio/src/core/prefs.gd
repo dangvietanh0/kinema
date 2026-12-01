@@ -28,6 +28,9 @@ const DEFAULTS := {
 	"ui.graph_tracks_expanded": true,
 	"ui.graph_library_expanded": true,
 	"ui.graph_strip_expanded": false,
+	## 0 keeps the automatic canvas fill; a positive value is the explicit
+	## canvas height in dp, restored by the Graph workspace and clamped there.
+	"ui.graph.canvas_height": 0.0,
 	"ui.timeline.channel": "position",
 	"editor.confirm_delete": true,
 	"editor.gizmo_size": 1.25,

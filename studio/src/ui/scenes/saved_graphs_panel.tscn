@@ -29,6 +29,32 @@ layout_mode = 2
 size_flags_horizontal = 3
 mouse_filter = 2
 
+[node name="EditBar" type="HBoxContainer" parent="Column"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Update" type="Button" parent="Column/EditBar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+theme_type_variation = &"QuietButton"
+text = "Update"
+tooltip_text = "Update the edited graph"
+
+[node name="SaveAs" type="Button" parent="Column/EditBar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+theme_type_variation = &"QuietButton"
+text = "Save As"
+tooltip_text = "Save As a new graph"
+
 [node name="Chevron" type="Button" parent="Column/Header"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(44, 44)

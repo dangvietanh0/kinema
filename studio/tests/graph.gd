@@ -1009,7 +1009,8 @@ func _test_speed_tab() -> void:
 		"a 10-unit move over 1 s averages 10 units/s")
 	_check(absf(float(summary.get("peak", 0.0)) - 10.0) < 0.5,
 		"linear speed peaks at the same 10 units/s")
-	_check(graph.handle_positions().is_empty(), "Speed never draws draggable handles")
+	_check(graph.handle_positions().size() == 2,
+		"Speed still exposes the real authored handles")
 	_check(graph.value_editable() == false, "Speed is read-only")
 	var before_tab: String = graph.tab()
 	graph.edit_ease_button().pressed.emit()
@@ -1728,7 +1729,8 @@ func _test_timeline_graph_assignment() -> void:
 			and editor.workspace() == "scene",
 		"Back closes the picker first")
 
-	# The Graph Editor library is select-only and needs no span.
+	# The Graph Editor library edits a resolved segment; the playhead is inside
+	# the saved cubic, so Edit is live even with no explicit span selected.
 	editor.set_workspace("graph")
 	for _i in 2:
 		await get_tree().process_frame
@@ -1737,18 +1739,28 @@ func _test_timeline_graph_assignment() -> void:
 	var library = editor._graph_workspace.saved_graphs_panel()
 	var library_card = library.card(saved_id)
 	_check(library_card != null, "the Graph library keeps the saved card")
-	_check(library_card != null and not library_card.select_button().disabled,
-		"a library card is selectable without a selected span")
+	_check(library_card != null and library_card.edit_button().text == "Edit",
+		"a library card exposes the Edit action")
+	_check(library_card != null and not library_card.edit_button().disabled,
+		"Edit is live when the playhead resolves a real segment")
 	_check(library_card != null and library_card.overflow_button().visible,
 		"a library card keeps Rename/Delete available")
 	var library_undo: int = (doc._undo_stack as Array).size()
 	if library_card != null:
-		library_card.select_button().pressed.emit()
+		library_card.edit_button().pressed.emit()
 	await get_tree().process_frame
-	_check((doc._undo_stack as Array).size() == library_undo
-			and str(doc.curve_segment_at(obj, "position", start)
-				.get("family", "")) == "cubic",
-		"a library card tap selects but never applies")
+	_check((doc._undo_stack as Array).size() == library_undo + 1,
+		"a library card Edit applies the graph in one undo")
+	_check(editor.editing_graph_id() == saved_id,
+		"the library card Edit records the editing graph")
+	_check(absf(float(doc.curve_segment_at(obj, "position", start)
+			.get("x1", -1.0)) - 0.2) < 0.000001,
+		"the library card Edit bakes the saved shape")
+	doc.undo()
+	await get_tree().process_frame
+	_check(absf(float(doc.curve_segment_at(obj, "position", start)
+			.get("x1", -1.0)) - 0.42) < 0.000001,
+		"one undo restores the library card Edit target")
 	main.queue_free()
 	await get_tree().process_frame
 

@@ -627,7 +627,9 @@ func _test_library_only_panel() -> void:
 	await get_tree().process_frame
 	var card = library.card(graph_id)
 	_check(card != null and not card.select_button().disabled,
-		"a library card is selectable with no span gating")
+		"a library card exposes its Edit action with no panel-side gating")
+	_check(card != null and card.edit_button().text == "Edit",
+		"the library card action is named Edit")
 	_check(card != null and card.overflow_button().visible,
 		"a library card keeps its Rename/Delete overflow")
 	_check(card != null and card._get_drag_data(Vector2.ZERO) == null,
@@ -644,9 +646,33 @@ func _test_library_only_panel() -> void:
 	var selected: Array = []
 	library.graph_selected.connect(func(id: String) -> void: selected.append(id))
 	card.select_button().pressed.emit()
-	_check(selected == [graph_id], "a card tap only emits the selection")
+	_check(selected == [graph_id], "a card tap emits the selection request")
 	_check(doc.curve_segment_at(obj, "position", 0.5).get("family", "") == "cubic",
-		"a library card tap never mutates the document")
+		"the panel alone never mutates the document")
+
+	_check(not library.edit_bar_visible(),
+		"the Update/Save As bar stays hidden until the editor starts editing")
+	library.set_editing(graph_id, "Library card")
+	_check(library.editing_graph_id() == graph_id,
+		"the panel records the real editing graph")
+	_check(library.title_text() == "Editing Library card",
+		"the panel header names the editing graph")
+	_check(library.edit_bar_visible(),
+		"the Update/Save As bar is visible while editing")
+	var update_button: Button = library.update_button()
+	var save_as_button: Button = library.save_as_button()
+	_check(update_button != null and update_button.text == "Update"
+			and update_button.custom_minimum_size.y >= 43.5,
+		"Update is a real 44 dp action")
+	_check(save_as_button != null and save_as_button.text == "Save As"
+			and save_as_button.custom_minimum_size.y >= 43.5,
+		"Save As is a real 44 dp action")
+	library.set_update_enabled(false, "The edited segment is no longer selected.")
+	_check(update_button.disabled and save_as_button.disabled,
+		"one gate disables both editing actions")
+	library.clear_editing()
+	_check(not library.edit_bar_visible() and library.editing_graph_id() == "",
+		"leaving edit mode hides the bar and clears the graph id")
 
 	library.set_picker_mode(true)
 	_check(not (library.get_node("%Header") as Control).visible,

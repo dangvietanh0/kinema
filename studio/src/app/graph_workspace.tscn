@@ -1,6 +1,7 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://src/app/graph_workspace.gd" id="1_graph_workspace"]
+[ext_resource type="Script" path="res://src/app/height_splitter.gd" id="1_splitter"]
 [ext_resource type="PackedScene" path="res://src/ui/scenes/graph_tracks_panel.tscn" id="2_tracks"]
 [ext_resource type="PackedScene" path="res://src/ui/scenes/saved_graphs_panel.tscn" id="3_library"]
 [ext_resource type="PackedScene" path="res://src/ui/scenes/workspace_panel.tscn" id="4_overlay"]
@@ -68,6 +69,23 @@ size_flags_vertical = 3
 unique_name_in_owner = true
 custom_minimum_size = Vector2(280, 0)
 layout_mode = 2
+
+[node name="Splitter" type="Control" parent="Layout"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_default_cursor_shape = 9
+script = ExtResource("1_splitter")
+
+[node name="SplitterLine" type="ColorRect" parent="Layout/Splitter"]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 1.0
+grow_horizontal = 2
+mouse_filter = 2
+color = Color(0.18, 0.18, 0.18, 1)
 
 [node name="StripMount" type="VBoxContainer" parent="Layout"]
 unique_name_in_owner = true

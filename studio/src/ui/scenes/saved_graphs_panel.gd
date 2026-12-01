@@ -10,6 +10,8 @@ extends PanelContainer
 signal graph_selected(id: String)
 signal rename_requested(id: String)
 signal delete_requested(id: String)
+signal update_requested
+signal save_as_requested
 
 const DocumentScript = preload("res://src/core/document.gd")
 const SpeedCurveScript = preload("res://src/core/speed_curve.gd")
@@ -36,6 +38,11 @@ var _selected_id := ""
 var _drop_available := false
 var _drop_reason := ""
 var _picker_mode := false
+var _editing_id := ""
+var _editing_name := ""
+var _edit_bar: HBoxContainer
+var _update_button: Button
+var _save_as_button: Button
 
 
 ## The mini graph plots the record's real easing shape. Cubic handles use
@@ -137,7 +144,7 @@ class GraphCard extends PanelContainer:
 		_mini.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		column.add_child(_mini)
 
-		_select = Kit.text_button("Select", "", false, true)
+		_select = Kit.text_button("Edit", "", false, true)
 		_select.name = "Select"
 		_select.custom_minimum_size.y = ROW_HEIGHT
 		_select.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -156,7 +163,8 @@ class GraphCard extends PanelContainer:
 			return
 		_name_label.text = str(_record.get("name", "Curve"))
 		_name_label.tooltip_text = _name_label.text
-		_select.tooltip_text = "Select " + _name_label.text
+		_select.text = "Apply" if _picker_mode else "Edit"
+		_select.tooltip_text = ("Apply " if _picker_mode else "Edit ") + _name_label.text
 		if _mini != null:
 			_mini.set("record", _record)
 			_mini.queue_redraw()
@@ -177,6 +185,9 @@ class GraphCard extends PanelContainer:
 		if _overflow != null:
 			# Rename/Delete mutate the library; the assign picker is read-only.
 			_overflow.visible = not enabled
+		if _built:
+			_select.text = "Apply" if enabled else "Edit"
+			_select.tooltip_text = ("Apply " if enabled else "Edit ") + _name_label.text
 
 	func _get_drag_data(_at_position: Vector2) -> Variant:
 		if not _drag_available or _picker_mode or _id == "":
@@ -215,6 +226,20 @@ class GraphCard extends PanelContainer:
 		_select.disabled = not enabled
 		_select.tooltip_text = reason if (not enabled and reason != "") else "Select " + _name_label.text
 
+
+	## The library Edit target follows the resolver's real reason. Both the
+	## disabled state and the tooltip come from the editor, never from a guess.
+	func set_edit_enabled(enabled: bool, reason := "") -> void:
+		_select.disabled = not enabled
+		if not enabled and reason != "":
+			_select.tooltip_text = reason
+		else:
+			_select.tooltip_text = ("Apply " if _picker_mode else "Edit ") + _name_label.text
+
+
+	func edit_button() -> Button:
+		return _select
+
 	func set_selected(value: bool) -> void:
 		add_theme_stylebox_override("panel",
 			Kit.panel_style(Kit.SURFACE_ACTIVE if value else Kit.SURFACE_2))
@@ -236,6 +261,8 @@ func _ready() -> void:
 
 func _ensure_built() -> void:
 	if get_node_or_null("Column") != null:
+		_column = get_node_or_null("%Column") as VBoxContainer
+		_ensure_edit_bar()
 		return
 	_column = VBoxContainer.new()
 	_column.name = "Column"
@@ -266,6 +293,8 @@ func _ensure_built() -> void:
 	_chevron.name = "Chevron"
 	_chevron.unique_name_in_owner = true
 	_header.add_child(_chevron)
+
+	_ensure_edit_bar()
 
 	_body = ScrollContainer.new()
 	_body.name = "Body"
@@ -298,6 +327,53 @@ func _ensure_built() -> void:
 	_empty.add_child(empty_sub)
 
 
+## The editing actions are built here rather than in the authored scene so a
+## panel instance created by `Script.new()` and the real `.tscn` expose the same
+## Update/Save As contract. Visible only while a saved graph is being edited.
+func _ensure_edit_bar() -> void:
+	if _edit_bar == null:
+		_edit_bar = get_node_or_null("%EditBar") as HBoxContainer
+	if _edit_bar == null and _column != null:
+		_edit_bar = _column.find_child("EditBar", false, false) as HBoxContainer
+	if _edit_bar != null and is_instance_valid(_edit_bar):
+		return
+	if _column == null:
+		_column = get_node_or_null("%Column") as VBoxContainer
+	if _column == null:
+		return
+	_edit_bar = HBoxContainer.new()
+	_edit_bar.name = "EditBar"
+	_edit_bar.unique_name_in_owner = true
+	_edit_bar.visible = false
+	_edit_bar.custom_minimum_size.y = ROW_HEIGHT
+	_edit_bar.add_theme_constant_override("separation", 4)
+	_column.add_child(_edit_bar)
+	if _column.get_child_count() > 1:
+		_column.move_child(_edit_bar, 1)
+	_update_button = Kit.text_button("Update", "check", false, false)
+	_update_button.name = "Update"
+	_update_button.unique_name_in_owner = true
+	_update_button.custom_minimum_size = Vector2(0, ROW_HEIGHT)
+	_update_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_update_button.pressed.connect(_on_update_pressed)
+	_edit_bar.add_child(_update_button)
+	_save_as_button = Kit.text_button("Save As", "copy", false, false)
+	_save_as_button.name = "SaveAs"
+	_save_as_button.unique_name_in_owner = true
+	_save_as_button.custom_minimum_size = Vector2(0, ROW_HEIGHT)
+	_save_as_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_as_button.pressed.connect(_on_save_as_pressed)
+	_edit_bar.add_child(_save_as_button)
+
+
+func _on_update_pressed() -> void:
+	update_requested.emit()
+
+
+func _on_save_as_pressed() -> void:
+	save_as_requested.emit()
+
+
 func _bind() -> void:
 	if _bound:
 		return
@@ -310,6 +386,27 @@ func _bind() -> void:
 	_list = get_node_or_null("%List") as VBoxContainer
 	_empty = get_node_or_null("%Empty") as Control
 	_empty_title = get_node_or_null("%EmptyTitle") as Label
+	_ensure_edit_bar()
+	var edit_bar_node := get_node_or_null("%EditBar") as HBoxContainer
+	if edit_bar_node != null:
+		_edit_bar = edit_bar_node
+	var update_node := get_node_or_null("%Update") as Button
+	if update_node != null:
+		_update_button = update_node
+	var save_as_node := get_node_or_null("%SaveAs") as Button
+	if save_as_node != null:
+		_save_as_button = save_as_node
+	for pair in [[_update_button, "check"], [_save_as_button, "copy"]]:
+		var button: Button = pair[0]
+		if button != null and button.icon == null:
+			button.icon = Kit.icon_texture(str(pair[1]))
+			button.add_theme_constant_override("icon_max_width", 15)
+	if _update_button != null \
+			and not _update_button.pressed.is_connected(_on_update_pressed):
+		_update_button.pressed.connect(_on_update_pressed)
+	if _save_as_button != null \
+			and not _save_as_button.pressed.is_connected(_on_save_as_pressed):
+		_save_as_button.pressed.connect(_on_save_as_pressed)
 	if _chevron != null:
 		Kit.style_icon_button(_chevron, "chevron-up", 44, 18)
 		if not _chevron.pressed.is_connected(_on_chevron_pressed):
@@ -368,6 +465,73 @@ func _refresh() -> void:
 	if _empty != null:
 		_empty.visible = _cards.is_empty()
 	_sync_selection()
+	_sync_editing_chrome()
+
+
+func _sync_editing_chrome() -> void:
+	if _editing_id != "" and doc != null and doc.animation_system != null \
+			and doc.animation_system.graph(_editing_id).is_empty():
+		_editing_id = ""
+		_editing_name = ""
+	var editing := _editing_id != "" and not _picker_mode
+	if _title != null:
+		_title.text = "Editing " + _editing_name if editing else "SAVED GRAPHS"
+	if _edit_bar != null:
+		_edit_bar.visible = editing and _expanded
+
+
+func set_editing(graph_id: String, name: String) -> void:
+	_editing_id = graph_id
+	_editing_name = name
+	_selected_id = graph_id
+	_sync_selection()
+	_sync_editing_chrome()
+
+
+func clear_editing() -> void:
+	_editing_id = ""
+	_editing_name = ""
+	_sync_editing_chrome()
+
+
+func editing_graph_id() -> String:
+	return _editing_id
+
+
+func title_text() -> String:
+	return _title.text if _title != null else ""
+
+
+func edit_bar_visible() -> bool:
+	return _edit_bar != null and _edit_bar.visible
+
+
+func update_button() -> Button:
+	return _update_button
+
+
+func save_as_button() -> Button:
+	return _save_as_button
+
+
+## Update and Save As share the resolver's real reason. A generated family is
+## refused before the Document is touched.
+func set_update_enabled(enabled: bool, reason := "") -> void:
+	if _update_button != null:
+		_update_button.disabled = not enabled
+		_update_button.tooltip_text = reason if (not enabled and reason != "") else "Update the edited graph"
+	if _save_as_button != null:
+		_save_as_button.disabled = not enabled
+		_save_as_button.tooltip_text = reason if (not enabled and reason != "") else "Save As a new graph"
+
+
+## Every library card shares the same resolver target, so one call keeps the
+## whole list honest when the object, channel or playhead changes.
+func set_edit_available(enabled: bool, reason := "") -> void:
+	for raw in _cards.values():
+		var card = raw
+		if card != null and is_instance_valid(card):
+			card.call("set_edit_enabled", enabled, reason)
 
 
 func card_count() -> int:
@@ -407,6 +571,7 @@ func set_picker_mode(enabled: bool) -> void:
 		var card = raw
 		if card != null and is_instance_valid(card):
 			_apply_card_state(card)
+	_sync_editing_chrome()
 
 
 func is_picker_mode() -> bool:
@@ -455,6 +620,7 @@ func _apply_expanded(value: bool) -> void:
 	if _chevron != null:
 		_chevron.icon = Kit.icon_texture("chevron-up" if value else "chevron-down")
 		_chevron.tooltip_text = "Collapse saved graphs" if value else "Expand saved graphs"
+	_sync_editing_chrome()
 
 
 func _sync_selection() -> void:
