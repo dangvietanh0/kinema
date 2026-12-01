@@ -728,10 +728,10 @@ func _test_animate_sizes() -> void:
 	ctx = await _animate_at(1280, 800)
 	main = ctx["main"]
 	e = ctx["editor"]
-	# The taller window docks the same 120 dp band, so the stage grows against
-	# the old 180 dp band.
-	_check(absf(float(ctx["stage"]) - 646.0) <= 1.0,
-		"1280x800: the 120 dp docked band returns 646 dp to the stage")
+	# The taller window docks the same 120 dp band under the 44 dp top row
+	# (800 - 44 - 1 - 120 - 1 = 634), returning 634 dp to the stage.
+	_check(absf(float(ctx["stage"]) - 634.0) <= 1.0,
+		"1280x800: the 120 dp docked band returns 634 dp to the stage")
 	_check(e._timeline_expanded, "1280x800: the Animate band starts expanded")
 	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
 		"1280x800: the docked band is 120 dp")
