@@ -134,21 +134,18 @@ func _ensure_built() -> void:
 
 	_tool_host = get_node_or_null("%ToolHost") as ScrollContainer
 	if _tool_host == null:
-		_tool_host = ScrollContainer.new()
+		_tool_host = Kit.make_scroll("horizontal")
 		_tool_host.name = "ToolHost"
 		_tool_host.unique_name_in_owner = true
 	if _tool_host.get_parent() != _tool_frame:
 		if _tool_host.get_parent() != null:
 			_tool_host.get_parent().remove_child(_tool_host)
 		_tool_frame.add_child(_tool_host)
-	_tool_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	_tool_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_tool_host.follow_focus = true
+	Kit.configure_scroll(_tool_host, "horizontal")
 	_tool_host.scroll_deadzone = int(SCROLL_DRAG_THRESHOLD)
 	_tool_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tool_host.size_flags_vertical = Control.SIZE_FILL
 	_tool_host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	Kit.style_scroll_container(_tool_host)
 
 	_tool_touch = get_node_or_null("%ToolTouch") as Control
 	if _tool_touch == null:

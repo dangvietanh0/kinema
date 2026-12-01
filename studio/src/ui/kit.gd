@@ -573,6 +573,302 @@ func line_edit(placeholder: String = "", size: int = TYPE_EMPHASIS) -> LineEdit:
 ## platform theme. The theme already carries these styles, but ScrollContainer
 ## instances are occasionally built before the root theme is inherited; setting
 ## them on the instance makes the result deterministic.
+##
+## Task 16 owns the helper and the shared 8/44 metrics; Task 13 owns the
+## toolbar's specialized arrows/thumb and may keep its own drawing on top.
+const SCROLL_TRACK := 8.0
+const SCROLL_HIT := 44.0
+const SCROLL_DEADZONE := 8.0
+const SCROLL_PAD := 8.0
+const SCROLL_META := "kinema_scroll"
+const SCROLL_AXIS_META := "kinema_scroll_axis"
+const SCROLL_BODY := "KinemaScrollBody"
+const SCROLL_DRIVE := "KinemaScrollDrive"
+
+
+## One touch gesture driver per configured viewport. It observes a press
+## without consuming it, so a tap still reaches the child. Once the finger
+## travels past the 8 dp deadzone it locks the dominant axis, cancels the
+## pending child press with a synthetic far drag/release, and scrolls manually.
+## Nested scrolls are resolved by letting only the innermost same-axis viewport
+## become a candidate; a different axis can still take the gesture.
+class ScrollDrive extends Node:
+	var scroll: ScrollContainer
+	var axis := "vertical"
+
+	var _index := -1
+	var _start := Vector2.ZERO
+	var _start_scroll := 0.0
+	var _locked := false
+	var _gesture_axis := ""
+	var _unsupported := false
+	var _claimed := false
+	var _cancelled := false
+
+	func _input(event: InputEvent) -> void:
+		if scroll == null or not is_instance_valid(scroll) or not scroll.is_visible_in_tree():
+			return
+		var viewport := get_viewport()
+		if viewport == null or viewport.has_meta("_kinema_scroll_synthetic"):
+			return
+		if event is InputEventScreenTouch:
+			_handle_touch(event as InputEventScreenTouch)
+		elif event is InputEventScreenDrag:
+			_handle_drag(event as InputEventScreenDrag)
+
+	func _handle_touch(event: InputEventScreenTouch) -> void:
+		if event.pressed:
+			if _index != -1 or not scroll.get_global_rect().has_point(event.position):
+				return
+			if _on_bar(event.position) or _has_nested_same_axis(event.position):
+				return
+			_index = event.index
+			_start = event.position
+			_start_scroll = float(scroll.scroll_vertical if axis == "vertical"
+				else scroll.scroll_horizontal)
+			_locked = false
+			_gesture_axis = ""
+			_unsupported = false
+			_claimed = false
+			_cancelled = false
+			return
+		if event.index != _index:
+			return
+		if _claimed:
+			get_viewport().set_input_as_handled()
+		_reset()
+
+	func _handle_drag(event: InputEventScreenDrag) -> void:
+		if event.index != _index:
+			return
+		var delta := event.position - _start
+		if not _locked:
+			if delta.length() < 8.0:
+				return
+			_locked = true
+			_gesture_axis = "horizontal" if absf(delta.x) > absf(delta.y) else "vertical"
+			_cancel_pending_press(event.index)
+			if _gesture_axis != axis:
+				# A vertical panel ignores horizontal travel; an outer horizontal
+				# strip may still claim the gesture on its own driver.
+				_unsupported = true
+				return
+			_claimed = true
+		if _unsupported:
+			return
+		get_viewport().set_input_as_handled()
+		if axis == "vertical":
+			scroll.scroll_vertical = int(round(_start_scroll - delta.y))
+		else:
+			scroll.scroll_horizontal = int(round(_start_scroll - delta.x))
+
+	func _cancel_pending_press(index: int) -> void:
+		if _cancelled:
+			return
+		_cancelled = true
+		var viewport := get_viewport()
+		if viewport == null:
+			return
+		# A far drag releases the child's visual pressed state, then a release
+		# outside the child cannot fire it. Both are marked synthetic so no
+		# scroll driver mistakes them for the user's gesture.
+		viewport.set_meta("_kinema_scroll_synthetic", true)
+		var far := _start + Vector2(4096.0, 4096.0)
+		var drag := InputEventScreenDrag.new()
+		drag.index = index
+		drag.position = far
+		drag.relative = Vector2(4096.0, 4096.0)
+		viewport.push_input(drag)
+		var release := InputEventScreenTouch.new()
+		release.index = index
+		release.position = far
+		release.pressed = false
+		viewport.push_input(release)
+		viewport.remove_meta("_kinema_scroll_synthetic")
+
+	func _on_bar(point: Vector2) -> bool:
+		if axis == "vertical":
+			var bar := scroll.get_v_scroll_bar()
+			return bar != null and bar.visible and bar.get_global_rect().has_point(point)
+		var bar := scroll.get_h_scroll_bar()
+		return bar != null and bar.visible and bar.get_global_rect().has_point(point)
+
+	func _has_nested_same_axis(point: Vector2) -> bool:
+		return _nested_same_axis(scroll, point)
+
+	func _nested_same_axis(node: Node, point: Vector2) -> bool:
+		for child in node.get_children():
+			if child is ScrollContainer and child != scroll:
+				var inner := child as ScrollContainer
+				if inner.is_visible_in_tree() \
+						and str(inner.get_meta("kinema_scroll_axis", "")) == axis \
+						and inner.get_global_rect().has_point(point):
+					return true
+			if child.get_child_count() > 0 and _nested_same_axis(child, point):
+				return true
+		return false
+
+	func _reset() -> void:
+		_index = -1
+		_locked = false
+		_gesture_axis = ""
+		_unsupported = false
+		_claimed = false
+
+
+## Create a ScrollContainer already owned by the one helper. Callers only
+## choose the axis; geometry and content stay theirs.
+func make_scroll(axis: String = "vertical", wrap_body := true) -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	scroll.set_meta("_kinema_scroll_no_wrap", not wrap_body)
+	configure_scroll(scroll, axis, wrap_body)
+	return scroll
+
+
+## Apply the shared scroll contract. The visible track is 8 dp; the whole
+## viewport (and a 44 dp outer grab band around every visible bar) is the touch
+## target. The vertical body gets 8 dp right/bottom padding so the last row is
+## never under the bar, and later direct content additions are adopted into the
+## same body.
+func configure_scroll(scroll: ScrollContainer, axis: String = "vertical",
+		wrap_body := true) -> void:
+	if scroll == null:
+		return
+	var resolved := "horizontal" if axis == "horizontal" else "vertical"
+	var body_wrapped := wrap_body and resolved != "horizontal" \
+		and not bool(scroll.get_meta("_kinema_scroll_no_wrap", false))
+	if resolved == "horizontal":
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	else:
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		if body_wrapped:
+			_ensure_scroll_body(scroll)
+	scroll.follow_focus = true
+	scroll.scroll_deadzone = int(SCROLL_DEADZONE)
+	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	scroll.clip_contents = true
+	scroll.set_meta(SCROLL_META, true)
+	scroll.set_meta(SCROLL_AXIS_META, resolved)
+	style_scroll_container(scroll)
+	_install_drive(scroll, resolved)
+	if body_wrapped and not bool(scroll.get_meta("_kinema_scroll_hook", false)):
+		scroll.set_meta("_kinema_scroll_hook", true)
+		scroll.child_entered_tree.connect(_on_scroll_child_entered.bind(scroll))
+
+
+func is_scroll_configured(scroll: ScrollContainer) -> bool:
+	if scroll == null or not is_instance_valid(scroll):
+		return false
+	if not bool(scroll.get_meta(SCROLL_META, false)):
+		return false
+	var axis := str(scroll.get_meta(SCROLL_AXIS_META, ""))
+	if axis == "vertical":
+		var vbar := scroll.get_v_scroll_bar()
+		return vbar != null and vbar.custom_minimum_size.x >= SCROLL_TRACK
+	if axis == "horizontal":
+		var hbar := scroll.get_h_scroll_bar()
+		return hbar != null and hbar.custom_minimum_size.y >= SCROLL_TRACK
+	return false
+
+
+func scroll_metrics(scroll: ScrollContainer) -> Dictionary:
+	if scroll == null or not is_instance_valid(scroll):
+		return {}
+	var axis := str(scroll.get_meta(SCROLL_AXIS_META,
+		"horizontal" if scroll.horizontal_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED
+		else "vertical"))
+	var live_track := SCROLL_TRACK
+	if axis == "vertical":
+		var vbar := scroll.get_v_scroll_bar()
+		if vbar != null:
+			live_track = maxf(SCROLL_TRACK, vbar.custom_minimum_size.x)
+	else:
+		var hbar := scroll.get_h_scroll_bar()
+		if hbar != null:
+			live_track = maxf(SCROLL_TRACK, hbar.custom_minimum_size.y)
+	return {
+		"axis": axis,
+		"track": live_track,
+		"hit": SCROLL_HIT,
+		"deadzone": SCROLL_DEADZONE,
+	}
+
+
+func scroll_track_width() -> float:
+	return SCROLL_TRACK
+
+
+func scroll_hit_width() -> float:
+	return SCROLL_HIT
+
+
+func scroll_body(scroll: ScrollContainer) -> Control:
+	if scroll == null:
+		return null
+	return scroll.get_node_or_null(SCROLL_BODY) as Control
+
+
+func _ensure_scroll_body(scroll: ScrollContainer) -> void:
+	var existing_body := scroll.get_node_or_null(SCROLL_BODY)
+	if existing_body != null:
+		return
+	var existing: Array[Control] = []
+	for child in scroll.get_children():
+		if child is Control:
+			existing.append(child)
+	var body := MarginContainer.new()
+	body.name = SCROLL_BODY
+	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("margin_right", int(SCROLL_PAD))
+	body.add_theme_constant_override("margin_bottom", int(SCROLL_PAD))
+	body.set_meta("kinema_scroll_body", true)
+	scroll.add_child(body)
+	scroll.move_child(body, 0)
+	for child in existing:
+		child.reparent(body, false)
+
+
+func _install_drive(scroll: ScrollContainer, axis: String) -> void:
+	var drive := scroll.get_node_or_null(SCROLL_DRIVE) as ScrollDrive
+	if drive == null:
+		drive = ScrollDrive.new()
+		drive.name = SCROLL_DRIVE
+		scroll.add_child(drive)
+	drive.scroll = scroll
+	drive.axis = axis
+	drive.set_process_input(true)
+
+
+func _on_scroll_child_entered(node: Node, scroll: ScrollContainer) -> void:
+	if not is_instance_valid(scroll) or not is_instance_valid(node):
+		return
+	if node.name == SCROLL_BODY or not (node is Control):
+		return
+	# ScrollContainer creates its bars, focus frame and edge textures lazily as
+	# internal children. `get_children()` omits them; only authored content is
+	# adopted into the padded body.
+	if not scroll.get_children().has(node):
+		return
+	var body := scroll.get_node_or_null(SCROLL_BODY) as Control
+	if body == null or node.get_parent() != scroll:
+		return
+	_adopt_scroll_child.call_deferred(node, body)
+
+
+func _adopt_scroll_child(node: Node, body: Control) -> void:
+	if not is_instance_valid(node) or not is_instance_valid(body):
+		return
+	var scroll := body.get_parent()
+	if scroll == null or not scroll.get_children().has(node):
+		return
+	if node.get_parent() == scroll and node != body:
+		node.reparent(body, false)
+
+
 func style_scroll_container(scroll: ScrollContainer) -> void:
 	if scroll == null:
 		return

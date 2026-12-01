@@ -1015,7 +1015,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var outliner = editor._outliner
 	var outliner_overflow: bool = outliner._list.get_combined_minimum_size().y + 16.0 > outliner._scroll.size.y
-	_check(not outliner_overflow or absf(fmod(outliner._scroll.size.y - 6.0, 45.0)) < 0.6,
+	_check(not outliner_overflow or absf(fmod(outliner._scroll.size.y - Kit.scroll_track_width(), 45.0)) < 0.6,
 		"scene list viewport ends on a whole row")
 	editor._workspace_panel.close_button().pressed.emit()
 	await get_tree().process_frame
@@ -1240,6 +1240,8 @@ func _ready() -> void:
 		"the painted scrollbar thumb keeps a 44 dp finger target")
 	_check(absf(thumb.size.y - 8.0) <= 0.5,
 		"the painted scrollbar thumb is an 8 dp track")
+	_check(thumb.size.y <= Kit.scroll_track_width() + 0.5,
+		"the painted scrollbar thumb matches the shared scroll track")
 
 	# Plain wheel zooms about the pointer; Shift+wheel pans.
 	var span_before: float = time_tl.time_view().y - time_tl.time_view().x

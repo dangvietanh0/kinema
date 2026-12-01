@@ -314,11 +314,10 @@ func _ensure_built() -> void:
 
 	_ensure_edit_bar()
 
-	_body = ScrollContainer.new()
+	_body = Kit.make_scroll("vertical")
 	_body.name = "Body"
 	_body.unique_name_in_owner = true
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_body.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_column.add_child(_body)
 
 	_list = VBoxContainer.new()
@@ -406,6 +405,8 @@ func _bind() -> void:
 	_empty_sub = null
 	if _empty != null:
 		_empty_sub = _empty.get_node_or_null("EmptySub") as Label
+	if _body != null:
+		Kit.configure_scroll(_body, "vertical")
 	_ensure_edit_bar()
 	var edit_bar_node := get_node_or_null("%EditBar") as HBoxContainer
 	if edit_bar_node != null:

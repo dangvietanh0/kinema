@@ -111,10 +111,9 @@ func _ensure_built() -> void:
 
 
 func _make_page() -> ScrollContainer:
-	var scroll := ScrollContainer.new()
+	var scroll := Kit.make_scroll("vertical")
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	return scroll
 
 
