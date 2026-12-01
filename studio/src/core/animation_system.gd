@@ -457,6 +457,36 @@ func apply_graph(id: String, object_id: String, channel: String,
 	return out
 
 
+## Replace an existing saved graph's shape from the record that owns exactly
+## (object, channel, start, end). The id and name survive; only the authored
+## cubic shape changes. Generated/baked records are refused because they carry
+## keys, not an authored curve.
+func replace_graph(id: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	last_error = ""
+	var index := _graph_index(id)
+	if index < 0:
+		return _graph_failure(GRAPH_MISSING_REASON)
+	if not channel in CHANNELS:
+		return _graph_failure("Unknown channel.")
+	if not is_finite(start) or not is_finite(end) or end <= start:
+		return _graph_failure(GRAPH_APPLY_SPAN_REASON)
+	var record := _span_record(object_id, channel, start, end)
+	if record.is_empty():
+		return _graph_failure(GRAPH_SAVE_MISSING_REASON)
+	if str(record.get("family", "")) != "cubic":
+		return _graph_failure(BAKED_SAVE_REASON)
+	var raw: Dictionary = record.duplicate(true)
+	raw["name"] = str(_graphs[index].get("name", "Curve"))
+	raw["samples"] = 0
+	var clean := _sanitize_curve_graph(raw)
+	if clean.is_empty():
+		return _graph_failure(GRAPH_SAVE_INVALID_REASON)
+	var stored := _graph_record(id, clean)
+	_graphs[index] = stored
+	return {"ok": true, "id": id, "reason": "", "graph": stored.duplicate(true)}
+
+
 ## Sanitizer for library records. Same finite/family rules as a curve segment,
 ## minus the object/channel/span identity a saved graph must not carry.
 func _sanitize_curve_graph(raw: Dictionary) -> Dictionary:

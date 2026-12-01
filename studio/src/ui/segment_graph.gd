@@ -19,12 +19,15 @@ const SpeedCurveScript = preload("res://src/core/speed_curve.gd")
 
 const MIN_PLOT_H := 120.0
 const HIT_RADIUS := 22.0
+const VIEW_MIN_SCALE := 0.25
+const VIEW_MAX_SCALE := 8.0
 const TAB_EASE := "ease"
 const TAB_VALUE := "value"
 const TAB_SPEED := "speed"
 
 const RULER_H := 44.0
-const RAIL_H := 44.0
+const RAIL_H := 56.0
+const RESET_LANE := 48.0
 const PAD_X := 16.0
 const BOTTOM_GUTTER := 28.0
 
@@ -63,6 +66,18 @@ var _convert_button: Button
 var _clear_button: Button
 var _edit_ease_button: Button
 var _baked_badge: Label
+var _reset_button: Button
+
+var _view_scale := 1.0
+var _view_start := NAN
+
+var _touches: Dictionary = {}
+var _touch_start := Vector2.ZERO
+var _touch_span_before: Dictionary = {}
+var _touch_pending := false
+var _two_finger := false
+var _pinch_distance := -1.0
+var _pan_mid := Vector2.ZERO
 
 var _dragging_handle := ""
 var _drag_handle_start := Vector2.ZERO
@@ -122,6 +137,7 @@ func set_context(object_id: String, channel: String) -> void:
 	_span = {}
 	_preview_handles = {}
 	_selected_key = -1
+	_reset_view_state()
 	refresh()
 
 
@@ -136,6 +152,7 @@ func context_channel() -> String:
 func set_selection(span: Dictionary) -> void:
 	_span = span.duplicate(true) if not span.is_empty() else {}
 	_preview_handles = {}
+	_reset_view_state()
 	refresh()
 
 
@@ -147,6 +164,7 @@ func clear_selection() -> void:
 	_span = {}
 	_preview_handles = {}
 	_selected_key = -1
+	_reset_view_state()
 	refresh()
 
 
@@ -239,6 +257,99 @@ func point_to_time(p: Vector2) -> float:
 	return _time_at_point(p, plot_rect(), _window())
 
 
+func zoom_view(factor: float, focus: Vector2) -> void:
+	if doc == null or not is_finite(factor) or factor <= 0.0:
+		return
+	var plot := plot_rect()
+	if plot.size.x <= 1.0:
+		return
+	var anchor := point_to_time(focus)
+	var base := _base_window()
+	var span := maxf(0.000001, base.y - base.x)
+	var next_scale := clampf(_view_scale * factor, VIEW_MIN_SCALE, VIEW_MAX_SCALE)
+	var next_span := span / next_scale
+	var fraction := clampf((focus.x - plot.position.x) / plot.size.x, 0.0, 1.0)
+	_view_scale = next_scale
+	_view_start = _clamp_view_start(anchor - fraction * next_span, next_span)
+	_invalidate_plot_caches()
+	queue_redraw()
+
+
+func pan_view(delta: Vector2) -> void:
+	var plot := plot_rect()
+	if plot.size.x <= 1.0 or not is_finite(delta.x):
+		return
+	var span := _window().y - _window().x
+	_view_start = _clamp_view_start(_window().x - delta.x / plot.size.x * span, span)
+	_invalidate_plot_caches()
+	queue_redraw()
+
+
+## The view never wanders past the real clip range. A small fraction of the
+## visible span stays reachable on each side so the endpoints are still tappable.
+func _clamp_view_start(start: float, span: float) -> float:
+	var duration := maxf(0.001, doc.duration if doc != null else 1.0)
+	var margin := 0.05 * span
+	var low := -margin
+	var high := duration + margin - span
+	if high < low:
+		return (duration - span) * 0.5
+	return clampf(start, low, high)
+
+
+func reset_view() -> void:
+	_view_scale = 1.0
+	_view_start = NAN
+	_invalidate_plot_caches()
+	queue_redraw()
+
+
+func view_scale() -> float:
+	return _view_scale
+
+
+func view_start() -> float:
+	return _window().x
+
+
+func reset_button() -> Button:
+	if _rail_row == null:
+		_build_controls()
+	return _reset_button
+
+
+func _reset_view_state() -> void:
+	if _view_scale != 1.0 or is_finite(_view_start):
+		_view_scale = 1.0
+		_view_start = NAN
+		_invalidate_plot_caches()
+
+
+func _base_window() -> Vector2:
+	if _window_cache_valid:
+		return _window_cache
+	var result := Vector2.ZERO
+	var resolved := false
+	if doc != null:
+		var plot := plot_rect()
+		var span := _active_span()
+		if not span.is_empty():
+			var start := float(span.get("start", 0.0))
+			var end := float(span.get("end", 0.0))
+			if end > start + 0.000001:
+				var usable := maxf(1.0, plot.size.x - 48.0)
+				var tpp := (end - start) / usable
+				result = Vector2(start - 24.0 * tpp, end + 24.0 * tpp)
+				resolved = true
+		if not resolved:
+			result = Vector2(0.0, maxf(0.001, doc.duration))
+	else:
+		result = Vector2(0.0, 1.0)
+	_window_cache = result
+	_window_cache_valid = true
+	return result
+
+
 func _time_at_point(p: Vector2, plot: Rect2, window: Vector2) -> float:
 	if plot.size.x <= 0.0:
 		return window.x
@@ -246,8 +357,6 @@ func _time_at_point(p: Vector2, plot: Rect2, window: Vector2) -> float:
 
 
 func handle_positions() -> Dictionary:
-	if _tab != TAB_EASE:
-		return {}
 	if not _preview_handles.is_empty():
 		return _preview_handles.duplicate(true)
 	var handles := _authored_handles()
@@ -258,6 +367,12 @@ func handle_positions() -> Dictionary:
 		return {}
 	var pair := _handle_points(span, handles)
 	return {"out": pair[0], "in": pair[1]}
+
+
+## The public handle contract. The returned dictionary is owned by the caller,
+## so mutating it never disturbs the live drag preview or the next draw.
+func handle_points() -> Dictionary:
+	return handle_positions().duplicate(true)
 
 
 func handle_hit_radius() -> float:
@@ -558,7 +673,7 @@ func _build_controls() -> void:
 	if _rail_row != null:
 		return
 	_rail_scroll = ScrollContainer.new()
-	_rail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_rail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	_rail_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_rail_scroll.clip_contents = true
 	_rail_scroll.focus_mode = Control.FOCUS_NONE
@@ -572,7 +687,7 @@ func _build_controls() -> void:
 		var chip := Kit.text_button(str(def["label"]), "", false, true)
 		chip.toggle_mode = true
 		chip.focus_mode = Control.FOCUS_NONE
-		chip.custom_minimum_size = Vector2(maxf(44.0, chip.get_combined_minimum_size().x), RAIL_H)
+		chip.custom_minimum_size = Vector2(maxf(44.0, chip.get_combined_minimum_size().x), 44.0)
 		chip.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
 		var id := str(def["id"])
 		chip.pressed.connect(_on_preset_pressed.bind(id))
@@ -585,7 +700,7 @@ func _build_controls() -> void:
 	_engine_field.min_value = 0.0
 	_engine_field.max_value = 4.0
 	_engine_field.step = 0.01
-	_engine_field.custom_minimum_size = Vector2(96, RAIL_H)
+	_engine_field.custom_minimum_size = Vector2(96, 44)
 	_engine_field.text_committed.connect(_on_engine_committed)
 	_rail_row.add_child(_engine_field)
 
@@ -596,6 +711,13 @@ func _build_controls() -> void:
 		set_tab(TAB_EASE)
 	)
 	_edit_ease_button.visible = false
+
+	# A real view control, not a drawn glyph. It overlays the rail's right edge
+	# so the preset row keeps a clean first-to-last scroll.
+	_reset_button = Kit.icon_button("maximize", "Reset the graph view", 44, 18)
+	_reset_button.name = "ResetView"
+	_reset_button.pressed.connect(reset_view)
+	add_child(_reset_button)
 
 	# A rendered family badge, not only an accessor: it sits in the ruler so it
 	# survives the rail being hidden at the 800x360 budget.
@@ -628,7 +750,7 @@ func _build_controls() -> void:
 
 func _action_button(text_value: String, handler: Callable) -> Button:
 	var button := Kit.text_button(text_value, "", false, false)
-	button.custom_minimum_size = Vector2(96, RAIL_H)
+	button.custom_minimum_size = Vector2(96, 44)
 	button.focus_mode = Control.FOCUS_NONE
 	button.pressed.connect(handler)
 	_rail_row.add_child(button)
@@ -638,12 +760,18 @@ func _action_button(text_value: String, handler: Callable) -> Button:
 func _layout_controls() -> void:
 	if _rail_scroll == null:
 		return
+	_invalidate_plot_caches()
 	var visible_rail := rail_visible()
 	_rail_scroll.visible = visible_rail
 	_rail_scroll.position = Vector2(0.0, RULER_H)
-	_rail_scroll.size = Vector2(size.x, RAIL_H)
+	# Reserve the reset control's lane so the last preset never scrolls under it.
+	_rail_scroll.size = Vector2(maxf(0.0, size.x - RESET_LANE), RAIL_H)
 	_engine_field.visible = engine_ease_visible()
 	_rail_scroll.queue_sort()
+	if _reset_button != null:
+		_reset_button.visible = visible_rail
+		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H + 4.0)
+		_reset_button.size = Vector2(44.0, 44.0)
 	if _baked_badge != null:
 		_baked_badge.position = Vector2(maxf(PAD_X, size.x - 160.0), 4.0)
 		_baked_badge.size = Vector2(144.0, 18.0)
@@ -1185,15 +1313,22 @@ func _draw_keys(keys: Array) -> void:
 
 
 func _draw_handles() -> void:
-	if _tab != TAB_EASE:
-		return
 	var positions := handle_positions()
 	if positions.is_empty():
 		return
+	var span := _active_span()
+	if not span.is_empty():
+		var values := _segment_values(span)
+		var start_x := _time_to_x(float(span.get("start", 0.0)), plot_rect())
+		var end_x := _time_to_x(float(span.get("end", 0.0)), plot_rect())
+		var start_point := Vector2(start_x, _value_to_y(values.x))
+		var end_point := Vector2(end_x, _value_to_y(values.y))
+		draw_line(start_point, positions["out"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.35), 1.0, true)
+		draw_line(end_point, positions["in"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.35), 1.0, true)
 	for side in ["out", "in"]:
 		var point: Vector2 = positions[side]
-		draw_circle(point, 6.0, Kit.SURFACE)
-		draw_arc(point, 6.0, 0.0, TAU, 20, Kit.TIME_BRIGHT, 2.0, true)
+		draw_circle(point, 8.0, Kit.SURFACE)
+		draw_arc(point, 8.0, 0.0, TAU, 20, Kit.TIME_BRIGHT, 2.0, true)
 
 
 func _draw_playhead() -> void:
@@ -1268,28 +1403,13 @@ func _curve_rect() -> Rect2:
 
 
 func _window() -> Vector2:
-	if _window_cache_valid:
-		return _window_cache
-	var result := Vector2.ZERO
-	var resolved := false
-	if doc != null:
-		var plot := plot_rect()
-		var span := _active_span()
-		if not span.is_empty():
-			var start := float(span.get("start", 0.0))
-			var end := float(span.get("end", 0.0))
-			if end > start + 0.000001:
-				var usable := maxf(1.0, plot.size.x - 48.0)
-				var tpp := (end - start) / usable
-				result = Vector2(start - 24.0 * tpp, end + 24.0 * tpp)
-				resolved = true
-		if not resolved:
-			result = Vector2(0.0, maxf(0.001, doc.duration))
-	else:
-		result = Vector2(0.0, 1.0)
-	_window_cache = result
-	_window_cache_valid = true
-	return result
+	var base := _base_window()
+	if _view_scale == 1.0 and not is_finite(_view_start):
+		return base
+	var span := maxf(0.000001, base.y - base.x) / maxf(0.000001, _view_scale)
+	var start := _view_start if is_finite(_view_start) else base.x
+	start = _clamp_view_start(start, span)
+	return Vector2(start, start + span)
 
 
 func _time_to_x(time: float, plot: Rect2) -> float:
@@ -1423,8 +1543,24 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if Kit.is_emulated_mouse(event):
 		return
+	if event is InputEventMagnifyGesture:
+		var magnify := event as InputEventMagnifyGesture
+		zoom_view(magnify.factor, magnify.position)
+		accept_event()
+		return
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
+		if button.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			if button.pressed:
+				if button.ctrl_pressed:
+					zoom_view(1.15 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.15,
+						button.position)
+				else:
+					pan_view(Vector2(
+						120.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -120.0,
+						0.0))
+			accept_event()
+			return
 		if button.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if button.pressed:
@@ -1437,16 +1573,94 @@ func _gui_input(event: InputEvent) -> void:
 		queue_redraw()
 		accept_event()
 	elif event is InputEventScreenTouch:
-		var touch := event as InputEventScreenTouch
-		if touch.pressed:
+		_touch_event(event as InputEventScreenTouch)
+	elif event is InputEventScreenDrag:
+		_touch_drag(event as InputEventScreenDrag)
+
+
+func _touch_event(touch: InputEventScreenTouch) -> void:
+	if touch.pressed:
+		_touches[touch.index] = touch.position
+		if _touches.size() == 1:
+			_touch_start = touch.position
+			_touch_pending = true
+			_two_finger = false
+			_pinch_distance = -1.0
+			_touch_span_before = _span.duplicate(true)
+			# Press on touch-down so a handle drag previews under the finger.
 			_press(touch.position)
 		else:
+			# A second finger cancels the single-finger gesture before it can
+			# commit a key or a handle, then the pinch/pan takes over.
+			_cancel_single_touch()
+			_two_finger = true
+			_pinch_distance = _touch_distance()
+			_pan_mid = _touch_mid()
+		accept_event()
+		return
+	var was_pending := _touch_pending and _touches.size() == 1 and _touches.has(touch.index)
+	_touches.erase(touch.index)
+	if _touches.is_empty():
+		if was_pending and not _two_finger:
 			_release(touch.position)
-		accept_event()
-	elif event is InputEventScreenDrag and _dragging_handle != "":
-		_preview_handles = _preview_for_drag((event as InputEventScreenDrag).position)
+		_touch_pending = false
+		_two_finger = false
+		_pinch_distance = -1.0
+	elif _touches.size() == 1:
+		_pinch_distance = -1.0
+		_pan_mid = _touch_mid()
+	accept_event()
+
+
+func _cancel_single_touch() -> void:
+	_touch_pending = false
+	_dragging_handle = ""
+	_press_key = -1
+	_preview_handles = {}
+	# A pinch must not re-target the graph: the finger-down press may have
+	# selected another span, so put the edited span back before the gesture.
+	if _span != _touch_span_before:
+		_span = _touch_span_before.duplicate(true)
+		refresh()
+		span_selected.emit(_span.duplicate(true))
+	queue_redraw()
+
+
+func _touch_drag(drag: InputEventScreenDrag) -> void:
+	if not _touches.has(drag.index):
+		return
+	_touches[drag.index] = drag.position
+	if _touches.size() >= 2:
+		var mid := _touch_mid()
+		var distance := _touch_distance()
+		if _pinch_distance > 0.0 and distance > 0.0:
+			zoom_view(distance / _pinch_distance, mid)
+		if mid != _pan_mid:
+			pan_view(mid - _pan_mid)
+		_pinch_distance = distance
+		_pan_mid = mid
+	elif _dragging_handle != "":
+		# 0.1.5 single-finger behavior: the knob follows the finger and the
+		# release commits once.
+		_preview_handles = _preview_for_drag(drag.position)
 		queue_redraw()
-		accept_event()
+	accept_event()
+
+
+func _touch_distance() -> float:
+	var indices := _touches.keys()
+	if indices.size() < 2:
+		return -1.0
+	return (_touches[indices[0]] as Vector2).distance_to(_touches[indices[1]])
+
+
+func _touch_mid() -> Vector2:
+	var total := Vector2.ZERO
+	var count := 0
+	for value in _touches.values():
+		total += value as Vector2
+		count += 1
+	return total / float(maxi(1, count))
 
 
 func _press(position: Vector2) -> void:
@@ -1463,21 +1677,20 @@ func _press(position: Vector2) -> void:
 	_press_window = _window()
 	_press_range = _value_range()
 	_press_curve = _curve_rect()
-	if _tab == TAB_EASE:
-		var positions := handle_positions()
-		if not positions.is_empty():
-			for side in ["out", "in"]:
-				var point: Vector2 = positions[side]
-				if position.distance_to(point) <= HIT_RADIUS:
-					_dragging_handle = side
-					_drag_handle_start = point
-					_preview_handles = positions.duplicate(true)
-					_preview_handles[side] = position
-					return
+	var positions := handle_positions()
+	if not positions.is_empty():
+		for side in ["out", "in"]:
+			var point: Vector2 = positions[side]
+			if position.distance_to(point) <= HIT_RADIUS:
+				_dragging_handle = side
+				_drag_handle_start = point
+				_preview_handles = positions.duplicate(true)
+				_preview_handles[side] = position
+				return
 	# Resolve the tapped key against the view that is on screen before the
 	# span selection may zoom the plot to a different interval.
 	var hit := -1
-	if _tab == TAB_VALUE and value_editable():
+	if _tab != TAB_SPEED:
 		hit = _key_at(position)
 	var time := point_to_time(position)
 	var span: Dictionary = doc.segment_span_at(_object_id, _channel, time)
@@ -1499,6 +1712,10 @@ func _release(position: Vector2) -> void:
 		_dragging_handle = ""
 		if span.is_empty():
 			_preview_handles = {}
+			return
+		if position.distance_to(_press_position) < 0.5:
+			_preview_handles = {}
+			queue_redraw()
 			return
 		var out_handle := _point_to_handle(span, preview.get("out", _drag_handle_start))
 		var in_handle := _point_to_handle(span, preview.get("in", _drag_handle_start))

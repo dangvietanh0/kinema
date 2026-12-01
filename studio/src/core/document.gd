@@ -1803,6 +1803,17 @@ func save_curve_graph(name: String, object_id: String, channel: String,
 	return _finish_graph_mutation(result)
 
 
+func update_curve_graph(graph_id: String, object_id: String, channel: String,
+		start: float, end: float) -> Dictionary:
+	if animation_system == null:
+		return _refuse_graph_mutation("The animation system is not available.")
+	begin_edit("Update curve graph")
+	var result: Dictionary = animation_system.replace_graph(
+		graph_id, object_id, channel, start, end)
+	end_edit()
+	return _finish_graph_mutation(result)
+
+
 func rename_curve_graph(id: String, name: String) -> Dictionary:
 	if animation_system == null:
 		return _refuse_graph_mutation("The animation system is not available.")

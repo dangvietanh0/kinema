@@ -8,6 +8,11 @@ extends Control
 
 signal context_requested(object_id: String, channel: String)
 
+const CANVAS_MIN := 160.0
+const STRIP_MIN := 44.0
+const SPLITTER_H := 44.0
+
+const HeightSplitterScript = preload("res://src/app/height_splitter.gd")
 const TracksPanelScene = preload("res://src/ui/scenes/graph_tracks_panel.tscn")
 const SavedGraphsPanelScene = preload("res://src/ui/scenes/saved_graphs_panel.tscn")
 const WorkspacePanelScene = preload("res://src/ui/scenes/workspace_panel.tscn")
@@ -26,6 +31,7 @@ var _body: HBoxContainer
 var _tracks_panel: Control
 var _canvas_mount: Control
 var _library_panel: Control
+var _splitter: Control
 var _strip_mount: VBoxContainer
 var _timeline_mount: Control
 var _overlay: Control
@@ -35,11 +41,19 @@ var _timeline: Control
 var _context_object := ""
 var _context_channel := ""
 var _context_span: Dictionary = {}
+var _explicit_height := 0.0
+var _drag_active := false
+var _drag_start_y := 0.0
+var _drag_start_height := 0.0
+
+
 
 
 func _ready() -> void:
 	_ensure_built()
 	_bind()
+	_restore_canvas_height()
+	resized.connect(_on_workspace_resized)
 	_apply_responsive(size.x)
 
 
@@ -47,6 +61,8 @@ func _ready() -> void:
 ## shape so the contract never depends on how the workspace was mounted.
 func _ensure_built() -> void:
 	if get_node_or_null("Layout") != null:
+		_layout = get_node_or_null("%Layout") as VBoxContainer
+		_splitter = _ensure_splitter_node()
 		return
 	_layout = VBoxContainer.new()
 	_layout.name = "Layout"
@@ -99,6 +115,8 @@ func _ensure_built() -> void:
 	_library_panel.unique_name_in_owner = true
 	_body.add_child(_library_panel)
 
+	_splitter = _ensure_splitter_node()
+
 	_strip_mount = VBoxContainer.new()
 	_strip_mount.name = "StripMount"
 	_strip_mount.unique_name_in_owner = true
@@ -117,6 +135,36 @@ func _ensure_built() -> void:
 	add_child(_overlay)
 
 
+## The authored `Splitter` node is the real 44 dp control. A workspace mounted
+## without its `.tscn` still gets the same node so the contract is identical;
+## the shipped editor always uses the scene-authored one.
+func _ensure_splitter_node() -> Control:
+	if _layout == null:
+		return null
+	var splitter := _layout.get_node_or_null("Splitter") as Control
+	if splitter == null:
+		splitter = Control.new()
+		splitter.name = "Splitter"
+		splitter.set_script(HeightSplitterScript)
+		var line := ColorRect.new()
+		line.name = "SplitterLine"
+		line.color = Kit.BORDER
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		line.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+		line.offset_bottom = 1.0
+		splitter.add_child(line)
+		_layout.add_child(splitter)
+	elif splitter.get_script() != HeightSplitterScript:
+		splitter.set_script(HeightSplitterScript)
+	splitter.unique_name_in_owner = true
+	splitter.custom_minimum_size = Vector2(0, SPLITTER_H)
+	splitter.mouse_filter = Control.MOUSE_FILTER_STOP
+	splitter.mouse_default_cursor_shape = Control.CURSOR_VSIZE
+	splitter.focus_mode = Control.FOCUS_NONE
+	splitter.tooltip_text = "Drag to resize the graph. Double-tap for the automatic height."
+	return splitter
+
+
 func _bind() -> void:
 	if _bound:
 		return
@@ -129,9 +177,29 @@ func _bind() -> void:
 	_tracks_panel = get_node_or_null("%TracksPanel") as Control
 	_canvas_mount = get_node_or_null("%CanvasMount") as Control
 	_library_panel = get_node_or_null("%LibraryPanel") as Control
+	var authored_splitter := get_node_or_null("%Splitter") as Control
+	if authored_splitter != null:
+		_splitter = authored_splitter
+	if _splitter == null and _layout != null:
+		_splitter = _layout.get_node_or_null("Splitter") as Control
+	if _splitter == null:
+		_splitter = _ensure_splitter_node()
 	_strip_mount = get_node_or_null("%StripMount") as VBoxContainer
 	_timeline_mount = get_node_or_null("%TimelineMount") as Control
 	_overlay = get_node_or_null("%WorkspaceOverlay") as Control
+	if _splitter != null:
+		if _splitter.has_signal("drag_started") \
+				and not _splitter.is_connected("drag_started", _on_splitter_drag_started):
+			_splitter.connect("drag_started", _on_splitter_drag_started)
+		if _splitter.has_signal("drag_moved") \
+				and not _splitter.is_connected("drag_moved", _on_splitter_drag_moved):
+			_splitter.connect("drag_moved", _on_splitter_drag_moved)
+		if _splitter.has_signal("drag_finished") \
+				and not _splitter.is_connected("drag_finished", _on_splitter_drag_finished):
+			_splitter.connect("drag_finished", _on_splitter_drag_finished)
+		if _splitter.has_signal("drag_reset") \
+				and not _splitter.is_connected("drag_reset", _reset_canvas_height):
+			_splitter.connect("drag_reset", _reset_canvas_height)
 	if _tracks_button != null and not _tracks_button.pressed.is_connected(_open_tracks):
 		_tracks_button.pressed.connect(_open_tracks)
 	if _graphs_button != null and not _graphs_button.pressed.is_connected(_open_graphs):
@@ -186,6 +254,112 @@ func canvas_mount() -> Control:
 
 func timeline_mount() -> Control:
 	return _timeline_mount
+
+
+func splitter() -> Control:
+	return _splitter
+
+
+## The live canvas/body height. The splitter writes this exact height when the
+## window has room for both floors.
+func canvas_height() -> float:
+	return _body.size.y if _body != null else 0.0
+
+
+## Persist only the released height. Refusals and previews never touch prefs or
+## document history.
+func set_canvas_height(value: float, persist := true) -> void:
+	var height := _clamp_canvas_height(value)
+	_explicit_height = height
+	_apply_explicit_height(height)
+	if persist:
+		Prefs.set_value("ui.graph.canvas_height", height)
+
+
+func _clamp_canvas_height(value: float) -> float:
+	if not is_finite(value):
+		return CANVAS_MIN
+	return clampf(value, CANVAS_MIN, maxf(CANVAS_MIN, _max_canvas_height()))
+
+
+func _max_canvas_height() -> float:
+	if _layout == null or _layout.size.y <= 0.0:
+		return CANVAS_MIN
+	var separation := maxi(0, _layout.get_theme_constant("separation"))
+	var visible_children := 0
+	for child in _layout.get_children():
+		if child is Control and (child as Control).visible:
+			visible_children += 1
+	var gaps := separation * maxi(0, visible_children - 1)
+	var strip_floor := STRIP_MIN
+	if _timeline_mount != null:
+		strip_floor = maxf(STRIP_MIN, _timeline_mount.get_combined_minimum_size().y)
+	var narrow := 0.0
+	if _narrow_bar != null and _narrow_bar.visible:
+		narrow = _narrow_bar.get_combined_minimum_size().y
+	return _layout.size.y - SPLITTER_H - narrow - strip_floor - float(gaps)
+
+
+func _apply_explicit_height(height: float) -> void:
+	if _body == null or _strip_mount == null:
+		return
+	_body.custom_minimum_size.y = height
+	_body.size_flags_vertical = Control.SIZE_FILL
+	_strip_mount.size_flags_vertical = Control.SIZE_EXPAND_FILL
+
+
+func _apply_auto_height() -> void:
+	if _body == null or _strip_mount == null:
+		return
+	_body.custom_minimum_size.y = 0.0
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_strip_mount.size_flags_vertical = Control.SIZE_FILL
+
+
+func _restore_canvas_height() -> void:
+	var stored := float(Prefs.get_value("ui.graph.canvas_height", 0.0))
+	if stored > 0.0:
+		_explicit_height = stored
+		_apply_explicit_height(_clamp_canvas_height(stored))
+	else:
+		_explicit_height = 0.0
+		_apply_auto_height()
+
+
+func _reset_canvas_height() -> void:
+	_drag_active = false
+	_explicit_height = 0.0
+	Prefs.clear_value("ui.graph.canvas_height")
+	_apply_auto_height()
+
+
+func _on_workspace_resized() -> void:
+	if _explicit_height > 0.0:
+		_apply_explicit_height(_clamp_canvas_height(_explicit_height))
+
+
+func _on_splitter_drag_started(y: float) -> void:
+	_drag_active = true
+	_drag_start_y = y
+	_drag_start_height = canvas_height()
+
+
+func _on_splitter_drag_moved(y: float) -> void:
+	if not _drag_active:
+		return
+	_apply_explicit_height(_clamp_canvas_height(
+		_drag_start_height + (y - _drag_start_y)))
+
+
+func _on_splitter_drag_finished(y: float) -> void:
+	if not _drag_active:
+		_drag_start_y = y
+		_drag_start_height = canvas_height()
+	_drag_active = false
+	var height := _clamp_canvas_height(_drag_start_height + (y - _drag_start_y))
+	_explicit_height = height
+	_apply_explicit_height(height)
+	Prefs.set_value("ui.graph.canvas_height", height)
 
 
 func tracks_panel() -> Control:
