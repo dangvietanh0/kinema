@@ -4,22 +4,23 @@ extends Control
 ##
 ## The editor owns the stage, the Timeline, the outliner/inspector instances and
 ## the workspace panel. This scene owns the mounts and the responsive routing:
-## the stage and column share the body, the Timeline band anchors to the bottom
-## (docked on tall windows, a drawer over the stage on short ones) and the
-## narrow overlay host floats above everything.
+## the stage and column share the body above one always-docked Timeline band,
+## and the narrow overlay host floats above everything. There is no drawer and
+## no scrim: the band is either a 44 dp shell or a resizable docked surface.
 
-## Emitted when the drawer scrim asks to close the Timeline band. The editor
-## owns the expansion flag, so it performs the collapse.
+## Kept for compatibility with older shell wiring; the scrim emitter is gone.
 signal timeline_collapse_requested
 ## Emitted when a Scene panel is fully hidden or restored. The editor mirrors
 ## the state into the top tool strip and the persisted preference.
 signal panel_hidden_changed(id: String, hidden: bool)
 
 const RIGHT_COLUMN_WIDTH := 300.0
-const SHORT_MAX_HEIGHT := 520.0
 const BAND_MIN := 120.0
-const BAND_MAX := 180.0
-const BAND_FRACTION := 0.30
+const BAND_FRACTION := 0.35
+const BAND_COLLAPSED := 44.0
+const BAND_HANDLE_H := 44.0
+const STAGE_FLOOR_H := 160.0
+const BAND_HEIGHT_KEY := "ui.timeline.band_height"
 const OVERLAY_MARGIN := 16.0
 const OVERLAY_MAX := 320.0
 const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd")
@@ -29,7 +30,11 @@ var _stage_mount: Control
 var _right_column: VBoxContainer
 var _outliner_panel: PanelContainer
 var _inspector_panel: PanelContainer
-var _drawer_scrim: ColorRect
+var _band_drag_handle: Control
+var _band_desired := BAND_MIN
+var _band_dragging := false
+var _band_drag_origin_y := 0.0
+var _band_drag_origin_height := BAND_MIN
 var _timeline_panel: PanelContainer
 var _timeline_mount: Control
 var _transport_bar: PanelContainer
@@ -43,6 +48,7 @@ var _inspector_hidden := false
 
 
 func _ready() -> void:
+	_band_desired = float(Prefs.get_value(BAND_HEIGHT_KEY, BAND_MIN))
 	_bind()
 	_style_chrome()
 	_apply_geometry()
@@ -58,17 +64,20 @@ func _bind() -> void:
 	_right_column = get_node_or_null("%RightColumn") as VBoxContainer
 	_outliner_panel = get_node_or_null("%OutlinerPanel") as PanelContainer
 	_inspector_panel = get_node_or_null("%InspectorPanel") as PanelContainer
-	_drawer_scrim = get_node_or_null("%DrawerScrim") as ColorRect
 	_timeline_panel = get_node_or_null("%BottomBand") as PanelContainer
 	_timeline_mount = get_node_or_null("%TimelineMount") as Control
 	_transport_bar = get_node_or_null("%TransportMount") as PanelContainer
 	_overlay_host = get_node_or_null("%OverlayHost") as Control
 	_workspace_panel = get_node_or_null("%WorkspaceOverlay") as Control
-	if _drawer_scrim != null:
-		_drawer_scrim.color = Kit.SCRIM
-		_drawer_scrim.mouse_filter = Control.MOUSE_FILTER_STOP
-		if not _drawer_scrim.gui_input.is_connected(_on_scrim_input):
-			_drawer_scrim.gui_input.connect(_on_scrim_input)
+	if _band_drag_handle == null:
+		_band_drag_handle = Control.new()
+		_band_drag_handle.name = "BandDragHandle"
+		_band_drag_handle.unique_name_in_owner = true
+		_band_drag_handle.mouse_filter = Control.MOUSE_FILTER_STOP
+		_band_drag_handle.custom_minimum_size = Vector2(0, BAND_HANDLE_H)
+		_band_drag_handle.visible = false
+		add_child(_band_drag_handle)
+		_band_drag_handle.gui_input.connect(_on_band_drag_input)
 	if _timeline_mount != null:
 		_timeline_mount.clip_contents = true
 
@@ -185,14 +194,43 @@ func timeline_expanded() -> bool:
 	return _timeline_expanded
 
 
-## The band is the bottom drawer while the window is short. The editor reads it
-## for Back precedence and the tests use it as the layout contract.
-func drawer_open() -> bool:
-	return _timeline_expanded and _is_short()
+## The Scene timeline is never an overlay. Kept as the layout contract the
+## editor and suites read.
+func timeline_docked() -> bool:
+	return true
 
 
-func _is_short() -> bool:
-	return size.y < SHORT_MAX_HEIGHT
+## The live band height: 44 dp collapsed, else the persisted desired height
+## clamped to 120 dp and 35% of the Scene surface, with the stage floor applied
+## whenever the window can provide it.
+func band_height() -> float:
+	if not _timeline_expanded:
+		return BAND_COLLAPSED
+	return _clamp_band(_band_desired)
+
+
+func band_drag_handle() -> Control:
+	return _band_drag_handle
+
+
+## Sets the desired band height and optionally persists it. Dragging calls this
+## with `persist = false` for the preview and once more on release. The desired
+## value is kept even while collapsed so expanding restores it.
+func set_band_height(value: float, persist := true) -> void:
+	_band_desired = maxf(0.0, value)
+	_apply_geometry()
+	if persist:
+		Prefs.set_value(BAND_HEIGHT_KEY, _clamp_band(_band_desired))
+
+
+func _clamp_band(value: float) -> float:
+	var ceiling := maxf(BAND_MIN, size.y * BAND_FRACTION)
+	# Docking may shrink the stage to its floor but never below it. When the
+	# window cannot provide the floor at all, BAND_MIN still wins.
+	var stage_ceiling := size.y - STAGE_FLOOR_H
+	if stage_ceiling >= BAND_MIN:
+		ceiling = minf(ceiling, stage_ceiling)
+	return clampf(value, BAND_MIN, maxf(BAND_MIN, ceiling))
 
 
 func _transport_height() -> float:
@@ -201,42 +239,84 @@ func _transport_height() -> float:
 	return maxf(_transport_bar.custom_minimum_size.y, 32.0)
 
 
-func _band_height() -> float:
-	var bar := _transport_height()
-	if not _timeline_expanded:
-		return bar
-	# One shallow band at every height: the short-window drawer and the tall
-	# dock share the same 30% clamp and never add the transport row on top.
-	return clampf(size.y * BAND_FRACTION, BAND_MIN, BAND_MAX)
-
-
 func _apply_geometry() -> void:
 	if _timeline_panel == null or _body == null:
 		return
-	var band := _band_height()
+	var band := BAND_COLLAPSED if not _timeline_expanded else band_height()
 	_timeline_panel.custom_minimum_size.y = band
 	_timeline_panel.offset_top = -band
 	_timeline_panel.offset_bottom = 0.0
-	var drawer := _timeline_expanded and _is_short()
 	_body.offset_top = 0.0
-	_body.offset_bottom = 0.0 if drawer else -(band + float(Kit.GUTTER))
-	if _drawer_scrim != null:
-		_drawer_scrim.visible = drawer
-		_drawer_scrim.offset_top = 0.0
-		_drawer_scrim.offset_bottom = 0.0
+	_body.offset_bottom = -(band + float(Kit.GUTTER))
+	if _band_drag_handle != null:
+		_band_drag_handle.visible = _timeline_expanded
+		_band_drag_handle.anchor_left = 0.0
+		_band_drag_handle.anchor_right = 1.0
+		_band_drag_handle.anchor_top = 1.0
+		_band_drag_handle.anchor_bottom = 1.0
+		_band_drag_handle.offset_left = 0.0
+		_band_drag_handle.offset_right = 0.0
+		_band_drag_handle.offset_top = -band - BAND_HANDLE_H * 0.5
+		_band_drag_handle.offset_bottom = -band + BAND_HANDLE_H * 0.5
 
 
-func _on_scrim_input(event: InputEvent) -> void:
-	if not (_timeline_expanded and _is_short()):
+func _on_band_drag_input(event: InputEvent) -> void:
+	if not _timeline_expanded:
 		return
-	var pressed := false
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
-		pressed = mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT
+		if mouse.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mouse.pressed:
+			if mouse.double_click:
+				set_band_height(BAND_MIN)
+			else:
+				_begin_band_drag(_event_point(mouse.global_position, mouse.position))
+		else:
+			_finish_band_drag()
+		accept_event()
 	elif event is InputEventScreenTouch:
-		pressed = (event as InputEventScreenTouch).pressed
-	if pressed:
-		timeline_collapse_requested.emit()
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			if touch.double_tap:
+				set_band_height(BAND_MIN)
+			else:
+				_begin_band_drag(_event_point(touch.position, touch.position))
+		else:
+			_finish_band_drag()
+		accept_event()
+	elif event is InputEventMouseMotion and _band_dragging:
+		var mouse := event as InputEventMouseMotion
+		var point := _event_point(mouse.global_position, mouse.position)
+		set_band_height(_band_drag_origin_height - (point.y - _band_drag_origin_y), false)
+		accept_event()
+	elif event is InputEventScreenDrag and _band_dragging:
+		var drag := event as InputEventScreenDrag
+		var point := _event_point(drag.position, drag.position)
+		set_band_height(_band_drag_origin_height - (point.y - _band_drag_origin_y), false)
+		accept_event()
+
+
+## Synthetic tests set only `position`; real input carries a viewport-global
+## point. Prefer the global value, but never let a zero default hide the
+## synthetic press.
+func _event_point(global_point: Vector2, local_point: Vector2) -> Vector2:
+	if global_point == Vector2.ZERO and local_point != Vector2.ZERO:
+		return local_point
+	return global_point
+
+
+func _begin_band_drag(point: Vector2) -> void:
+	_band_dragging = true
+	_band_drag_origin_y = point.y
+	_band_drag_origin_height = band_height()
+
+
+func _finish_band_drag() -> void:
+	if not _band_dragging:
+		return
+	_band_dragging = false
+	set_band_height(band_height(), true)
 
 
 # -------------------------------------------------------------------------

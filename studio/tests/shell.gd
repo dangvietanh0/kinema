@@ -7,9 +7,8 @@ extends Control
 
 const PROJECT_TITLE := "Shell suite"
 const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "camera_view",
-	"scene_tree", "inspector", "channel_position", "channel_rotation",
-	"channel_scale", "loop", "snap", "delete_key", "fit", "clip",
-	"prev_segment", "next_segment", "fps", "duration", "frame", "grid", "view"]
+	"scene_tree", "inspector", "loop", "snap", "fit", "clip",
+	"fps", "duration", "frame", "grid", "view"]
 const SettingsPanelScript = preload("res://src/ui/settings_panel.gd")
 const TimelineScript = preload("res://src/ui/timeline.gd")
 
@@ -462,6 +461,13 @@ func _test_one_row_chrome() -> void:
 		var button: Button = editor._context_bar.action_button(id)
 		_check(button != null and button.tooltip_text != "",
 			"scene tool %s keeps an accessible name" % id)
+	# Channel choice, delete and segment stepping are the timeline transport's
+	# job; duplicating them in the Scene top strip is the regression this
+	# contract locks out.
+	for removed_id in ["channel_position", "channel_rotation", "channel_scale",
+			"delete_key", "prev_segment", "next_segment"]:
+		_check(editor._context_bar.action_button(removed_id) == null,
+			"scene tool strip leaves %s to the transport" % removed_id)
 
 	# Removing the second 44 dp band gives the body that height back. The
 	# pre-merge shell left 322 dp at 915x412; one row must leave at least 366.

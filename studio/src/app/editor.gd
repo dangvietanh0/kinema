@@ -138,6 +138,7 @@ var _rig_overlay: Control
 var _rig_mode := false
 var _video_overlay: Control
 var _timeline: VBoxContainer
+var _duration_confirm_pending := -1.0
 var _outliner_panel: PanelContainer
 var _inspector_panel: PanelContainer
 var _outliner: VBoxContainer
@@ -308,6 +309,9 @@ func _bind_shell() -> void:
 	_render_float = get_node_or_null("%RenderFloat") as PanelContainer
 	_overlay = get_node_or_null("%Overlay") as Control
 	_menus = get_node_or_null("%Menus") as Control
+	if _overlay != null and _overlay.has_signal("modal_closed") \
+			and not _overlay.is_connected("modal_closed", _on_overlay_modal_closed):
+		_overlay.modal_closed.connect(_on_overlay_modal_closed)
 	if _workspace_bar != null:
 		_workspace_bar.action_requested.connect(_on_chrome_action)
 		_workspace_bar.workspace_tab_requested.connect(_on_workspace_tab_requested)
@@ -810,19 +814,10 @@ func _context_actions(id: String) -> Array:
 				_act("camera_view", "Camera", "camera", 80),
 				_act("scene_tree", "Scene tree", "layers", 76, false, true),
 				_act("inspector", "Properties", "sliders-horizontal", 72, false, true),
-				_act("channel_position", "Position channel", "move-3d", 68,
-					false, true, 0.0, "timeline_channel"),
-				_act("channel_rotation", "Rotation channel", "rotate-3d", 67,
-					false, true, 0.0, "timeline_channel"),
-				_act("channel_scale", "Scale channel", "scale-3d", 66,
-					false, true, 0.0, "timeline_channel"),
 				_act("loop", "Loop playback", "repeat", 65, false, true),
 				_act("snap", "Snap keys", "magnet", 64, false, true),
-				_act("delete_key", "Delete key", "trash-2", 63),
 				_act("fit", "Fit clip", "maximize", 62),
 				_act("clip", "Clip and layer", "film", 61),
-				_act("prev_segment", "Previous segment", "rewind", 60),
-				_act("next_segment", "Next segment", "fast-forward", 59),
 				_act("fps", "Frame rate", "", 58, true, false, 64.0),
 				_act("duration", "Clip duration", "", 57, true, false, 88.0),
 				_act("frame", "Frame selection", "focus", 20),
@@ -976,22 +971,11 @@ func _sync_context_state() -> void:
 		_context_bar.set_action_enabled(tool_id, selected != "",
 			"Select an object to transform.")
 
-	# The Scene top strip mirrors the Timeline's real state. The moved controls
-	# are the same document operations the transport used to own.
+	# The Scene top strip keeps the document-level controls. Channel choice,
+	# delete and segment stepping live in the timeline transport now.
 	if _workspace == "scene" and _timeline != null:
-		var visible: String = _timeline.visible_channel()
-		for channel in ["position", "rotation", "scale"]:
-			_context_bar.set_action_active("channel_" + channel, channel == visible)
 		_context_bar.set_action_active("loop", _timeline.loop_enabled())
 		_context_bar.set_action_active("snap", _timeline.snap_enabled())
-		_context_bar.set_action_enabled("delete_key", _timeline.can_delete_key(),
-			"Select a key to delete.")
-		var prev_button: Button = _timeline.prev_segment_button()
-		var next_button: Button = _timeline.next_segment_button()
-		_context_bar.set_action_enabled("prev_segment",
-			prev_button != null and not prev_button.disabled, "No previous segment.")
-		_context_bar.set_action_enabled("next_segment",
-			next_button != null and not next_button.disabled, "No next segment.")
 		var fps_action: Button = _context_bar.action_button("fps")
 		if fps_action != null:
 			fps_action.text = _timeline.fps_text()
@@ -1072,27 +1056,15 @@ func _on_context_action(id: String) -> void:
 			_start_render_output()
 		"still":
 			_start_render_still()
-		"channel_position", "channel_rotation", "channel_scale":
-			if _timeline != null:
-				_timeline.set_visible_channel(id.trim_prefix("channel_"))
 		"loop":
 			if _timeline != null:
 				_timeline.toggle_loop()
 		"snap":
 			if _timeline != null:
 				_timeline.toggle_snap()
-		"delete_key":
-			if _timeline != null:
-				_timeline.delete_selected_key()
 		"clip":
 			if _timeline != null:
 				_timeline.open_clip_menu(_context_bar.action_button("clip"))
-		"prev_segment":
-			if _timeline != null:
-				_timeline.step_segment(-1)
-		"next_segment":
-			if _timeline != null:
-				_timeline.step_segment(1)
 		"fps":
 			if _timeline != null:
 				_timeline.open_fps_menu(_context_bar.action_button("fps"))
@@ -2442,10 +2414,6 @@ func handle_back() -> bool:
 				and graph_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY:
 			_graph_workspace.call("close_overlay")
 			return true
-	if _workspace == "scene" and _scene_workspace != null \
-			and _scene_workspace.drawer_open():
-		_set_timeline_expanded(false)
-		return true
 	if _workspace_panel != null and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY:
 		_close_workspace_panel()
 		return true
@@ -3129,10 +3097,23 @@ func _on_chrome_action(action: String) -> void:
 ## the document untouched; confirming applies the exact requested length.
 func _on_timeline_duration_confirmation(value: float, message: String) -> void:
 	var target := clampf(value, 0.25, 3600.0)
+	_duration_confirm_pending = target
 	_overlay.confirm("Shorten the clip?", message, "Shorten", func() -> void:
+		# The apply path owns the transaction; clearing the marker first keeps
+		# the modal_closed handler from cancelling it on the way out.
+		_duration_confirm_pending = -1.0
 		if _timeline != null:
 			_timeline.apply_duration(target)
 	)
+
+
+## Every close that was not the confirm callback restores the untouched field.
+func _on_overlay_modal_closed() -> void:
+	if _duration_confirm_pending < 0.0:
+		return
+	_duration_confirm_pending = -1.0
+	if _timeline != null:
+		_timeline.cancel_duration()
 
 
 # -------------------------------------------------------------------------

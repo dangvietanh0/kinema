@@ -1090,11 +1090,11 @@ func _ready() -> void:
 	_check(absf(time_tl.time_view().x) < 0.001,
 		"panning a full-duration view is a no-op")
 	var fit_track: Rect2 = time_tl.scrollbar_track_rect()
-	_check(fit_track.size.x > 0.0,
-		"the scrollbar track is painted even when the whole duration fits")
+	_check(fit_track.size.x <= 0.001,
+		"fit mode hides the scrollbar when the whole clip is visible")
 	var fit_thumb: Rect2 = time_tl.scrollbar_thumb_rect()
-	_check(is_equal_approx(fit_thumb.size.x, fit_track.size.x),
-		"fit mode paints a full-width thumb")
+	_check(fit_thumb.size.x <= 0.001,
+		"fit mode paints no dead thumb")
 	_check(not time_tl.scrollbar_owns_press(fit_track.position + fit_track.size * 0.5),
 		"fit mode never lets the scrollbar steal a press")
 	_check(time_tl.has_method("scrollbar_caption"),
@@ -1235,7 +1235,10 @@ func _ready() -> void:
 	var thumb: Rect2 = time_tl.scrollbar_thumb_rect()
 	_check(thumb.size.x > 0.0 and thumb.size.x <= track.size.x,
 		"the scrollbar thumb is a real handle")
-	_check(thumb.size.y <= 6.5, "the painted scrollbar thumb stays slim")
+	_check(thumb.size.x >= 43.5,
+		"the painted scrollbar thumb keeps a 44 dp finger target")
+	_check(absf(thumb.size.y - 8.0) <= 0.5,
+		"the painted scrollbar thumb is an 8 dp track")
 
 	# Plain wheel zooms about the pointer; Shift+wheel pans.
 	var span_before: float = time_tl.time_view().y - time_tl.time_view().x

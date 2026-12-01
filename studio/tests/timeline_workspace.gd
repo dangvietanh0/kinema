@@ -461,16 +461,24 @@ func _test_timeline_workspace() -> void:
 			key_hits_on_visible = false
 	_check(key_hits_on_visible, "key hit rects use the visible channel")
 
-	var rotation_action: Button = editor._context_bar.action_button("channel_rotation")
-	_check(rotation_action != null,
-		"the tool strip exposes the channel switcher")
-	rotation_action.pressed.emit()
+	# Channel choice now lives in the transport's P/R/S option box, not as
+	# three duplicated buttons in the Scene top strip.
+	_check(editor._context_bar.action_button("channel_position") == null
+		and editor._context_bar.action_button("channel_rotation") == null
+		and editor._context_bar.action_button("channel_scale") == null,
+		"the Scene top strip no longer duplicates channel choice")
+	var channel_option: OptionButton = timeline.channel_option()
+	_check(channel_option != null and channel_option is OptionButton,
+		"the transport exposes the channel switcher")
+	channel_option.select(1)
+	channel_option.item_selected.emit(1)
 	await get_tree().process_frame
 	_check(timeline.visible_channel() == "rotation",
 		"the channel switches quickly")
 	_check(Prefs.get_value("ui.timeline.channel") == "rotation",
 		"the channel choice persists")
-	editor._context_bar.action_button("channel_position").pressed.emit()
+	channel_option.select(0)
+	channel_option.item_selected.emit(0)
 	await get_tree().process_frame
 	_check(timeline.visible_channel() == "position",
 		"the channel switcher restores the previous channel")
@@ -489,17 +497,20 @@ func _test_timeline_workspace() -> void:
 	_check(timeline.mode() == "dope" and not timeline.graph_header_visible(),
 		"dope-only Scene refuses graph mode and keeps its header hidden")
 
-	# Every moved control lives in the Scene tool strip and calls the same real
-	# Timeline/Document operation.
-	var top_strip_ids := ["channel_position", "channel_rotation", "channel_scale",
-		"loop", "snap", "delete_key", "fit", "clip", "prev_segment",
-		"next_segment", "fps", "duration"]
+	# The Scene top strip keeps the document-level controls and drops the six
+	# actions the timeline transport now owns.
+	var top_strip_ids := ["loop", "snap", "fit", "clip", "fps", "duration"]
 	for id in top_strip_ids:
 		var action: Button = editor._context_bar.action_button(id)
 		_check(action != null, "the Scene tool strip exposes %s" % id)
 		if id != "fps" and id != "duration":
 			_check(action != null and action.text.is_empty(),
 				"%s is icon-only" % id)
+	var transport_only := ["channel_position", "channel_rotation", "channel_scale",
+		"delete_key", "prev_segment", "next_segment"]
+	for id in transport_only:
+		_check(editor._context_bar.action_button(id) == null,
+			"the Scene tool strip leaves %s to the timeline transport" % id)
 	timeline.set_visible_channel("position")
 	timeline.set_time_view(0.0, 0.25)
 	editor._context_bar.action_button("fit").pressed.emit()
@@ -508,18 +519,18 @@ func _test_timeline_workspace() -> void:
 
 	timeline.select_span_at_time(0.5)
 	await get_tree().process_frame
-	editor._sync_context_state()
-	var next_action: Button = editor._context_bar.action_button("next_segment")
-	var prev_action: Button = editor._context_bar.action_button("prev_segment")
-	_check(not next_action.disabled, "next segment enables on a real span")
+	var next_action: Button = timeline.next_segment_button()
+	var prev_action: Button = timeline.prev_segment_button()
+	_check(next_action != null and not next_action.disabled,
+		"the transport next segment enables on a real span")
 	next_action.pressed.emit()
 	await get_tree().process_frame
 	_check(absf(float(timeline.selected_span().get("start", -1.0)) - 1.0) <= 0.001,
-		"the top-strip next segment steps to the next interval")
+		"the transport next segment steps to the next interval")
 	prev_action.pressed.emit()
 	await get_tree().process_frame
 	_check(absf(float(timeline.selected_span().get("start", -1.0))) <= 0.001,
-		"the top-strip previous segment steps back")
+		"the transport previous segment steps back")
 
 	var clip_action: Button = editor._context_bar.action_button("clip")
 	clip_action.pressed.emit()
@@ -564,15 +575,14 @@ func _test_timeline_workspace() -> void:
 
 	timeline.select_span_at_time(0.5)
 	await get_tree().process_frame
-	editor._sync_context_state()
-	var delete_action: Button = editor._context_bar.action_button("delete_key")
+	var delete_action: Button = timeline.delete_key_button()
 	_check(timeline.can_delete_key() and not delete_action.disabled,
 		"delete enables only for a selected key")
 	var keys_before: int = doc.get_channel_keys(object_id, "position").size()
 	delete_action.pressed.emit()
 	await get_tree().process_frame
 	_check(doc.get_channel_keys(object_id, "position").size() == keys_before - 1,
-		"the top-strip delete removes the selected key")
+		"the transport delete removes the selected key")
 	_check(not timeline.can_delete_key(),
 		"delete disables again after the key is gone")
 
@@ -592,7 +602,7 @@ func _test_timeline_workspace() -> void:
 			break
 	_check(not rotation_hit.is_empty(), "the one rotation key has a real hit rect")
 	if not rotation_hit.is_empty():
-		var rotation_delete: Button = editor._context_bar.action_button("delete_key")
+		var rotation_delete: Button = timeline.delete_key_button()
 		_check(rotation_delete != null and rotation_delete.disabled,
 			"delete starts disabled before the lone-key tap")
 		timeline._press_sheet(rotation_hit["pos"] as Vector2, timeline._sheet)

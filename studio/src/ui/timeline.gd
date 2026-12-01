@@ -68,6 +68,22 @@ class DopeSheet:
 		if timeline != null:
 			timeline.drop_graph(data, at_position)
 
+
+## The transport row scrolls on its own canvas. It must never take part in the
+## body timeline's viewport, scrollbar state or gestures.
+class TransportTrack:
+	extends Control
+
+	var timeline
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		focus_mode = Control.FOCUS_NONE
+
+	func _draw() -> void:
+		if timeline != null:
+			timeline._draw_transport_scroll(self)
+
 const DocumentScript = preload("res://src/core/document.gd")
 const NumberFieldScript = preload("res://src/ui/num_field.gd")
 const SegmentGraphScript = preload("res://src/ui/segment_graph.gd")
@@ -89,12 +105,32 @@ var _time_button: Button
 var _add_key_button: Button
 var _assign_button: Button
 var _assign_state_resolver: Callable = Callable()
+var _channel_option: OptionButton
+var _delete_key_button: Button
+var _transport_prev_button: Button
+var _transport_next_button: Button
+var _transport_row: HBoxContainer
 
 var _transport_panel: PanelContainer
 var _transport_style: StyleBoxFlat
+var _transport_viewport: Control
+var _transport_track: Control
+## Presentation-only horizontal offset for the transport row. It is wholly
+## separate from the body sheet's `_view_start` and `_scroll_dragging` state.
+var _transport_scroll := 0.0
+var _transport_scroll_max := 0.0
+var _transport_dragging := false
+var _transport_drag_moved := false
+var _transport_drag_track := false
+var _transport_drag_origin := Vector2.ZERO
+var _transport_drag_scroll := 0.0
+var _transport_touch_index := -1
 var _gesture_hint: Label
 var _duration_row: PanelContainer
 var _duration_field
+var _duration_scrub: HSlider
+var _duration_preview := -1.0
+var _duration_scrubbing := false
 var _match_button: Button
 var _extend_button: Button
 var _duration_close_button: Button
@@ -176,13 +212,22 @@ var _transport_buttons: Array[Button] = []
 ## squeezing the whole duration into the canvas width. The initial window is
 ## the full duration, so the default view is unchanged.
 const SCROLLBAR_HIT := 44.0
-const SCROLLBAR_TRACK_H := 6.0
+const SCROLLBAR_TRACK_H := 8.0
 const MIN_VIEW_SPAN := 0.5
 const TRANSPORT_H := 44.0
+const TRANSPORT_SCROLL_TRACK_H := 8.0
+const TRANSPORT_SCROLL_GRAB := 44.0
+const TRANSPORT_DRAG_SLOP := 8.0
 const HEADER_H := 44.0
-const DOPE_RULER_H := 44.0
+const DOPE_RULER_H := 28.0
+const ROW_H := 32.0
+const ROW_HIT_H := 44.0
 const CHANNEL_EDGE := 1.0
 const KEY_HIT_RADIUS := 22.0
+const TRANSPORT_ACTION_IDS := [
+	"collapse", "play", "skip", "time", "channel", "add_key",
+	"delete_key", "prev_segment", "next_segment", "assign",
+]
 var _view_start := 0.0
 var _view_span := -1.0
 var _view_duration_seen := -1.0
@@ -192,6 +237,10 @@ var _touches: Dictionary = {}
 var _panning_view := false
 var _pan_last_mid := Vector2.ZERO
 var _pinch_dist := -1.0
+var _body_panning := false
+var _body_press_pos := Vector2.ZERO
+var _body_last_x := 0.0
+var _body_press_can_seek := false
 ## Snapshot taken on the first touch. A second touch cancels whatever the
 ## single-finger press started and restores this exact state.
 var _gesture_time_snapshot := 0.0
@@ -202,7 +251,7 @@ var _gesture_active := false
 
 var _label_width := 104.0
 var _ruler_h := DOPE_RULER_H
-var _row_h := 26.0
+var _row_h := ROW_H
 var _grid_left := 110.0
 var _grid_width := 200.0
 
@@ -258,11 +307,38 @@ func _build_transport() -> void:
 	_transport_style = style
 	add_child(panel)
 
+	# A bare Control is the row viewport: it clips the row without inheriting
+	# the row's natural width as a minimum, so ten controls can never push the
+	# timeline wider than the window.
+	var viewport := Control.new()
+	viewport.name = "TransportViewport"
+	viewport.clip_contents = true
+	viewport.custom_minimum_size = Vector2(0, TRANSPORT_H)
+	viewport.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(viewport)
+	_transport_viewport = viewport
+
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 2)
-	panel.add_child(row)
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	viewport.add_child(row)
+	_transport_row = row
 
-	_play_button = _transport_icon("play", "Play / pause")
+	# The slim track is painted above the row but never takes pointer input;
+	# the whole 44 dp row is the grab band for panning it.
+	var track := TransportTrack.new()
+	track.name = "TransportScroll"
+	track.timeline = self
+	track.custom_minimum_size = Vector2.ZERO
+	panel.add_child(track)
+	_transport_track = track
+
+	# The chevron is first in both the expanded row and the collapsed shell.
+	_toggle_button = _transport_icon("collapse", "chevron-down", "Collapse timeline")
+	_toggle_button.pressed.connect(func() -> void: close_requested.emit())
+	row.add_child(_toggle_button)
+
+	_play_button = _transport_icon("play", "play", "Play / pause")
 	_play_button.add_theme_color_override("icon_normal_color", Kit.TIME_BRIGHT)
 	_play_button.add_theme_color_override("icon_hover_color", Kit.FOCUS_BRIGHT)
 	_play_button.add_theme_color_override("icon_pressed_color", Kit.BG)
@@ -275,7 +351,7 @@ func _build_transport() -> void:
 	_play_button.pressed.connect(_on_play)
 	row.add_child(_play_button)
 
-	_skip_button = _transport_icon("skip-back", "Skip to start")
+	_skip_button = _transport_icon("skip", "skip-back", "Skip to start")
 	_skip_button.pressed.connect(func() -> void: skip_requested.emit())
 	row.add_child(_skip_button)
 
@@ -285,36 +361,355 @@ func _build_transport() -> void:
 	_time_button.add_theme_font_override("font", Kit.font_mono)
 	_time_button.add_theme_font_size_override("font_size", 12)
 	_time_button.tooltip_text = "Go to time"
+	_time_button.set_meta("transport_id", "time")
 	_time_button.set_meta("action_id", "time")
 	_time_button.set_meta("action_icon", "")
 	_time_button.pressed.connect(func() -> void: time_entry_requested.emit())
 	row.add_child(_time_button)
 
-	_add_key_button = _transport_icon("diamond-plus", "Insert transform keys at playhead")
+	_channel_option = OptionButton.new()
+	_channel_option.name = "Channel"
+	_channel_option.focus_mode = Control.FOCUS_NONE
+	_channel_option.custom_minimum_size = Vector2(96, TRANSPORT_H)
+	_channel_option.tooltip_text = "Visible channel"
+	_channel_option.set_meta("transport_id", "channel")
+	_channel_option.set_meta("action_id", "channel")
+	_channel_option.add_item("Position", 0)
+	_channel_option.add_item("Rotation", 1)
+	_channel_option.add_item("Scale", 2)
+	_channel_option.add_theme_font_override("font", Kit.font_regular)
+	_channel_option.add_theme_font_size_override("font_size", 11)
+	_channel_option.add_theme_color_override("font_color", Kit.TEXT)
+	_channel_option.add_theme_color_override("font_hover_color", Kit.FOCUS_BRIGHT)
+	_channel_option.add_theme_color_override("font_pressed_color", Kit.TEXT)
+	_channel_option.add_theme_color_override("font_disabled_color", Kit.TEXT_MUTED)
+	_channel_option.add_theme_stylebox_override("normal",
+		Kit.flat_style(Kit.SURFACE_2, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
+	_channel_option.add_theme_stylebox_override("hover",
+		Kit.flat_style(Kit.SURFACE_HOVER, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
+	_channel_option.add_theme_stylebox_override("pressed",
+		Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
+	_channel_option.item_selected.connect(_on_channel_option_selected)
+	row.add_child(_channel_option)
+
+	_add_key_button = _transport_icon("add_key", "diamond-plus",
+		"Insert transform keys at playhead")
 	_add_key_button.pressed.connect(_on_key_all)
 	row.add_child(_add_key_button)
 
-	_assign_button = _transport_icon("chart-spline", "Select a segment first")
+	_delete_key_button = _transport_icon("delete_key", "trash-2",
+		"Select a key to delete.")
+	_delete_key_button.disabled = true
+	_delete_key_button.pressed.connect(_on_delete_key)
+	row.add_child(_delete_key_button)
+
+	_transport_prev_button = _transport_icon("prev_segment", "chevron-left",
+		"Previous segment")
+	_transport_prev_button.pressed.connect(func() -> void: _step_segment(-1))
+	row.add_child(_transport_prev_button)
+
+	_transport_next_button = _transport_icon("next_segment", "chevron-right",
+		"Next segment")
+	_transport_next_button.pressed.connect(func() -> void: _step_segment(1))
+	row.add_child(_transport_next_button)
+
+	_assign_button = _transport_icon("assign", "chart-spline",
+		"Select a segment first")
 	_assign_button.disabled = true
 	_assign_button.pressed.connect(func() -> void: assign_graph_requested.emit())
 	row.add_child(_assign_button)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(spacer)
 
-	# The fold affordance: Scene folds the whole band, Graph collapses or
-	# expands the bottom strip. The editor owns that routing; the button only
-	# asks.
-	_toggle_button = _transport_icon("chevron-down", "Collapse timeline")
-	_toggle_button.pressed.connect(func() -> void: close_requested.emit())
-	row.add_child(_toggle_button)
+func _on_channel_option_selected(index: int) -> void:
+	if doc == null or index < 0 or index >= doc.CHANNELS.size():
+		return
+	set_visible_channel(str(doc.CHANNELS[index]))
 
 
-func _transport_icon(icon_name: String, tooltip: String) -> Button:
+func transport_action_ids() -> PackedStringArray:
+	return PackedStringArray(TRANSPORT_ACTION_IDS)
+
+
+## The transport owns a horizontal viewport of its own. These helpers keep it
+## independent from the body sheet's scrollbar and expose its real geometry.
+func transport_viewport() -> Control:
+	return _transport_viewport
+
+
+func transport_row_natural_width() -> float:
+	return _transport_natural_width()
+
+
+func transport_viewport_width() -> float:
+	if _transport_viewport != null and _transport_viewport.size.x > 0.0:
+		return _transport_viewport.size.x
+	return _transport_inner_width()
+
+
+func transport_scroll_overflow() -> bool:
+	return _transport_scroll_max > 0.5
+
+
+func transport_scroll_offset() -> float:
+	return _transport_scroll
+
+
+func transport_scroll_max_offset() -> float:
+	return _transport_scroll_max
+
+
+func set_transport_scroll(value: float) -> void:
+	_transport_scroll = clampf(value, 0.0, _transport_scroll_max)
+	_apply_transport_scroll()
+
+
+## The whole 44 dp row is the pan grab band; the painted track stays 8 dp.
+func transport_scroll_grab_rect() -> Rect2:
+	return Rect2(0.0, 0.0, transport_viewport_width(), TRANSPORT_SCROLL_GRAB)
+
+
+func transport_scroll_track_rect() -> Rect2:
+	if not transport_scroll_overflow():
+		return Rect2()
+	return Rect2(0.0, TRANSPORT_H - TRANSPORT_SCROLL_TRACK_H,
+		transport_viewport_width(), TRANSPORT_SCROLL_TRACK_H)
+
+
+func transport_scroll_thumb_rect() -> Rect2:
+	var track := transport_scroll_track_rect()
+	if track.size.x <= 0.0 or _transport_scroll_max <= 0.0:
+		return Rect2()
+	var natural := maxf(0.001, _transport_natural_width())
+	var width := maxf(TRANSPORT_SCROLL_GRAB,
+		track.size.x * (track.size.x / natural))
+	width = minf(width, track.size.x)
+	var span := maxf(0.0, track.size.x - width)
+	var x := 0.0
+	if span > 0.0:
+		x = (_transport_scroll / _transport_scroll_max) * span
+	return Rect2(track.position.x + x, track.position.y, width, track.size.y)
+
+
+## Only the slim track itself starts a scrollbar-style thumb drag. The rest of
+## the 44 dp row stays a button target while still panning on a real drag.
+func transport_scroll_owns_press(pos: Vector2) -> bool:
+	if not transport_scroll_overflow():
+		return false
+	var track := transport_scroll_track_rect()
+	if pos.y < track.position.y:
+		return false
+	var thumb := transport_scroll_thumb_rect()
+	return pos.x >= thumb.position.x - 8.0 \
+		and pos.x <= thumb.position.x + thumb.size.x + 8.0
+
+
+func _transport_inner_width() -> float:
+	var width := _measured_width()
+	if width <= 0.0 and _transport_panel != null:
+		width = _transport_panel.size.x
+	if width <= 0.0 and _transport_viewport != null:
+		width = _transport_viewport.size.x
+	var margins := 0.0
+	if _transport_style != null:
+		margins = _transport_style.content_margin_left \
+			+ _transport_style.content_margin_right
+	return maxf(0.0, width - margins)
+
+
+func _transport_natural_width() -> float:
+	if _transport_row == null:
+		return 0.0
+	var total := 0.0
+	var count := 0
+	for child in _transport_row.get_children():
+		var control := child as Control
+		if control == null or not control.visible:
+			continue
+		total += maxf(control.custom_minimum_size.x,
+			control.get_combined_minimum_size().x)
+		count += 1
+	if count > 1:
+		total += float(_transport_row.get_theme_constant("separation")) \
+			* float(count - 1)
+	return total
+
+
+func _refresh_transport_scroll() -> void:
+	if _transport_row == null or _transport_viewport == null:
+		return
+	var inner := _transport_inner_width()
+	if inner > 0.0:
+		_transport_viewport.size = Vector2(inner, TRANSPORT_H)
+	_transport_scroll_max = maxf(0.0, _transport_natural_width() - inner)
+	_transport_scroll = clampf(_transport_scroll, 0.0, _transport_scroll_max)
+	_apply_transport_scroll()
+
+
+func _apply_transport_scroll() -> void:
+	if _transport_row == null:
+		return
+	var inner := transport_viewport_width()
+	var natural := _transport_natural_width()
+	_transport_row.size = Vector2(maxf(natural, inner), TRANSPORT_H)
+	_transport_row.position = Vector2(-_transport_scroll, 0.0)
+	if _transport_track != null:
+		_transport_track.queue_redraw()
+
+
+## Listens one level above the row so a touch or mouse drag can pan it while
+## a plain tap still reaches the real button. Nothing is consumed until the
+## pointer moves past the drag slop.
+func _input(event: InputEvent) -> void:
+	if _transport_panel == null or not is_visible_in_tree():
+		return
+	var pos := Vector2.ZERO
+	if event is InputEventMouse:
+		pos = (event as InputEventMouse).position
+	elif event is InputEventScreenTouch:
+		pos = (event as InputEventScreenTouch).position
+	elif event is InputEventScreenDrag:
+		pos = (event as InputEventScreenDrag).position
+	else:
+		return
+	var margin := 0.0
+	if _transport_style != null:
+		margin = _transport_style.content_margin_left
+	var local := pos - _transport_panel.global_position - Vector2(margin, 0.0)
+	var translated: InputEvent = event.duplicate()
+	if translated is InputEventMouse:
+		(translated as InputEventMouse).position = local
+	elif translated is InputEventScreenTouch:
+		(translated as InputEventScreenTouch).position = local
+	elif translated is InputEventScreenDrag:
+		(translated as InputEventScreenDrag).position = local
+	if _transport_input(translated):
+		get_viewport().set_input_as_handled()
+
+
+## Direct input hook used by the suite and by `_input`. Positions are local to
+## the transport viewport.
+func _transport_input(event: InputEvent) -> bool:
+	if not transport_scroll_overflow():
+		return false
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.pressed and button.button_index in [
+				MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN,
+				MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			if not transport_scroll_grab_rect().has_point(button.position):
+				return false
+			var direction := 1.0
+			if button.button_index in [MOUSE_BUTTON_WHEEL_UP,
+					MOUSE_BUTTON_WHEEL_LEFT]:
+				direction = -1.0
+			var step := maxf(44.0, transport_viewport_width() * 0.25)
+			set_transport_scroll(_transport_scroll + direction * step)
+			return true
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return false
+		if button.pressed:
+			if transport_scroll_grab_rect().has_point(button.position):
+				_begin_transport_drag(button.position, false)
+			return false
+		if not _transport_dragging:
+			return false
+		var moved := _transport_drag_moved
+		_end_transport_drag()
+		return moved
+	if event is InputEventMouseMotion and _transport_dragging:
+		return _update_transport_drag((event as InputEventMouseMotion).position)
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			if _transport_dragging:
+				return false
+			if transport_scroll_grab_rect().has_point(touch.position):
+				_transport_touch_index = int(touch.index)
+				_begin_transport_drag(touch.position, true)
+			return false
+		if not _transport_dragging or int(touch.index) != _transport_touch_index:
+			return false
+		var touch_moved := _transport_drag_moved
+		_end_transport_drag()
+		return touch_moved
+	if event is InputEventScreenDrag and _transport_dragging \
+			and int((event as InputEventScreenDrag).index) == _transport_touch_index:
+		return _update_transport_drag((event as InputEventScreenDrag).position)
+	return false
+
+
+func _begin_transport_drag(pos: Vector2, touch: bool) -> void:
+	_transport_dragging = true
+	_transport_drag_moved = false
+	_transport_drag_track = transport_scroll_owns_press(pos)
+	_transport_drag_origin = pos
+	_transport_drag_scroll = _transport_scroll
+	if not touch:
+		_transport_touch_index = -1
+
+
+func _update_transport_drag(pos: Vector2) -> bool:
+	var delta := pos.x - _transport_drag_origin.x
+	if not _transport_drag_moved and absf(delta) < TRANSPORT_DRAG_SLOP:
+		return false
+	if not _transport_drag_moved:
+		_transport_drag_moved = true
+		for child in _transport_row.get_children():
+			var button := child as BaseButton
+			if button != null:
+				button.set_pressed_no_signal(false)
+	var next := _transport_drag_scroll
+	if _transport_drag_track:
+		var track := transport_scroll_track_rect()
+		var thumb := transport_scroll_thumb_rect()
+		var span := maxf(0.0, track.size.x - thumb.size.x)
+		if span > 0.0:
+			next += delta * (_transport_scroll_max / span)
+	else:
+		next -= delta
+	set_transport_scroll(next)
+	return true
+
+
+func _end_transport_drag() -> void:
+	_transport_dragging = false
+	_transport_drag_moved = false
+	_transport_drag_track = false
+	_transport_touch_index = -1
+	if _transport_track != null:
+		_transport_track.queue_redraw()
+
+
+func _draw_transport_scroll(canvas: Control) -> void:
+	var track := transport_scroll_track_rect()
+	if track.size.x <= 0.0:
+		return
+	canvas.draw_rect(
+		Rect2(track.position.x, track.position.y - 2.0,
+			track.size.x, track.size.y + 4.0),
+		Kit.SURFACE * Color(1.0, 1.0, 1.0, 0.55))
+	var thumb := transport_scroll_thumb_rect()
+	var color := Kit.ACCENT if _transport_dragging and _transport_drag_track \
+		else Kit.TEXT_DIM
+	canvas.draw_rect(thumb, color)
+
+
+func transport_row() -> HBoxContainer:
+	return _transport_row
+
+
+func channel_option() -> OptionButton:
+	return _channel_option
+
+
+func delete_key_button() -> Button:
+	return _delete_key_button
+
+
+func _transport_icon(id: String, icon_name: String, tooltip: String) -> Button:
 	var button := Kit.icon_button(icon_name, tooltip, 44, 18)
-	button.set_meta("action_id", icon_name)
+	button.set_meta("transport_id", id)
+	button.set_meta("action_id", id)
 	button.set_meta("action_icon", icon_name)
 	_transport_buttons.append(button)
 	return button
@@ -409,8 +804,25 @@ func _mode_tab(label: String, group: ButtonGroup) -> Button:
 	var button := Kit.text_button(label, "", false, true)
 	button.toggle_mode = true
 	button.button_group = group
+	button.focus_mode = Control.FOCUS_NONE
 	button.custom_minimum_size = Vector2(60, HEADER_H)
 	button.add_theme_font_size_override("font_size", 11)
+	# A selected mode tab is a filled surface with one bright 2 dp underline.
+	# It is never white-on-black and never relies on focus for its state.
+	var normal := Kit.flat_style(Kit.SURFACE_2, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	var hover := Kit.flat_style(Kit.SURFACE_HOVER, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	var active := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	active.set_border_width_all(0)
+	active.border_width_bottom = 2
+	active.border_color = Kit.FOCUS_BRIGHT
+	var hover_active := active.duplicate() as StyleBoxFlat
+	button.add_theme_stylebox_override("normal", normal)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", active)
+	button.add_theme_stylebox_override("hover_pressed", hover_active)
+	for state in ["font_color", "font_hover_color", "font_pressed_color",
+			"font_hover_pressed_color"]:
+		button.add_theme_color_override(state, Kit.TEXT)
 	return button
 
 
@@ -803,6 +1215,22 @@ func _build_duration_row() -> void:
 	)
 	row.add_child(_duration_field)
 
+	# The scrub previews the length without writing the document on every
+	# pixel. Releasing commits one final value through the same single-undo path
+	# as a typed value.
+	_duration_scrub = HSlider.new()
+	_duration_scrub.min_value = 0.25
+	_duration_scrub.max_value = 3600.0
+	_duration_scrub.step = 0.01
+	_duration_scrub.focus_mode = Control.FOCUS_NONE
+	_duration_scrub.custom_minimum_size = Vector2(72, 44)
+	_duration_scrub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_duration_scrub.tooltip_text = "Drag to preview the clip length"
+	_duration_scrub.drag_started.connect(begin_duration_scrub)
+	_duration_scrub.value_changed.connect(update_duration_scrub)
+	_duration_scrub.drag_ended.connect(func(_changed: bool) -> void: end_duration_scrub())
+	row.add_child(_duration_scrub)
+
 	_match_button = Kit.text_button("Match sequence", "", false, true)
 	_match_button.tooltip_text = "Match the longer sequence length"
 	_match_button.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
@@ -848,6 +1276,14 @@ func duration_row_visible() -> bool:
 	return _duration_open
 
 
+func duration_row() -> Control:
+	return _duration_row
+
+
+func duration_scrub_control() -> Control:
+	return _duration_scrub
+
+
 func open_duration_row() -> void:
 	if doc == null:
 		return
@@ -866,6 +1302,7 @@ func open_duration_row() -> void:
 func close_duration_row() -> void:
 	if not _duration_open:
 		return
+	cancel_duration()
 	_duration_open = false
 	_duration_row.visible = false
 	_sync_body_visibility()
@@ -876,14 +1313,64 @@ func close_duration_row() -> void:
 func _sync_duration_row() -> void:
 	if doc == null:
 		return
+	var display := _duration_preview if _duration_preview >= 0.0 else doc.duration
+	display = clampf(display, 0.25, 3600.0)
 	if _duration_field != null:
-		_duration_field.set_value_silent(doc.duration)
+		_duration_field.set_value_silent(display)
+	if _duration_scrub != null:
+		_duration_scrub.set_value_no_signal(display)
 	if _match_button != null:
 		_match_button.visible = doc.sequence_duration() > doc.duration + 0.05
 	var text := duration_text()
 	if text != _last_duration_text:
 		_last_duration_text = text
 		duration_changed.emit(doc.duration)
+
+
+## Scrubbing previews the value in the row; it never writes the document until
+## the final release. This keeps every intermediate pixel out of the undo stack.
+func begin_duration_scrub() -> void:
+	if doc == null:
+		return
+	_duration_scrubbing = true
+	_duration_preview = doc.duration
+
+
+func update_duration_scrub(value: float) -> void:
+	if doc == null:
+		return
+	if not _duration_scrubbing:
+		begin_duration_scrub()
+	_duration_preview = clampf(value, 0.25, 3600.0)
+	if _duration_field != null:
+		_duration_field.set_value_silent(_duration_preview)
+
+
+func end_duration_scrub() -> bool:
+	if doc == null or not _duration_scrubbing:
+		return false
+	_duration_scrubbing = false
+	var target := _duration_preview
+	_duration_preview = -1.0
+	if target < 0.0:
+		return false
+	var before := doc.duration
+	var applied := request_duration(target)
+	return applied and not is_equal_approx(before, doc.duration)
+
+
+func duration_preview() -> float:
+	if doc == null:
+		return 0.0
+	return _duration_preview if _duration_preview >= 0.0 else doc.duration
+
+
+## Called when the confirmation surface closes without applying. It restores
+## the field and clears the preview; the document was never touched.
+func cancel_duration() -> void:
+	_duration_preview = -1.0
+	_duration_scrubbing = false
+	_sync_duration_row()
 
 
 ## Applies a duration request. A shrink that would delete keys asks the editor
@@ -903,7 +1390,17 @@ func request_duration(value: float) -> bool:
 func apply_duration(value: float) -> void:
 	if doc == null:
 		return
-	doc.set_duration(clampf(value, 0.25, 3600.0))
+	var target := clampf(value, 0.25, 3600.0)
+	_duration_preview = -1.0
+	_duration_scrubbing = false
+	if is_equal_approx(target, doc.duration):
+		_sync_duration_row()
+		return
+	# One begin/end pair owns the length and any keys removed beyond it, so a
+	# single undo restores the whole pre-commit state.
+	doc.begin_edit("Set duration")
+	doc.set_duration(target)
+	doc.end_edit()
 	_sync_duration_row()
 	if _sheet != null:
 		_sheet.queue_redraw()
@@ -1127,12 +1624,35 @@ func _sync_segment_nav() -> void:
 			start = float(_selected_span.get("start", start))
 		prev_span = doc.next_segment_span(doc.selected_id, _selected_channel, start, -1)
 		next_span = doc.next_segment_span(doc.selected_id, _selected_channel, start, 1)
-	_prev_button.disabled = prev_span.is_empty()
-	_next_button.disabled = next_span.is_empty()
-	_prev_button.tooltip_text = "Previous segment" if not _prev_button.disabled \
-		else ("No previous segment." if has_object else "Select an object first.")
-	_next_button.tooltip_text = "Next segment" if not _next_button.disabled \
-		else ("No next segment." if has_object else "Select an object first.")
+	var prev_reason := "No previous segment." if has_object else "Select an object first."
+	var next_reason := "No next segment." if has_object else "Select an object first."
+	for button in [_prev_button, _transport_prev_button]:
+		if button == null:
+			continue
+		button.disabled = prev_span.is_empty()
+		button.tooltip_text = "Previous segment" if not button.disabled else prev_reason
+	for button in [_next_button, _transport_next_button]:
+		if button == null:
+			continue
+		button.disabled = next_span.is_empty()
+		button.tooltip_text = "Next segment" if not button.disabled else next_reason
+
+
+func _sync_delete_button() -> void:
+	if _delete_key_button == null:
+		return
+	var can_delete := can_delete_key()
+	_delete_key_button.disabled = not can_delete
+	_delete_key_button.tooltip_text = "Delete key" if can_delete \
+		else "Select a key to delete."
+
+
+func _sync_channel_option() -> void:
+	if _channel_option == null or doc == null:
+		return
+	var index: int = doc.CHANNELS.find(_visible_channel)
+	if index >= 0 and _channel_option.selected != index:
+		_channel_option.select(index)
 
 
 func _sync_segment_label() -> void:
@@ -1244,12 +1764,16 @@ func _refresh_layout() -> void:
 	if _next_button != null:
 		_next_button.visible = _strip_expanded if _strip_mode else not compacted
 
-	# The transport drops its lower-priority controls before the pane's
-	# minimum width can push the centre column wider than the canvas.
-	var hide_snap := measured < 460.0
-	_time_button.custom_minimum_size.x = 76.0 if hide_snap else 96.0
+	# The transport always keeps all ten ordered actions. Narrow widths compact
+	# the timecode and P/R/S cell, then pan the row; nothing is hidden.
+	var compact_time := measured < 460.0
+	var compact_channel := measured < 600.0
+	_time_button.custom_minimum_size.x = 64.0 if compact_time else 96.0
+	if _channel_option != null:
+		_channel_option.custom_minimum_size.x = 96.0 if compact_channel else 112.0
 	_transport_style.content_margin_left = 2 if measured < 420.0 else 4
 	_transport_style.content_margin_right = 2 if measured < 420.0 else 4
+	_refresh_transport_scroll()
 
 	var host: HBoxContainer = _wide_tabs_host
 	if compacted:
@@ -1277,6 +1801,8 @@ func _sync_header_state() -> void:
 	_sync_component_chips()
 	_sync_segment_nav()
 	_sync_segment_label()
+	_sync_delete_button()
+	_sync_channel_option()
 	if _clip_selector != null:
 		_clip_selector.text = _clip_selector_text()
 		_clip_selector.tooltip_text = _clip_selector.text
@@ -1756,6 +2282,7 @@ func _refresh_transport(time: float, playing: bool) -> void:
 	_play_button.set_meta("action_icon", "pause" if playing else "play")
 	_sync_play_control()
 	_sync_assign_state()
+	_sync_delete_button()
 	_sync_duration_row()
 
 
@@ -2026,26 +2553,21 @@ func _follow_playhead() -> void:
 		_sheet.queue_redraw()
 
 
-## The track is painted even when the whole duration fits (the permanent
-## affordance), so this only answers whether the sheet can show a scrollbar at
-## all, not whether there is anything to pan.
+## The track only exists while there is something to pan. When the whole
+## duration fits, the scrollbar is genuinely absent instead of painting a
+## dead affordance.
 func scrollbar_track_rect() -> Rect2:
 	if _scrollbar_hidden():
 		return Rect2()
-	_normalize_view()
 	var h := _sheet.size.y if _sheet != null else 0.0
-	var thumb_h := SCROLLBAR_TRACK_H
-	return Rect2(_grid_left, h - thumb_h - 4.0, _grid_width, thumb_h)
+	return Rect2(_grid_left, h - SCROLLBAR_TRACK_H - 4.0, _grid_width,
+		SCROLLBAR_TRACK_H)
 
 
 func _scrollbar_hidden() -> bool:
-	if doc == null or _sheet == null or not _sheet.is_visible_in_tree():
+	if doc == null or _sheet == null or _strip_mode:
 		return true
-	# The bottom strip has one 44 dp row per channel and no ruler or scroll
-	# track: a thumb over the rows would steal real graph taps.
-	if _strip_mode:
-		return true
-	return false
+	return not _view_pannable()
 
 
 ## True while the visible window is narrower than the clip, i.e. there is
@@ -2064,7 +2586,10 @@ func scrollbar_thumb_rect() -> Rect2:
 		return Rect2()
 	var t0 := _view_start / maxf(0.001, doc.duration)
 	var t1 := viewport_end() / maxf(0.001, doc.duration)
-	var width := maxf(20.0, (t1 - t0) * track.size.x)
+	# The thumb is always a full finger target, even if the visible fraction is
+	# tiny. It never grows wider than the track or leaves the track.
+	var width := maxf(SCROLLBAR_HIT, (t1 - t0) * track.size.x)
+	width = minf(width, track.size.x)
 	var x0 := track.position.x + t0 * track.size.x
 	x0 = clampf(x0, track.position.x, track.end.x - width)
 	return Rect2(x0, track.position.y, width, track.size.y)
@@ -2079,8 +2604,8 @@ func scrollbar_hit_rect() -> Rect2:
 	return Rect2(0.0, h - SCROLLBAR_HIT, _sheet.size.x, SCROLLBAR_HIT)
 
 
-# Debug/testing hook: map a press to whether the scrollbar owns it. In fit
-# mode the track is visible but there is nothing to pan, so it owns nothing.
+# Debug/testing hook: map a press to whether the scrollbar owns it. A fit
+# window has no track, so it owns nothing.
 func scrollbar_owns_press(pos: Vector2) -> bool:
 	if _scrollbar_hidden() or not _view_pannable():
 		return false
@@ -2103,15 +2628,32 @@ func _geometry(canvas: Control) -> void:
 		var strip_available := maxf(1.0, canvas.size.y - 6.0)
 		_row_h = maxf(1.0, strip_available / float(rows.size()))
 	elif _dope_only:
-		_ruler_h = _ruler_height()
-		var body := maxf(1.0, canvas.size.y - _ruler_h)
-		_row_h = maxf(1.0, body / float(rows.size()))
+		_ruler_h = DOPE_RULER_H
+		# The Scene band shows one 32 dp channel row; its hit target is a
+		# separate 44 dp band so the row stays visually compact.
+		_row_h = ROW_H
 	else:
 		_ruler_h = DOPE_RULER_H
 		var available_h := maxf(60.0, canvas.size.y - _ruler_h - 6.0)
 		_row_h = clampf(available_h / 3.0, 20.0, 34.0)
 	_grid_left = _label_width + 6.0
 	_grid_width = maxf(20.0, canvas.size.x - _grid_left - 8.0)
+
+
+## The painted rect of the one visible Scene/Graph strip row.
+func channel_row_draw_rect() -> Rect2:
+	if _sheet == null:
+		return Rect2()
+	return Rect2(0.0, _ruler_h, _sheet.size.x, _row_h)
+
+
+## The touch rect of the one visible Scene row. It is taller than the paint so
+## the row keeps a real 44 dp target without gaps between rows.
+func channel_row_hit_rect() -> Rect2:
+	if _sheet == null:
+		return Rect2()
+	var top := _ruler_h + maxf(0.0, (_row_h - ROW_HIT_H) * 0.5)
+	return Rect2(0.0, top, _sheet.size.x, maxf(_row_h, ROW_HIT_H))
 
 
 ## The Scene band and the Graph strip show one channel at a time. A standalone
@@ -2416,7 +2958,8 @@ func _sheet_input(event: InputEvent, canvas: Control) -> void:
 		else:
 			_release_sheet(button.position)
 		canvas.accept_event()
-	elif event is InputEventMouseMotion and (_scrubbing or _dragging_key or _scroll_dragging):
+	elif event is InputEventMouseMotion and (_scrubbing or _dragging_key \
+			or _scroll_dragging or _body_press_can_seek):
 		_drag_sheet((event as InputEventMouseMotion).position, canvas)
 		canvas.accept_event()
 	elif event is InputEventScreenTouch:
@@ -2486,6 +3029,8 @@ func _start_view_gesture() -> void:
 	_scroll_dragging = false
 	_scrubbing = false
 	_dragging_key = false
+	_body_press_can_seek = false
+	_body_panning = false
 	if doc != null:
 		if not _gesture_edit_snapshot and doc.has_open_edit():
 			doc.cancel_edit()
@@ -2533,6 +3078,11 @@ func button_mask_down() -> bool:
 
 func _press_sheet(pos: Vector2, canvas: Control) -> void:
 	_geometry(canvas)
+	# Only one path owns this press. Clearing the body-pan marker first means a
+	# scrollbar, ruler, channel label or key press can never turn into a pan on
+	# the following motion event.
+	_body_press_can_seek = false
+	_body_panning = false
 	# The scrollbar band owns its thumb drag and its track tap while there is
 	# something to pan. Keys keep a chance to win first so a diamond at the
 	# bottom row stays grabbable. The ruler always wins: a touch on the ruler
@@ -2555,7 +3105,7 @@ func _press_sheet(pos: Vector2, canvas: Control) -> void:
 	if pos.y <= _ruler_h or pos.x < _label_width:
 		if pos.y > _ruler_h and pos.x < _label_width:
 			var rows := _visible_channels()
-			var ci := int(floor((pos.y - _ruler_h) / maxf(1.0, _row_h)))
+			var ci := _row_index_at(pos)
 			if ci >= 0 and ci < rows.size():
 				# The full 44 dp channel row is the target, not just the label.
 				set_channel(str(rows[ci]))
@@ -2582,19 +3132,27 @@ func _press_sheet(pos: Vector2, canvas: Control) -> void:
 		canvas.queue_redraw()
 		return
 	var rows := _visible_channels()
-	var ci := int(floor((pos.y - _ruler_h) / maxf(1.0, _row_h)))
+	var ci := _row_index_at(pos)
 	if ci >= 0 and ci < rows.size():
 		set_channel(str(rows[ci]))
+	# A tap selects and seeks; a horizontal drag pans without moving the
+	# playhead. Defer the seek to release so the first motion can become a pan.
 	select_span_at_time(time)
 	_selected_index = -1
 	_notify_selection_changed()
 	_refresh_transport(doc.current_time, doc.is_playing)
-	_scrubbing = true
-	if doc.is_playing:
-		doc.pause()
-	doc.seek(time)
-	_follow_playhead()
+	_body_press_can_seek = true
+	_body_press_pos = pos
+	_body_last_x = pos.x
 	canvas.queue_redraw()
+
+
+func _row_index_at(pos: Vector2) -> int:
+	if _sheet == null or pos.y < _ruler_h:
+		return -1
+	if _dope_only and channel_row_hit_rect().has_point(pos):
+		return 0
+	return int(floor((pos.y - _ruler_h) / maxf(1.0, _row_h)))
 
 
 ## Maps a scrollbar drag to a window start. The grab offset keeps the finger
@@ -2616,6 +3174,17 @@ func _drag_sheet(pos: Vector2, canvas: Control) -> void:
 		return
 	if doc.selected_id == "":
 		return
+	if _body_press_can_seek:
+		if not _body_panning:
+			if absf(pos.x - _body_press_pos.x) < 4.0:
+				return
+			_body_panning = true
+			_body_last_x = _body_press_pos.x
+		var dx := pos.x - _body_last_x
+		_body_last_x = pos.x
+		pan_time_view(-dx / maxf(1.0, _grid_width) * viewport_span())
+		canvas.queue_redraw()
+		return
 	if _dragging_key and _selected_index >= 0:
 		var key_index := _selected_index
 		var key_data_id := _selected_data_id
@@ -2629,8 +3198,18 @@ func _drag_sheet(pos: Vector2, canvas: Control) -> void:
 		canvas.queue_redraw()
 
 
-func _release_sheet(_pos: Vector2) -> void:
+func _release_sheet(pos: Vector2) -> void:
 	_scroll_dragging = false
+	if _body_press_can_seek:
+		var was_pan := _body_panning
+		_body_press_can_seek = false
+		_body_panning = false
+		if not was_pan and doc != null:
+			# A tap still seeks; only a real horizontal drag pans.
+			if doc.is_playing:
+				doc.pause()
+			doc.seek(clampf(_x_to_time(pos.x, _sheet), 0.0, doc.duration))
+			_follow_playhead()
 	if _dragging_key:
 		_dragging_key = false
 		doc.end_edit()

@@ -502,7 +502,9 @@ func _test_timeline_transport_and_headers() -> void:
 	_check(timeline.add_key_button() != null, "the transport owns add key")
 	_check(timeline.assign_button() != null, "the transport owns Assign graph")
 	_check(timeline.toggle_button() != null, "the transport owns the fold action")
-	for removed in ["fps_button", "snap_button", "delete_key_button", "fit_button",
+	_check(timeline.delete_key_button() != null,
+		"the transport owns delete key")
+	for removed in ["fps_button", "snap_button", "fit_button",
 			"duration_chip"]:
 		_check(not timeline.has_method(removed),
 			"the transport no longer owns %s" % removed)
@@ -676,16 +678,16 @@ func _test_animate_sizes() -> void:
 	var ctx: Dictionary = await _animate_at(915, 412)
 	var main = ctx["main"]
 	var e = ctx["editor"]
-	# The expanded band is clamp(workspace_height * 0.30, 120, 180) and no
-	# longer stacks the shell transport on top of its own 44 dp row.
+	# The expanded band is a docked 120 dp surface, not a drawer over the
+	# stage, and no longer stacks the shell transport on top of its own row.
 	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
-		"915x412: the drawer band is 120 dp")
+		"915x412: the docked band is 120 dp")
 	_check(absf(e._scene_workspace.timeline_mount().size.y - 120.0) <= 1.0,
-		"915x412: the drawer timeline is 120 dp")
-	_check(e._scene_workspace.drawer_open(),
-		"915x412: the expanded band is a drawer over the stage")
+		"915x412: the docked timeline is 120 dp")
+	_check(e._scene_workspace.timeline_docked(),
+		"915x412: the expanded band is docked below the stage")
 	_check(e._stage_host.is_visible_in_tree(),
-		"915x412: the stage stays visible behind the drawer")
+		"915x412: the stage stays visible above the docked band")
 	_check(not e._timeline.pane_header().visible,
 		"915x412: the Scene pane header is hidden")
 	_check(not e._timeline.graph_header().visible,
@@ -697,8 +699,8 @@ func _test_animate_sizes() -> void:
 	e._timeline.set_mode("graph")
 	_check(e._timeline.mode() == "dope",
 		"915x412: Scene refuses to leave the dope sheet")
-	_check(absf(e._timeline.plot_height() - 44.0) <= 1.0,
-		"915x412: Dope fills the body under a 32 dp ruler")
+	_check(absf(e._timeline.plot_height() - 48.0) <= 1.0,
+		"915x412: Dope fills the body under a 28 dp ruler")
 	var toggle: Button = e._timeline.toggle_button()
 	_check(toggle != null, "915x412: the Scene chevron stays reachable")
 	if toggle != null:
@@ -713,32 +715,32 @@ func _test_animate_sizes() -> void:
 	main = ctx["main"]
 	e = ctx["editor"]
 	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
-		"800x360: the drawer band is 120 dp")
+		"800x360: the docked band is 120 dp")
 	_check(absf(e._scene_workspace.timeline_mount().size.y - 120.0) <= 1.0,
-		"800x360: the drawer timeline is 120 dp")
-	_check(e._scene_workspace.drawer_open(),
-		"800x360: the shallow band is still a drawer")
-	_check(absf(e._timeline.plot_height() - 44.0) <= 1.0,
-		"800x360: Dope fills the body under a 32 dp ruler")
+		"800x360: the docked timeline is 120 dp")
+	_check(e._scene_workspace.timeline_docked(),
+		"800x360: the shallow band stays docked")
+	_check(absf(e._timeline.plot_height() - 48.0) <= 1.0,
+		"800x360: Dope fills the body under a 28 dp ruler")
 	main.queue_free()
 	await get_tree().process_frame
 
 	ctx = await _animate_at(1280, 800)
 	main = ctx["main"]
 	e = ctx["editor"]
-	# The taller window docks the same shallow band, so the stage grows against
-	# the old 272 dp band.
-	_check(absf(float(ctx["stage"]) - 586.0) <= 1.0,
-		"1280x800: the shallow band returns 586 dp to the stage")
+	# The taller window docks the same 120 dp band, so the stage grows against
+	# the old 180 dp band.
+	_check(absf(float(ctx["stage"]) - 646.0) <= 1.0,
+		"1280x800: the 120 dp docked band returns 646 dp to the stage")
 	_check(e._timeline_expanded, "1280x800: the Animate band starts expanded")
-	_check(absf(float(ctx["pane"]) - 180.0) <= 1.0,
-		"1280x800: the docked band is 180 dp")
-	_check(absf(e._scene_workspace.timeline_mount().size.y - 180.0) <= 1.0,
-		"1280x800: the docked timeline mount is 180 dp")
-	_check(not e._scene_workspace.drawer_open(),
+	_check(absf(float(ctx["pane"]) - 120.0) <= 1.0,
+		"1280x800: the docked band is 120 dp")
+	_check(absf(e._scene_workspace.timeline_mount().size.y - 120.0) <= 1.0,
+		"1280x800: the docked timeline mount is 120 dp")
+	_check(e._scene_workspace.timeline_docked(),
 		"1280x800: the tall band docks instead of drawing over the stage")
-	_check(absf(e._timeline.plot_height() - 103.0) <= 1.0,
-		"1280x800: Dope fills the body under a 32 dp ruler and 1 dp rule")
+	_check(absf(e._timeline.plot_height() - 47.0) <= 1.0,
+		"1280x800: Dope fills the body under a 28 dp ruler and 1 dp rule")
 	_check(e._timeline_panel.get_parent() == e._scene_workspace,
 		"the Scene timeline band is anchored to the Scene workspace")
 	_check(not e._stage_host.is_ancestor_of(e._timeline_panel)

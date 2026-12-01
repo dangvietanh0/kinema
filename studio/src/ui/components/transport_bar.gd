@@ -25,7 +25,7 @@ var _skip_button: Button
 var _time_button: Button
 var _assign_button: Button
 var _add_key_button: Button
-var _animate_button: Button
+var _expand_button: Button
 
 
 func _ready() -> void:
@@ -46,12 +46,12 @@ func _ensure_built() -> void:
 	_row.unique_name_in_owner = true
 	_row.add_theme_constant_override("separation", 4)
 	add_child(_row)
+	_expand_button = _bare_button("Animate")
 	_play_button = _bare_button("Play")
 	_skip_button = _bare_button("Skip")
 	_time_button = _bare_button("Time")
 	_assign_button = _bare_button("Assign")
 	_add_key_button = _bare_button("AddKey")
-	_animate_button = _bare_button("Animate")
 
 
 func _bare_button(node_name: String) -> Button:
@@ -72,7 +72,7 @@ func _bind() -> void:
 		_time_button = get_node_or_null("%Time") as Button
 		_assign_button = get_node_or_null("%Assign") as Button
 		_add_key_button = get_node_or_null("%AddKey") as Button
-		_animate_button = get_node_or_null("%Animate") as Button
+		_expand_button = get_node_or_null("%Animate") as Button
 	if _play_button != null:
 		Kit.style_icon_button(_play_button, "play", 44, 20)
 		_play_button.tooltip_text = "Play"
@@ -114,15 +114,15 @@ func _bind() -> void:
 		_assign_button.set_meta("action_icon", "chart-spline")
 		if not _assign_button.pressed.is_connected(_on_assign_pressed):
 			_assign_button.pressed.connect(_on_assign_pressed)
-	if _animate_button != null:
-		Kit.style_icon_button(_animate_button, "chevron-up", 44, 20)
-		_animate_button.text = ""
-		_animate_button.theme_type_variation = ""
-		_animate_button.tooltip_text = "Expand the Scene timeline"
-		_animate_button.set_meta("action_id", "animate")
-		_animate_button.set_meta("action_icon", "chevron-up")
-		if not _animate_button.pressed.is_connected(_on_animate_pressed):
-			_animate_button.pressed.connect(_on_animate_pressed)
+	if _expand_button != null:
+		Kit.style_icon_button(_expand_button, "chevron-up", 44, 20)
+		_expand_button.text = ""
+		_expand_button.theme_type_variation = ""
+		_expand_button.tooltip_text = "Expand the Scene timeline"
+		_expand_button.set_meta("action_id", "animate")
+		_expand_button.set_meta("action_icon", "chevron-up")
+		if not _expand_button.pressed.is_connected(_on_animate_pressed):
+			_expand_button.pressed.connect(_on_animate_pressed)
 
 
 func _on_play_pressed() -> void:
@@ -197,8 +197,13 @@ func add_key_button() -> Button:
 	return _add_key_button
 
 
+func expand_button() -> Button:
+	return _expand_button
+
+
+## Compatibility alias: layout.gd and shell.gd still read this name.
 func animate_button() -> Button:
-	return _animate_button
+	return _expand_button
 
 
 func time_button() -> Button:
@@ -253,7 +258,7 @@ func _apply_mode() -> void:
 		_time_button.add_theme_font_size_override("font_size", 11 if desktop else 12)
 		if desktop:
 			Kit.exempt_from_hit_floor(_time_button)
-	if _animate_button != null:
-		_animate_button.custom_minimum_size = Vector2(icon_side, height)
+	if _expand_button != null:
+		_expand_button.custom_minimum_size = Vector2(icon_side, height)
 		if desktop:
-			Kit.exempt_from_hit_floor(_animate_button)
+			Kit.exempt_from_hit_floor(_expand_button)

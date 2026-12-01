@@ -34,7 +34,6 @@ const MANIFESTS := {
 			"RightColumn": "VBoxContainer",
 			"OutlinerPanel": "PanelContainer",
 			"InspectorPanel": "PanelContainer",
-			"DrawerScrim": "ColorRect",
 			"BottomBand": "PanelContainer",
 			"TimelineMount": "Control",
 			"TransportMount": "PanelContainer",
