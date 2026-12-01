@@ -11,7 +11,7 @@ signal action_requested(action_id: String)
 const HEIGHT_TOUCH := 44
 ## The context bar is the tool half of the merged top row, so its desktop
 ## height matches the 32 dp workspace bar.
-const HEIGHT_DESKTOP := 32
+const HEIGHT_DESKTOP := 44
 const PAD := 4
 const GAP := 4
 const DEFAULT_TEXT_WIDTH := 96.0

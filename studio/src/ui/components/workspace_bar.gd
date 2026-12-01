@@ -17,13 +17,12 @@ signal workspace_tab_requested(id: String)
 signal camera_exit_requested
 
 const HEIGHT_TOUCH := 44
-const HEIGHT_DESKTOP := 32
+const HEIGHT_DESKTOP := 44
 const TAB_HEIGHT_TOUCH := 44
 const TAB_HEIGHT_DESKTOP := 28
 const NARROW_BAR := 600.0
 const SCROLL_DRAG_THRESHOLD := 8.0
-const ARROW_SIDE_TOUCH := 44.0
-const ARROW_SIDE_DESKTOP := 28.0
+const ARROW_SIDE := 44.0
 const WORKSPACES := ["scene", "graph", "material"]
 const TAB_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Material"}
 const COMPACT_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Mat"}
@@ -58,6 +57,8 @@ var _touch_active := false
 var _touch_index := -1
 var _touch_total := Vector2.ZERO
 var _touch_dragging := false
+var _pointer_override := false
+var _emulated_click := false
 var _segments: BSSegmented
 var _back_button: Button
 var _dirty_dot: ColorRect
@@ -388,13 +389,14 @@ func _apply_mode() -> void:
 		_tool_frame.custom_minimum_size.y = height
 	if _tool_host != null:
 		_tool_host.custom_minimum_size.y = height
-	var arrow_side := ARROW_SIDE_DESKTOP if desktop else ARROW_SIDE_TOUCH
+	var arrow_side := ARROW_SIDE
 	for arrow in [_scroll_left, _scroll_right]:
 		if arrow == null:
 			continue
+		# Layout mode is width-based, so a 1280x800 dp tablet resolves to
+		# desktop while staying touch-first. The row is a 44 dp band in every
+		# mode and the arrows fill it, so the 44 dp target is fully reachable.
 		arrow.custom_minimum_size = Vector2(arrow_side, arrow_side)
-		if desktop:
-			Kit.exempt_from_hit_floor(arrow)
 	_place_arrows(arrow_side, height)
 	_camera_chip.custom_minimum_size = Vector2(0, tab_height)
 	if desktop:
@@ -517,6 +519,9 @@ func tool_scroll_hit_rect() -> Rect2:
 ## Touch devices keep hover equal to rest. Desktop keeps the real hover fill.
 func set_touch_mode(enabled: bool) -> void:
 	_touch_mode = enabled
+	_reset_touch_gesture()
+	_emulated_click = false
+	_pointer_override = false
 	if _tool_touch != null:
 		_tool_touch.mouse_filter = Control.MOUSE_FILTER_STOP if enabled \
 			else Control.MOUSE_FILTER_IGNORE
@@ -524,6 +529,75 @@ func set_touch_mode(enabled: bool) -> void:
 		_segments.hover_enabled = not enabled
 		_segments.queue_redraw()
 	_apply_touch_button_styles()
+
+
+## A hybrid device reports a touchscreen and still has a mouse. The layer must
+## only ever swallow what came from a finger: an emulated mouse event (Godot's
+## `DEVICE_ID_EMULATION`) is the shadow of a touch and stays behind the layer,
+## while a real pointer makes the layer transparent for its event so clicks,
+## drags, hover, the wheel and trackpad gestures reach the tool host underneath.
+##
+## Godot dispatches the emulated pair *before* the touch it belongs to, so after
+## real pointer use a finger tap can land its emulated press on a tool button
+## before the layer is consulted. That press is balanced by letting its release
+## through and skipping the synthesised tap: the button is never left pressed and
+## the action still fires exactly once.
+func _input(event: InputEvent) -> void:
+	if not _touch_mode or _tool_touch == null:
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.canceled:
+			_end_touch_session()
+		elif touch.pressed:
+			# A fresh contact owns the cycle; any stale emulated click is moot.
+			_emulated_click = false
+		_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+		return
+	if event is InputEventScreenDrag:
+		_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+		return
+	if event is InputEventPanGesture or event is InputEventMagnifyGesture:
+		_reset_touch_gesture()
+		_emulated_click = false
+		_pointer_override = true
+		_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+		return
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		if event.device == InputEvent.DEVICE_ID_EMULATION:
+			if _pointer_override and _touch_active and not _emulated_click \
+					and event is InputEventMouseButton \
+					and not (event as InputEventMouseButton).pressed:
+				# The press escaped before the layer could take it. Let the
+				# release land so the button never stays pressed.
+				_emulated_click = true
+				_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+			return
+		_reset_touch_gesture()
+		_emulated_click = false
+		_pointer_override = true
+		_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+
+
+## A real pointer or a cancel invalidates any half-finished finger gesture, so a
+## lost touch release can never latch the capture layer back over the mouse.
+func _reset_touch_gesture() -> void:
+	_touch_active = false
+	_touch_dragging = false
+	_touch_total = Vector2.ZERO
+	_touch_index = -1
+
+
+func _end_touch_session() -> void:
+	_reset_touch_gesture()
+	_emulated_click = false
+	_pointer_override = false
+	_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+
+
+func _set_tool_touch_filter(filter: Control.MouseFilter) -> void:
+	if _tool_touch != null and _tool_touch.mouse_filter != filter:
+		_tool_touch.mouse_filter = filter
 
 
 func divider() -> Control:
@@ -566,19 +640,21 @@ func _refresh_tool_scroll() -> void:
 		_scroll_right.visible = show_right
 
 
+## The arrows are 44 dp and the row is a 44 dp band, so centring puts them on
+## the row bounds; the arithmetic still centres a shorter row around them.
 func _place_arrows(side: float, height: float) -> void:
 	if _scroll_left != null:
 		_scroll_left.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		_scroll_left.offset_left = 0.0
 		_scroll_left.offset_right = side
-		var y_left := maxf(0.0, (height - side) * 0.5)
+		var y_left := (height - side) * 0.5
 		_scroll_left.offset_top = y_left
 		_scroll_left.offset_bottom = y_left + side
 	if _scroll_right != null:
 		_scroll_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 		_scroll_right.offset_left = -side
 		_scroll_right.offset_right = 0.0
-		var y_right := maxf(0.0, (height - side) * 0.5)
+		var y_right := (height - side) * 0.5
 		_scroll_right.offset_top = y_right
 		_scroll_right.offset_bottom = y_right + side
 
@@ -589,6 +665,9 @@ func _place_arrows(side: float, height: float) -> void:
 func tool_touch_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
+		if touch.canceled:
+			_end_touch_session()
+			return
 		if touch.pressed:
 			_touch_active = true
 			_touch_index = touch.index
@@ -598,11 +677,9 @@ func tool_touch_input(event: InputEvent) -> void:
 		if not _touch_active or touch.index != _touch_index:
 			return
 		var moved := _touch_total.length() > SCROLL_DRAG_THRESHOLD
-		if not _touch_dragging and not moved:
+		if not _touch_dragging and not moved and not _emulated_click:
 			_activate_tool_at(touch.position)
-		_touch_active = false
-		_touch_dragging = false
-		_touch_total = Vector2.ZERO
+		_end_touch_session()
 		return
 	if event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag

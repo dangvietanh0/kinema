@@ -1225,10 +1225,10 @@ func _test_desktop_shell() -> void:
 	var editor = main._editor
 	editor.set_layout_mode("desktop")
 	await get_tree().process_frame
-	_check(editor._workspace_bar.size.y >= 31.5 and editor._workspace_bar.size.y <= 32.5,
-		"desktop top bar is 32 dp")
-	_check(editor._context_bar.size.y >= 31.5 and editor._context_bar.size.y <= 32.5,
-		"desktop merged context strip is 32 dp")
+	_check(editor._workspace_bar.size.y >= 43.5 and editor._workspace_bar.size.y <= 44.5,
+		"desktop top bar is 44 dp")
+	_check(editor._context_bar.size.y >= 43.5 and editor._context_bar.size.y <= 44.5,
+		"desktop merged context strip is 44 dp")
 	_check(editor._transport_bar.size.y >= 31.5 and editor._transport_bar.size.y <= 32.5,
 		"desktop transport is 32 dp")
 	_check(not editor._instrumentation.visible, "desktop strip is off by default")

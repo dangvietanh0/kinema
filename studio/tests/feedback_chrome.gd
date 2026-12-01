@@ -248,15 +248,183 @@ func _test_toolbar_scroller() -> void:
 		await get_tree().process_frame
 		_check(action_counter[0] == 1, "a clean tap still fires its action")
 
+	# A hybrid device has a touchscreen and a mouse. The capture layer must stay
+	# out of the pointer's way: route a real mouse event through the viewport so
+	# the layer's filter and its z-order above the tool host are what runs.
+	bar.scroll_tools_by(-100000.0)
+	await get_tree().process_frame
+	var mouse_target: Button = editor._context_bar.action_button("select")
+	_check(mouse_target != null and mouse_target.is_visible_in_tree(),
+		"the select tool is on screen for the mouse check")
+	if mouse_target != null and mouse_target.is_visible_in_tree():
+		var mouse_clicks := [0]
+		mouse_target.pressed.connect(func() -> void: mouse_clicks[0] += 1)
+		var point: Vector2 = mouse_target.get_global_rect().get_center()
+		var move := InputEventMouseMotion.new()
+		move.device = 0
+		move.position = point
+		move.global_position = point
+		get_viewport().push_input(move)
+		await get_tree().process_frame
+		var down := InputEventMouseButton.new()
+		down.device = 0
+		down.button_index = MOUSE_BUTTON_LEFT
+		down.pressed = true
+		down.position = point
+		down.global_position = point
+		get_viewport().push_input(down)
+		await get_tree().process_frame
+		var up := InputEventMouseButton.new()
+		up.device = 0
+		up.button_index = MOUSE_BUTTON_LEFT
+		up.pressed = false
+		up.position = point
+		up.global_position = point
+		get_viewport().push_input(up)
+		await get_tree().process_frame
+		_check(mouse_clicks[0] == 1,
+			"a mouse click still fires its tool while touch mode is on")
+		_check(layer.mouse_filter == Control.MOUSE_FILTER_IGNORE
+			or layer.mouse_filter == Control.MOUSE_FILTER_PASS,
+			"a real pointer makes the touch capture layer transparent")
+
+	# After real pointer use the layer is transparent, so a finger tap's mouse
+	# shadow escapes before its touch event. Godot dispatches the emulated pair
+	# first (press, touch press, release, touch release) - replay that order and
+	# require one action and a button that is not left held down. The tool is a
+	# toggle in the product; it is switched to a plain command here so the press
+	# attempt is readable as DRAW_PRESSED instead of the active-tool fill.
+	var tap_target: Button = editor._context_bar.action_button("select")
+	_check(tap_target != null and tap_target.is_visible_in_tree(),
+		"the select tool is on screen for the finger-tap check")
+	if tap_target != null and tap_target.is_visible_in_tree():
+		var was_toggle := tap_target.toggle_mode
+		tap_target.toggle_mode = false
+		var tap_clicks := [0]
+		tap_target.pressed.connect(func() -> void: tap_clicks[0] += 1)
+		var tpoint: Vector2 = tap_target.get_global_rect().get_center()
+		var real_down := InputEventMouseButton.new()
+		real_down.device = 0
+		real_down.button_index = MOUSE_BUTTON_LEFT
+		real_down.pressed = true
+		real_down.position = tpoint
+		real_down.global_position = tpoint
+		get_viewport().push_input(real_down)
+		var real_up := InputEventMouseButton.new()
+		real_up.device = 0
+		real_up.button_index = MOUSE_BUTTON_LEFT
+		real_up.pressed = false
+		real_up.position = tpoint
+		real_up.global_position = tpoint
+		get_viewport().push_input(real_up)
+		await get_tree().process_frame
+		tap_clicks[0] = 0
+		var ghost_down := InputEventMouseButton.new()
+		ghost_down.device = InputEvent.DEVICE_ID_EMULATION
+		ghost_down.button_index = MOUSE_BUTTON_LEFT
+		ghost_down.pressed = true
+		ghost_down.position = tpoint
+		ghost_down.global_position = tpoint
+		get_viewport().push_input(ghost_down)
+		var finger_down := InputEventScreenTouch.new()
+		finger_down.index = 0
+		finger_down.pressed = true
+		finger_down.position = tpoint
+		get_viewport().push_input(finger_down)
+		var ghost_up := InputEventMouseButton.new()
+		ghost_up.device = InputEvent.DEVICE_ID_EMULATION
+		ghost_up.button_index = MOUSE_BUTTON_LEFT
+		ghost_up.pressed = false
+		ghost_up.position = tpoint
+		ghost_up.global_position = tpoint
+		get_viewport().push_input(ghost_up)
+		var finger_up := InputEventScreenTouch.new()
+		finger_up.index = 0
+		finger_up.pressed = false
+		finger_up.position = tpoint
+		get_viewport().push_input(finger_up)
+		await get_tree().process_frame
+		_check(tap_clicks[0] == 1,
+			"a finger tap after mouse use fires exactly one action")
+		_check(tap_target.get_draw_mode() != BaseButton.DRAW_PRESSED,
+			"a finger tap after mouse use leaves no pressed button")
+		tap_target.toggle_mode = was_toggle
+
+	# A lost touch release must not latch the capture layer. Latch it with a
+	# press that never releases, then require the pointer to work again.
+	var latch_target: Button = editor._context_bar.action_button("select")
+	var latch_point: Vector2 = latch_target.get_global_rect().get_center() \
+		if latch_target != null else host.get_global_rect().get_center()
+	var lost := InputEventScreenTouch.new()
+	lost.index = 0
+	lost.pressed = true
+	lost.position = latch_point - layer.get_global_position()
+	bar.tool_touch_input(lost)
+	var latch_clicks := [0]
+	if latch_target != null:
+		latch_target.pressed.connect(func() -> void: latch_clicks[0] += 1)
+	var latch_move := InputEventMouseMotion.new()
+	latch_move.device = 0
+	latch_move.position = latch_point
+	latch_move.global_position = latch_point
+	get_viewport().push_input(latch_move)
+	var latch_down := InputEventMouseButton.new()
+	latch_down.device = 0
+	latch_down.button_index = MOUSE_BUTTON_LEFT
+	latch_down.pressed = true
+	latch_down.position = latch_point
+	latch_down.global_position = latch_point
+	get_viewport().push_input(latch_down)
+	var latch_up := InputEventMouseButton.new()
+	latch_up.device = 0
+	latch_up.button_index = MOUSE_BUTTON_LEFT
+	latch_up.pressed = false
+	latch_up.position = latch_point
+	latch_up.global_position = latch_point
+	get_viewport().push_input(latch_up)
+	await get_tree().process_frame
+	_check(layer.mouse_filter == Control.MOUSE_FILTER_IGNORE,
+		"a lost touch release never latches the capture layer")
+	_check(latch_target != null and latch_clicks[0] == 1,
+		"the pointer still clicks after a lost touch release")
+
+	# A trackpad pan or pinch is pointer input, not a finger on the glass.
+	if latch_target != null and latch_target.is_visible_in_tree():
+		bar.set_touch_mode(true)
+		_check(layer.mouse_filter == Control.MOUSE_FILTER_STOP,
+			"touch mode starts with the drag capture on")
+		var pan := InputEventPanGesture.new()
+		pan.position = latch_target.get_global_rect().get_center()
+		pan.delta = Vector2(-8.0, 0.0)
+		get_viewport().push_input(pan)
+		await get_tree().process_frame
+		_check(layer.mouse_filter == Control.MOUSE_FILTER_IGNORE,
+			"a trackpad pan is not captured by the touch layer")
 	# No clipped 44 dp target at any supported width.
 	for size in [Vector2i(915, 412), Vector2i(1280, 800), Vector2i(360, 640)]:
 		await _resize(main, size)
 		bar.scroll_tools_by(-100000.0)
 		await get_tree().process_frame
 		var clipped := ""
-		# Desktop deliberately shrinks the row to 28 dp; touch and studio
-		# layouts keep the 44 dp target. Never assert a desktop-wide 44.
+		# The pre-existing desktop project/action buttons still shrink to 28 dp
+		# (systemic, out of Task 13 scope). The scroll arrows are in scope and
+		# keep the 44 dp floor in every layout mode: layout mode is width-based,
+		# so a 1280x800 dp tablet resolves to desktop while staying touch-first.
 		var target_floor := 27.5 if editor.layout_mode() == "desktop" else 43.5
+		for arrow in [bar.tool_scroll_left(), bar.tool_scroll_right()]:
+			var bar_rect_now: Rect2 = editor._workspace_bar.get_global_rect()
+			var arrow_rect: Rect2 = arrow.get_global_rect()
+			_check(arrow.custom_minimum_size.x >= 43.5 \
+				and arrow.custom_minimum_size.y >= 43.5,
+				"the %s arrow keeps its 44 dp target at %s" \
+					% [arrow.name, str(size)])
+			_check(arrow_rect.size.y >= 43.5 and arrow_rect.size.x >= 43.5,
+				"the %s arrow has 44 dp of reachable height at %s" \
+					% [arrow.name, str(size)])
+			_check(arrow_rect.position.y >= bar_rect_now.position.y - 0.5 \
+				and arrow_rect.end.y <= bar_rect_now.end.y + 0.5,
+				"the %s arrow never overhangs the top row at %s" \
+					% [arrow.name, str(size)])
 		for button in _all_bar_buttons(editor):
 			if button.custom_minimum_size.y < target_floor \
 					or button.get_global_rect().size.y < target_floor:
