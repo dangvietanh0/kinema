@@ -126,6 +126,7 @@ var _workspace_panel: Control
 var _workspace_panel_open := false
 var _graph_picker: Control = null
 var _graph_picker_open := false
+var _graph_picker_target: Dictionary = {}
 var _graph_picker_previous_content: Control = null
 var _graph_picker_previous_mode := 0
 var _graph_picker_previous_title := ""
@@ -468,6 +469,10 @@ func _build_timeline() -> void:
 				_on_timeline_graph_dropped):
 		_timeline.graph_dropped.connect(_on_timeline_graph_dropped)
 	_scene_workspace.mount_timeline(_timeline)
+	# One resolver for the whole shell: selection, playhead, nearest, reason.
+	# Installing it after the mount means the standalone Timeline fallback is
+	# only for callers that never mount it in this editor.
+	_timeline.set_assign_state_resolver(Callable(self, "resolve_assign_target"))
 	if _graph_workspace != null and _graph_workspace.has_method("bind_timeline"):
 		_graph_workspace.call("bind_timeline", _timeline)
 	_timeline_panel = _scene_workspace.timeline_band()
@@ -1478,7 +1483,7 @@ func _sync_transport_state() -> void:
 		_transport_bar.set_playing(false)
 		_transport_bar.set_timecode("00:00:00")
 		_transport_bar.set_add_key_enabled(false, "Select an object to add a key.")
-		_transport_bar.set_assign_enabled(false, "Select a segment first")
+		_sync_assign_state()
 		return
 	_transport_bar.set_playing(doc.is_playing)
 	_transport_bar.set_timecode(doc.format_timecode(doc.current_time))
@@ -1487,13 +1492,133 @@ func _sync_transport_state() -> void:
 	_sync_assign_state()
 
 
-func _sync_assign_state() -> void:
-	var has_span: bool = doc != null and _timeline != null \
-		and not _timeline.selected_span().is_empty()
-	if _transport_bar != null:
-		_transport_bar.set_assign_enabled(has_span, "Select a segment first")
+## The one Scene assignment target, in binding order: a live selected span, the
+## segment under the playhead, the nearest real record (interval distance,
+## earlier start wins ties), then an exact reason. Read-only: it never selects,
+## seeks, bakes or writes history. The library guard is first so the returned
+## dictionary is self-contained.
+func resolve_assign_target() -> Dictionary:
+	var empty := {
+		"ok": false,
+		"object": "",
+		"channel": "",
+		"start": 0.0,
+		"end": 0.0,
+		"source": "",
+		"reason": "",
+	}
+	if doc == null or doc.animation_system == null:
+		empty["reason"] = "No saved graphs. Save one in the Graph Editor."
+		return empty
+	if doc.animation_system.graphs().is_empty():
+		empty["reason"] = "No saved graphs. Save one in the Graph Editor."
+		return empty
+	if doc.selected_id == "":
+		empty["reason"] = "Select an object first."
+		return empty
+	var channel := str(_timeline.channel()) if _timeline != null else ""
+	empty["object"] = doc.selected_id
+	empty["channel"] = channel
+
+	# 1. The live selected span, only while its object/channel still resolve to
+	# the same real interval in the document.
 	if _timeline != null:
-		_timeline.set_assign_enabled(has_span, "Select a segment first")
+		var selection: Dictionary = _timeline.selected_span()
+		if _selection_still_resolves(selection):
+			return _assign_target_from_span(_live_span_for(selection), "selection")
+
+	# 2. The segment under the playhead.
+	var playhead: Dictionary = doc.segment_span_at(doc.selected_id, channel, doc.current_time)
+	if not playhead.is_empty():
+		return _assign_target_from_span(playhead, "playhead")
+
+	# 3. The nearest real record segment by interval distance.
+	var nearest := _nearest_assign_segment(doc.selected_id, channel, doc.current_time)
+	if not nearest.is_empty():
+		return _assign_target_from_span(nearest, "nearest")
+
+	empty["reason"] = "The channel has no segments."
+	return empty
+
+
+func _selection_still_resolves(selection: Dictionary) -> bool:
+	if selection.is_empty() or doc == null:
+		return false
+	var object_id := str(selection.get("object", ""))
+	if object_id == "":
+		object_id = doc.selected_id
+	if object_id != doc.selected_id:
+		return false
+	var channel := str(selection.get("channel", ""))
+	if channel == "" and _timeline != null:
+		channel = str(_timeline.channel())
+	if not channel in doc.CHANNELS:
+		return false
+	var start := float(selection.get("start", 0.0))
+	var live := doc.segment_span_at(object_id, channel, start + 0.000001)
+	return not live.is_empty() \
+		and absf(float(live.get("start", 0.0)) - start) <= 0.001 \
+		and absf(float(live.get("end", 0.0)) - float(selection.get("end", 0.0))) <= 0.001
+
+
+func _live_span_for(selection: Dictionary) -> Dictionary:
+	var start := float(selection.get("start", 0.0))
+	var channel := str(selection.get("channel", ""))
+	if channel == "" and _timeline != null:
+		channel = str(_timeline.channel())
+	return doc.segment_span_at(doc.selected_id, channel, start + 0.000001)
+
+
+func _nearest_assign_segment(object_id: String, channel: String, time: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_distance := INF
+	var best_start := INF
+	for raw in doc.segments_for(object_id, channel):
+		if not raw is Dictionary:
+			continue
+		var record: Dictionary = raw
+		var start := float(record.get("start", 0.0))
+		var end := float(record.get("end", 0.0))
+		var distance := 0.0
+		if time < start:
+			distance = start - time
+		elif time > end:
+			distance = time - end
+		var take := best.is_empty() or distance < best_distance - 0.000001
+		if not take and absf(distance - best_distance) <= 0.000001 \
+				and start < best_start - 0.000001:
+			take = true
+		if take:
+			best = {
+				"object": object_id,
+				"channel": channel,
+				"start": start,
+				"end": end,
+				"kind": "record",
+				"record": record.duplicate(true),
+			}
+			best_distance = distance
+			best_start = start
+	return best
+
+
+func _assign_target_from_span(span: Dictionary, source: String) -> Dictionary:
+	var target := span.duplicate(true)
+	target["ok"] = true
+	target["source"] = source
+	target["reason"] = ""
+	return target
+
+
+## One resolve, one shell update. The Timeline re-runs its installed resolver,
+## so a selection-only boolean can never overwrite the playhead/nearest target.
+func _sync_assign_state() -> void:
+	var target := resolve_assign_target()
+	if _transport_bar != null:
+		_transport_bar.set_assign_enabled(bool(target.get("ok", false)),
+			str(target.get("reason", "")))
+	if _timeline != null:
+		_timeline.refresh_assign_state()
 
 
 ## Real frame/time entry. The frame field wins when both are filled; the time
@@ -1837,6 +1962,8 @@ func _adopt_document(document: Node3D) -> void:
 	doc.selection_changed.connect(_on_document_selection_changed)
 	doc.dirty_changed.connect(_on_document_dirty_changed)
 	doc.history_changed.connect(_on_document_history_changed)
+	if not doc.graph_library_changed.is_connected(_sync_assign_state):
+		doc.graph_library_changed.connect(_sync_assign_state)
 	if not doc.playback_changed.is_connected(_on_document_playback_changed):
 		doc.playback_changed.connect(_on_document_playback_changed)
 	doc.seek(doc.current_time, true)
@@ -2378,6 +2505,7 @@ func _on_timeline_segment_selected(span: Dictionary) -> void:
 ## Reading `can_delete_key()` here is what keeps the Delete action honest.
 func _on_timeline_selection_changed() -> void:
 	_sync_context_state()
+	_sync_assign_state()
 
 
 func _on_timeline_graph_dropped(id: String, span: Dictionary) -> void:
@@ -2385,14 +2513,25 @@ func _on_timeline_graph_dropped(id: String, span: Dictionary) -> void:
 
 
 ## The Scene transport asks; the editor owns the overlay and the document call.
-## Only a real selected segment can be assigned, so the picker refuses to open
-## without one instead of fabricating a span.
-func open_graph_picker() -> void:
-	if _graph_picker_open or _workspace_panel == null or doc == null \
-			or _timeline == null:
-		return
-	if _timeline.selected_span().is_empty():
-		return
+## The picker captures exactly one resolved target when it opens. It refuses
+## without a saved library or a real target, states the exact reason, and never
+## fabricates a span from the selection alone.
+func open_graph_picker() -> bool:
+	if _graph_picker_open:
+		return false
+	if _workspace_panel == null or doc == null or _timeline == null:
+		return false
+	var target := resolve_assign_target()
+	var library_empty: bool = doc.animation_system == null \
+		or doc.animation_system.graphs().is_empty()
+	if library_empty or not bool(target.get("ok", false)):
+		var reason := str(target.get("reason", ""))
+		if reason == "":
+			reason = "No saved graphs. Save one in the Graph Editor."
+		if _overlay != null:
+			_overlay.toast(reason, "triangle-alert", Kit.WARNING)
+		return false
+	_graph_picker_target = target.duplicate(true)
 	_graph_picker_previous_content = _workspace_panel.content()
 	_graph_picker_previous_mode = _workspace_panel.mode()
 	_graph_picker_previous_title = _workspace_panel.state_title()
@@ -2402,6 +2541,7 @@ func open_graph_picker() -> void:
 	_workspace_panel.set_content(picker)
 	picker.call("setup", doc)
 	picker.call("set_picker_mode", true)
+	picker.call("set_apply_enabled", true, "")
 	_graph_picker = picker
 	_graph_picker_open = true
 	if picker.has_signal("graph_selected") \
@@ -2412,6 +2552,7 @@ func open_graph_picker() -> void:
 	_workspace_panel.set_mode(WorkspacePanelScript.Mode.OVERLAY)
 	_scene_workspace.apply_overlay_width(size.x)
 	_sync_context_state()
+	return true
 
 
 ## One cleanup for every close path: header, scrim, Back and a successful
@@ -2420,7 +2561,9 @@ func open_graph_picker() -> void:
 func close_graph_picker() -> void:
 	var picker := _graph_picker
 	_graph_picker = null
+	_graph_picker_target.clear()
 	if not _graph_picker_open and picker == null:
+		_sync_assign_state()
 		return
 	_graph_picker_open = false
 	if picker != null and is_instance_valid(picker):
@@ -2439,11 +2582,15 @@ func close_graph_picker() -> void:
 	_graph_picker_previous_mode = WorkspacePanelScript.Mode.HIDDEN
 	_graph_picker_previous_title = ""
 	_graph_picker_previous_badge = ""
+	_sync_assign_state()
 
 
 func _on_graph_picker_selected(id: String) -> void:
-	var span: Dictionary = _timeline.selected_span() if _timeline != null else {}
-	_apply_saved_graph(id, span)
+	# The target is the one captured at open; a moved playhead or a settled
+	# selection after that must not retarget the apply.
+	if _graph_picker_target.is_empty():
+		return
+	_apply_saved_graph(id, _graph_picker_target.duplicate(true))
 
 
 ## The one assignment path. Document.apply_curve_graph owns the transaction, so

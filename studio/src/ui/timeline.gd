@@ -88,6 +88,7 @@ var _clip_transport_enabled := true
 var _time_button: Button
 var _add_key_button: Button
 var _assign_button: Button
+var _assign_state_resolver: Callable = Callable()
 
 var _transport_panel: PanelContainer
 var _transport_style: StyleBoxFlat
@@ -1686,15 +1687,33 @@ func _refresh_graph_context() -> void:
 		_segment_graph.set_context(doc.selected_id, _selected_channel)
 
 
-## Assign graph needs a selected segment. The editor mirrors library state on top
-## of this with `set_assign_enabled`; this keeps the standalone Timeline honest.
+## The editor installs one resolver so Assign follows the real resolved target
+## (selection, playhead, nearest), not only a selected span. A standalone
+## Timeline with no resolver keeps the span fallback for its own tests.
+func set_assign_state_resolver(resolver: Callable) -> void:
+	_assign_state_resolver = resolver
+	_sync_assign_state()
+
+
+func refresh_assign_state() -> void:
+	_sync_assign_state()
+
+
 func _sync_assign_state() -> void:
 	if _assign_button == null:
 		return
-	var has_span := not _selected_span.is_empty()
-	_assign_button.disabled = not has_span
-	_assign_button.tooltip_text = "Assign graph" if has_span \
-		else "Select a segment first"
+	var enabled := false
+	var reason := "Select a segment first"
+	if _assign_state_resolver.is_valid():
+		var state: Variant = _assign_state_resolver.call()
+		if state is Dictionary:
+			enabled = bool(state.get("ok", false))
+			reason = str(state.get("reason", ""))
+	else:
+		enabled = not _selected_span.is_empty()
+	_assign_button.disabled = not enabled
+	_assign_button.tooltip_text = "Assign graph" if enabled \
+		else (reason if reason != "" else "Select a segment first")
 
 
 func set_assign_enabled(enabled: bool, reason := "") -> void:

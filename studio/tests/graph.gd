@@ -1657,18 +1657,50 @@ func _test_timeline_graph_assignment() -> void:
 
 	_check(editor._timeline.assign_button() != null,
 		"the Scene timeline transport exposes the Assign graph control")
-	_check(editor._timeline.assign_button().disabled,
-		"a missing segment disables Assign graph")
-	_check(editor._timeline.assign_button().tooltip_text
-			== "Select a segment first",
-		"the disabled assign control states the exact reason")
-	var idle_undo: int = (doc._undo_stack as Array).size()
-	editor._timeline.assign_button().pressed.emit()
+	doc.seek(0.0)
+	await get_tree().process_frame
+	var resolved: Dictionary = editor.resolve_assign_target()
+	_check(str(resolved.get("source", "")) == "playhead"
+			and is_equal_approx(float(resolved.get("start", -1.0)), start),
+		"the playhead segment resolves the assign target without a selection")
+	_check(not editor._timeline.assign_button().disabled,
+		"a saved library plus a playhead target enables Assign graph")
+	_check(editor._timeline.assign_button().tooltip_text == "Assign graph",
+		"the enabled assign control names the action")
+	var idle_undo: int = doc.history_size()
+	_check(editor.open_graph_picker(),
+		"the picker opens from the playhead target without a selected span")
 	await get_tree().process_frame
 	_check(editor._workspace_panel.mode()
-			== editor._workspace_panel.Mode.HIDDEN and
-			(doc._undo_stack as Array).size() == idle_undo,
-		"a disabled assign control opens nothing and mutates nothing")
+			== editor._workspace_panel.Mode.OVERLAY and
+			doc.history_size() == idle_undo,
+		"opening the picker alone mutates nothing")
+	editor._workspace_panel.close_button().pressed.emit()
+	await get_tree().process_frame
+
+	# The resolver states the exact reason for each missing precondition.
+	doc.set_selection("")
+	await get_tree().process_frame
+	editor._sync_assign_state()
+	_check(str(editor.resolve_assign_target().get("reason", ""))
+			== "Select an object first."
+			and editor._timeline.assign_button().disabled
+			and editor._timeline.assign_button().tooltip_text
+				== "Select an object first.",
+		"no selected object states the exact resolver reason")
+	doc.set_selection(obj)
+	editor._timeline.set_channel("rotation")
+	await get_tree().process_frame
+	editor._sync_assign_state()
+	_check(str(editor.resolve_assign_target().get("reason", ""))
+			== "The channel has no segments."
+			and editor._timeline.assign_button().disabled
+			and editor._timeline.assign_button().tooltip_text
+				== "The channel has no segments.",
+		"a channel without segments states the exact resolver reason")
+	editor._timeline.set_channel("position")
+	doc.seek(0.0)
+	await get_tree().process_frame
 
 	editor.select_graph_context(obj, "position", {"start": start, "end": end})
 	await get_tree().process_frame
