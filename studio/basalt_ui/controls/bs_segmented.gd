@@ -47,6 +47,31 @@ signal selected(index: int)
         update_minimum_size()
         queue_redraw()
 
+## Optional selected-state colours. The sentinels keep every existing call site
+## on the Basalt accent palette; a shell that wants the Kinema active surface
+## sets them explicitly. `selected_underline` is drawn only when its alpha is
+## positive.
+@export var selected_fill: Color = Color(-1, -1, -1, -1):
+    set(v):
+        selected_fill = v
+        queue_redraw()
+@export var selected_text: Color = Color(-1, -1, -1, -1):
+    set(v):
+        selected_text = v
+        queue_redraw()
+@export var selected_underline: Color = Color(0, 0, 0, 0):
+    set(v):
+        selected_underline = v
+        queue_redraw()
+## Desktop shells may hover; touch shells keep the resting fill so a released
+## segment never carries a stuck gray cell.
+@export var hover_enabled: bool = true:
+    set(v):
+        hover_enabled = v
+        if not hover_enabled:
+            _hover = -1
+        queue_redraw()
+
 ## Optional custom icons, parallel to [member items]. A null entry means none.
 var icons: Array[Texture2D] = []
 
@@ -124,13 +149,16 @@ func _draw() -> void:
             bg = BSTokens.CONTROL_LO
             fg = BSTokens.TEXT_OFF
         elif is_sel:
-            bg = BSTokens.accent
-            fg = BSTokens.on_accent()
-        elif _pressed == i or _hover == i:
+            bg = selected_fill if selected_fill.a >= 0.0 else BSTokens.accent
+            fg = selected_text if selected_text.a >= 0.0 else BSTokens.on_accent()
+        elif hover_enabled and (_pressed == i or _hover == i):
             bg = BSTokens.CONTROL_HI
             fg = BSTokens.TEXT
         draw_rect(r, bg)
         _draw_content(i, r, fs, fg, is_sel)
+        if is_sel and selected_underline.a > 0.0:
+            draw_rect(Rect2(r.position.x, r.end.y - 2.0, r.size.x, 2.0),
+                selected_underline)
 
     # Dividers, except where they would touch the accent block.
     for i in range(1, n):
@@ -193,7 +221,8 @@ func _gui_input(event: InputEvent) -> void:
         queue_redraw()
         accept_event()
     elif event is InputEventMouseMotion:
-        var h := _index_at((event as InputEventMouseMotion).position.x)
+        var h := _index_at((event as InputEventMouseMotion).position.x) \
+            if hover_enabled else -1
         if h != _hover:
             _hover = h
             queue_redraw()

@@ -384,17 +384,16 @@ func _build_transform_section() -> void:
 		head.add_child(key_button)
 		_key_buttons[channel] = key_button
 
-		# One frame around X/Y/Z reads as a vector row. Three separately framed
-		# fields with 4 dp gaps looked like unrelated controls.
+		# One frame around X/Y/Z reads as a vector row. A flow container keeps
+		# three fields across on wide columns and wraps them inside the 240 dp
+		# default tree column instead of squeezing any field below 44 dp.
 		var fields_frame := PanelContainer.new()
 		fields_frame.add_theme_stylebox_override("panel", Kit.flat_style(Kit.SURFACE_2, Kit.R_CONTROL, Kit.CONTROL_BORDER, 1))
 		section.add_child(fields_frame)
-		var fields := HBoxContainer.new()
+		var fields := HFlowContainer.new()
 		fields.add_theme_constant_override("separation", 0)
 		fields_frame.add_child(fields)
 		for i in range(3):
-			if i > 0:
-				fields.add_child(Kit.hsep())
 			var field = NumberFieldScript.new()
 			field.axis = ["X", "Y", "Z"][i]
 			# The axis tint is reserved for the viewport gizmo/compass; the

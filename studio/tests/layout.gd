@@ -153,9 +153,9 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(scene.right_column_docked(),
 		"1280x800 docks the Scene right column")
-	_check(scene.right_column().size.x >= 299.5 and
-		scene.right_column().size.x <= 300.5,
-		"the docked column reserves 300 dp")
+	_check(scene.right_column().size.x >= 239.5 and
+		scene.right_column().size.x <= 240.5,
+		"the docked column reserves 240 dp")
 	_check(scene.stage_mount().size.x >= STAGE_FLOOR,
 		"the docked column leaves a 480 dp stage")
 	_check(editor._workspace_panel.mode() ==

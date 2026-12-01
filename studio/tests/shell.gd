@@ -9,7 +9,8 @@ const PROJECT_TITLE := "Shell suite"
 const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "camera_view",
 	"scene_tree", "inspector", "channel_position", "channel_rotation",
 	"channel_scale", "loop", "snap", "delete_key", "fit", "clip",
-	"prev_segment", "next_segment", "fps", "duration", "frame", "grid", "view"]
+	"prev_segment", "next_segment", "fps", "duration", "frame",
+	"render_preview", "grid", "view"]
 const SettingsPanelScript = preload("res://src/ui/settings_panel.gd")
 const TimelineScript = preload("res://src/ui/timeline.gd")
 
@@ -492,7 +493,7 @@ func _test_one_row_chrome() -> void:
 	Prefs.clear_value("ui.scene.inspector_hidden")
 
 
-## The Scene right column is real estate: hiding both panels releases the 300 dp
+## The Scene right column is real estate: hiding both panels releases the 240 dp
 ## dock and the stage takes it back.
 func _test_right_column_hide() -> void:
 	print("SHELL STEP: right column hide")
@@ -549,7 +550,7 @@ func _is_filled(button: Button) -> bool:
 		return false
 	var style := button.get_theme_stylebox("normal")
 	return style is StyleBoxFlat and \
-		(style as StyleBoxFlat).bg_color.is_equal_approx(Kit.FOCUS)
+		(style as StyleBoxFlat).bg_color.is_equal_approx(Kit.SURFACE_ACTIVE)
 
 
 func _test_context_bar_overflow_and_icons() -> void:
@@ -922,8 +923,8 @@ func _test_shell_anatomy_and_panels() -> void:
 	await get_tree().process_frame
 	_check(editor._scene_workspace.right_column().visible,
 		"1280 dp shows the Scene right column")
-	_check(absf(editor._scene_workspace.right_column().size.x - 300.0) <= 1.0,
-		"the docked right column reserves 300 dp")
+	_check(absf(editor._scene_workspace.right_column().size.x - 240.0) <= 1.0,
+		"the docked right column reserves 240 dp")
 	_check(editor._outliner_panel.get_parent() == editor._scene_workspace.right_column(),
 		"the outliner wrapper docks in the right column")
 	_check(editor._inspector_panel.get_parent() == editor._scene_workspace.right_column(),

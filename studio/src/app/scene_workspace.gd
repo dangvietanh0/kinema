@@ -15,7 +15,11 @@ signal timeline_collapse_requested
 ## the state into the top tool strip and the persisted preference.
 signal panel_hidden_changed(id: String, hidden: bool)
 
-const RIGHT_COLUMN_WIDTH := 300.0
+const COLUMN_DEFAULT := 240.0
+const COLUMN_MIN := 180.0
+const COLUMN_MAX_FRACTION := 0.40
+const COLUMN_SPLITTER_WIDTH := 44.0
+const COLUMN_RESET_MSEC := 400
 const SHORT_MAX_HEIGHT := 520.0
 const BAND_MIN := 120.0
 const BAND_MAX := 180.0
@@ -27,6 +31,13 @@ const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd
 var _body: HBoxContainer
 var _stage_mount: Control
 var _right_column: VBoxContainer
+var _column_splitter: Control
+var _column_width := COLUMN_DEFAULT
+var _column_dragging := false
+var _column_drag_start_x := 0.0
+var _column_drag_start_width := COLUMN_DEFAULT
+var _column_last_press_msec := -100000
+var _column_last_press_x := -100000.0
 var _outliner_panel: PanelContainer
 var _inspector_panel: PanelContainer
 var _drawer_scrim: ColorRect
@@ -45,6 +56,7 @@ var _inspector_hidden := false
 func _ready() -> void:
 	_bind()
 	_style_chrome()
+	_restore_column_width()
 	_apply_geometry()
 	if not resized.is_connected(_apply_geometry):
 		resized.connect(_apply_geometry)
@@ -56,6 +68,7 @@ func _bind() -> void:
 	_body = get_node_or_null("%Body") as HBoxContainer
 	_stage_mount = get_node_or_null("%StageMount") as Control
 	_right_column = get_node_or_null("%RightColumn") as VBoxContainer
+	_column_splitter = get_node_or_null("%ColumnSplitter") as Control
 	_outliner_panel = get_node_or_null("%OutlinerPanel") as PanelContainer
 	_inspector_panel = get_node_or_null("%InspectorPanel") as PanelContainer
 	_drawer_scrim = get_node_or_null("%DrawerScrim") as ColorRect
@@ -71,6 +84,11 @@ func _bind() -> void:
 			_drawer_scrim.gui_input.connect(_on_scrim_input)
 	if _timeline_mount != null:
 		_timeline_mount.clip_contents = true
+	if _column_splitter != null:
+		_column_splitter.mouse_filter = Control.MOUSE_FILTER_STOP
+		_column_splitter.mouse_default_cursor_shape = Control.CURSOR_HSIZE
+		if not _column_splitter.gui_input.is_connected(_on_splitter_input):
+			_column_splitter.gui_input.connect(_on_splitter_input)
 
 
 func _style_chrome() -> void:
@@ -82,6 +100,20 @@ func _style_chrome() -> void:
 			continue
 		panel.add_theme_stylebox_override(
 			"panel", Kit.flat_style(Kit.SURFACE, 0, Color(0, 0, 0, 0), 0))
+	if _column_splitter != null and _column_splitter.get_node_or_null("Line") == null:
+		var line := ColorRect.new()
+		line.name = "Line"
+		line.color = Kit.BORDER
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		line.anchor_left = 0.5
+		line.anchor_right = 0.5
+		line.anchor_top = 0.0
+		line.anchor_bottom = 1.0
+		line.offset_left = -6.0
+		line.offset_right = 6.0
+		line.offset_top = 0.0
+		line.offset_bottom = 0.0
+		_column_splitter.add_child(line)
 
 
 # -------------------------------------------------------------------------
@@ -102,6 +134,24 @@ func right_column() -> VBoxContainer:
 
 func right_column_docked() -> bool:
 	return _right_column_docked
+
+
+## The live width of the docked Scene column. A hidden column reserves nothing.
+func column_width() -> float:
+	return _effective_column_width()
+
+
+func column_splitter() -> Control:
+	return _column_splitter
+
+
+## Explicit sets and drag releases persist. The drag preview goes through
+## `_preview_column_width()` so moving the splitter never spams Prefs.
+func set_column_width(value: float, persist := true) -> void:
+	_column_width = _clamp_column_width(value)
+	_apply_right_column()
+	if persist:
+		Prefs.set_value("ui.scene.column_width", _column_width)
 
 
 func timeline_mount() -> Control:
@@ -224,6 +274,7 @@ func _apply_geometry() -> void:
 		_drawer_scrim.visible = drawer
 		_drawer_scrim.offset_top = 0.0
 		_drawer_scrim.offset_bottom = 0.0
+	_apply_right_column()
 
 
 func _on_scrim_input(event: InputEvent) -> void:
@@ -257,11 +308,99 @@ func _apply_right_column() -> void:
 	var column_visible := _right_column_docked \
 		and not (_outliner_hidden and _inspector_hidden)
 	_right_column.visible = column_visible
-	_right_column.custom_minimum_size.x = RIGHT_COLUMN_WIDTH if column_visible else 0.0
+	_right_column.custom_minimum_size.x = _effective_column_width()
+	if _column_splitter != null:
+		_column_splitter.custom_minimum_size.x = COLUMN_SPLITTER_WIDTH
+		_column_splitter.visible = column_visible
 	for id in ["outliner", "inspector"]:
 		var wrapper := _wrapper(id)
 		if wrapper != null:
 			wrapper.visible = not panel_hidden(id)
+
+
+func _effective_column_width() -> float:
+	if not _right_column_docked \
+			or (_outliner_hidden and _inspector_hidden):
+		return 0.0
+	return _clamp_column_width(_column_width)
+
+
+## 180 dp is the floor at every size. The ceiling follows the real body, not a
+## window constant, so a splitter drag and a later resize agree.
+func _clamp_column_width(value: float) -> float:
+	var max_width := maxf(COLUMN_MIN, value)
+	if _body != null and _body.size.x > 1.0:
+		max_width = maxf(COLUMN_MIN, _body.size.x * COLUMN_MAX_FRACTION)
+	return clampf(value, COLUMN_MIN, max_width)
+
+
+func _restore_column_width() -> void:
+	_column_width = maxf(COLUMN_MIN,
+		float(Prefs.get_value("ui.scene.column_width", COLUMN_DEFAULT)))
+
+
+func _preview_column_width(value: float) -> void:
+	_column_width = _clamp_column_width(value)
+	_apply_right_column()
+
+
+func _on_splitter_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mouse := event as InputEventMouseButton
+		if mouse.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mouse.pressed:
+			_begin_column_drag(mouse.global_position.x)
+		else:
+			_end_column_drag()
+	elif event is InputEventMouseMotion and _column_dragging:
+		_drag_column_to((event as InputEventMouseMotion).global_position.x)
+	elif event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		var touch_base := 0.0
+		if _column_splitter != null:
+			touch_base = _column_splitter.get_global_position().x
+		if touch.pressed:
+			_begin_column_drag(touch_base + touch.position.x)
+		else:
+			_end_column_drag()
+	elif event is InputEventScreenDrag and _column_dragging:
+		var drag := event as InputEventScreenDrag
+		var drag_base := 0.0
+		if _column_splitter != null:
+			drag_base = _column_splitter.get_global_position().x
+		_drag_column_to(drag_base + drag.position.x)
+
+
+func _begin_column_drag(global_x: float) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _column_last_press_msec <= COLUMN_RESET_MSEC \
+			and absf(global_x - _column_last_press_x) <= COLUMN_SPLITTER_WIDTH:
+		_column_last_press_msec = -100000
+		_column_dragging = false
+		set_column_width(COLUMN_DEFAULT)
+		return
+	_column_last_press_msec = now
+	_column_last_press_x = global_x
+	_column_dragging = true
+	_column_drag_start_x = global_x
+	_column_drag_start_width = _effective_column_width()
+	if _column_drag_start_width <= 0.0:
+		_column_drag_start_width = _column_width
+
+
+func _drag_column_to(global_x: float) -> void:
+	if not _column_dragging:
+		return
+	var delta := global_x - _column_drag_start_x
+	_preview_column_width(_column_drag_start_width - delta)
+
+
+func _end_column_drag() -> void:
+	if not _column_dragging:
+		return
+	_column_dragging = false
+	Prefs.set_value("ui.scene.column_width", _column_width)
 
 
 func _wrapper(id: String) -> PanelContainer:

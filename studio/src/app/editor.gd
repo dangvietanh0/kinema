@@ -67,7 +67,6 @@ const SHORT_MAX_HEIGHT := 520.0
 ## The Scene right column docks at this width; below it the scene tree and the
 ## inspector share the floating overlay host.
 const RIGHT_COLUMN_MIN_WIDTH := 1024.0
-const RIGHT_COLUMN_WIDTH := 300.0
 
 ## Material swatches are a graphite ramp. The hex field still accepts any
 ## colour, but the default palette never pulls the workbench off-message.
@@ -235,6 +234,11 @@ func _ready() -> void:
 	theme = Kit.theme
 	_bind_shell()
 	_host_context_bar()
+	var touch := DisplayServer.is_touchscreen_available()
+	if _context_bar != null:
+		_context_bar.set_touch_mode(touch)
+	if _workspace_bar != null:
+		_workspace_bar.set_touch_mode(touch)
 	_build_body()
 	_build_transport_bar()
 	_build_instrumentation()
@@ -401,8 +405,6 @@ func _build_body() -> void:
 	# real viewport host, now owned by StageHost.
 	_viewport_host = _stage_host.view_host()
 	_view.set_tool(_tool)
-	_view.quick_render_requested.connect(_enter_render_mode)
-	_view.performance_requested.connect(_toggle_performance_overlay)
 	_view.grid_changed.connect(_on_view_grid_changed)
 	_view.look_through_exited.connect(_on_view_look_through_exited)
 
@@ -821,6 +823,8 @@ func _context_actions(id: String) -> Array:
 				_act("fps", "Frame rate", "", 58, true, false, 64.0),
 				_act("duration", "Clip duration", "", 57, true, false, 88.0),
 				_act("frame", "Frame selection", "focus", 20),
+				_act("render_preview", "Realtime render preview",
+					"clapperboard", 15, false, true),
 				_act("grid", "Grid", "grid-3x3", 10, false, true),
 				_act("view", "View", "orbit", 5),
 			]
@@ -921,6 +925,7 @@ func _sync_context_state() -> void:
 	_context_bar.set_action_active("speed", graph_tab == "speed")
 	if _view != null:
 		_context_bar.set_action_active("grid", _view.grid_enabled())
+	_context_bar.set_action_active("render_preview", _render_mode)
 	var panel_mode: int = _workspace_panel.mode() if _workspace_panel != null \
 		else WorkspacePanelScript.Mode.HIDDEN
 	var panel_overlay: bool = panel_mode == WorkspacePanelScript.Mode.OVERLAY
@@ -1042,6 +1047,8 @@ func _on_context_action(id: String) -> void:
 			_toggle_scene_panel("inspector")
 		"frame":
 			_focus_selection()
+		"render_preview":
+			set_render_preview(not _render_mode)
 		"grid":
 			if _view != null:
 				_view.toggle_grid()
@@ -2182,7 +2189,7 @@ func _apply_perf_preferences() -> void:
 	var overlay_mode := str(Prefs.get_value("performance.overlay", "compact"))
 	var show_fps := bool(Prefs.get_value("editor.show_fps", true))
 	if _view != null:
-		_view.set_fps_chip_visible(show_fps and overlay_mode != "off")
+		_view.set_fps_visible(show_fps and overlay_mode != "off")
 	if _perf_overlay != null:
 		_perf_overlay.set_frame_graph(bool(Prefs.get_value("performance.frame_graph", false)))
 		if overlay_mode == "full":
@@ -2193,7 +2200,11 @@ func _apply_perf_preferences() -> void:
 
 func _on_perf_sample(sample: Dictionary) -> void:
 	if _view != null:
-		_view.set_fps_value(float(sample.get("fps", -1.0)), float(sample.get("frame_ms", -1.0)))
+		# Perf already emits at 4 Hz; forcing keeps the passive label in step
+		# with the timer that produced the sample.
+		_view.set_fps_value(
+			float(sample.get("fps", -1.0)),
+			float(sample.get("frame_ms", -1.0)), true)
 	if _perf_overlay != null and _perf_overlay.visible:
 		var objects := 0 if doc == null else doc.objects.size()
 		var preview: Vector2i = _view.preview_size() if _view != null else Vector2i.ZERO
@@ -2766,7 +2777,7 @@ func _apply_shell() -> void:
 	if _render_float != null:
 		_render_float.visible = _render_float.is_open() and scene
 	_timeline.set_available_width(maxf(
-		size.x - (RIGHT_COLUMN_WIDTH
+		size.x - (_scene_workspace.column_width()
 			if docked and _scene_workspace.right_column_visible() else 0.0), 320.0))
 	_refresh_chrome_values()
 
@@ -3850,6 +3861,20 @@ func _camera_target_valid(camera_id: String) -> bool:
 func is_look_through() -> bool:
 	return _look_through
 
+## The Scene toolbar's realtime-render toggle. It is the one user path into
+## and out of render mode; the old floating HUD buttons are gone.
+func set_render_preview(enabled: bool) -> void:
+	if enabled:
+		_enter_render_mode()
+	else:
+		_exit_render_mode()
+	_sync_context_state()
+
+
+func render_preview_active() -> bool:
+	return _render_mode
+
+
 ## Quick render is the review loop: the editor becomes a live, full-quality
 ## playback surface instead of showing a static capture of the current frame.
 ## Nothing is captured here; the renderer keeps drawing the document in real
@@ -3882,6 +3907,7 @@ func _enter_render_mode() -> void:
 	doc.seek(0.0, true)
 	doc.play()
 	_sync_render_hud()
+	_sync_context_state()
 
 
 func _exit_render_mode() -> void:
@@ -3903,6 +3929,7 @@ func _exit_render_mode() -> void:
 	_restore_render_chrome()
 	_apply_shell()
 	_sync_render_hud()
+	_sync_context_state()
 
 
 func _toggle_render_playback() -> void:

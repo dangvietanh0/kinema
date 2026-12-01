@@ -66,7 +66,7 @@ func _ready() -> void:
 
 	_edit = LineEdit.new()
 	_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_edit.custom_minimum_size = Vector2(40, Kit.FIELD)
+	_edit.custom_minimum_size = Vector2(44, Kit.FIELD)
 	_edit.add_theme_font_override("font", Kit.font_regular)
 	_edit.add_theme_font_size_override("font_size", Kit.TYPE_EMPHASIS)
 	_edit.add_theme_color_override("font_color", Kit.TEXT)

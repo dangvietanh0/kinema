@@ -15,14 +15,17 @@ const HEIGHT_DESKTOP := 32
 const PAD := 4
 const GAP := 4
 const DEFAULT_TEXT_WIDTH := 96.0
+const ACTIVE_UNDERLINE := 2
 
 var _layout_mode := "studio"
 var _available_width := -1.0
+var _touch_mode := false
 var _actions: Array = []
 var _row: HBoxContainer
 var _more_button: Button
 var _popup: PopupMenu
 var _buttons: Dictionary = {}
+var _active: Dictionary = {}
 var _items: Array = []
 var _hidden_order: Array[String] = []
 
@@ -60,6 +63,7 @@ func _ensure_built() -> void:
 	_more_button.set_meta("action_icon", "ellipsis-vertical")
 	_more_button.set_meta("is_text", false)
 	_more_button.tooltip_text = "More actions"
+	_more_button.focus_mode = Control.FOCUS_NONE
 	_more_button.visible = false
 	if not _more_button.pressed.is_connected(_show_more):
 		_more_button.pressed.connect(_show_more)
@@ -84,6 +88,13 @@ func set_available_width(value: float) -> void:
 	_apply_overflow()
 
 
+## Touch devices suppress the desktop hover cell. The mode is public so the
+## editor can set it from the display capabilities and tests can switch it.
+func set_touch_mode(enabled: bool) -> void:
+	_touch_mode = enabled
+	_apply_all_button_styles()
+
+
 func set_actions(actions: Array) -> void:
 	_actions.clear()
 	for action in actions:
@@ -106,31 +117,30 @@ func set_action_enabled(id: String, enabled: bool, reason := "") -> void:
 	button.tooltip_text = reason if (not enabled and reason != "") else _button_label(button)
 
 
+## Active is a filled surface with a bright underline, never an inverted white
+## cell. Every state that can show while the toggle is on carries the same
+## treatment so `hover_pressed` can never flash gray.
 func set_action_active(id: String, active: bool) -> void:
+	_active[id] = active
 	var button: Button = _buttons.get(id, null)
 	if button == null:
 		return
 	button.set_pressed_no_signal(active and button.toggle_mode)
-	if active:
-		button.add_theme_stylebox_override("normal", Kit.flat_style(
-			Kit.FOCUS, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
-		button.add_theme_stylebox_override("hover", Kit.flat_style(
-			Kit.FOCUS.lightened(0.08), Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
-		button.add_theme_color_override("font_color", Color(0, 0, 0))
-		button.add_theme_color_override("font_hover_color", Color(0, 0, 0))
-		button.add_theme_color_override("font_pressed_color", Color(0, 0, 0))
-		button.add_theme_color_override("icon_normal_color", Color(0, 0, 0))
-		button.add_theme_color_override("icon_hover_color", Color(0, 0, 0))
-		button.add_theme_color_override("icon_pressed_color", Color(0, 0, 0))
-	else:
-		button.remove_theme_stylebox_override("normal")
-		button.remove_theme_stylebox_override("hover")
-		button.remove_theme_color_override("font_color")
-		button.remove_theme_color_override("font_hover_color")
-		button.remove_theme_color_override("font_pressed_color")
-		button.remove_theme_color_override("icon_normal_color")
-		button.remove_theme_color_override("icon_hover_color")
-		button.remove_theme_color_override("icon_pressed_color")
+	_refresh_button_style(id)
+
+
+func button_style(id: String, state: String) -> StyleBoxFlat:
+	var button: Button = _buttons.get(id, null)
+	if button == null:
+		return null
+	return button.get_theme_stylebox(state) as StyleBoxFlat
+
+
+func button_focus_mode(id: String) -> Control.FocusMode:
+	var button: Button = _buttons.get(id, null)
+	if button == null:
+		return Control.FOCUS_NONE
+	return button.focus_mode
 
 
 func action_button(id: String) -> Button:
@@ -214,6 +224,7 @@ func _make_button(action: Dictionary) -> Button:
 		if trailing_icon != "":
 			button.icon = Kit.combined_icon_texture([icon_name, trailing_icon])
 	button.toggle_mode = toggle
+	button.focus_mode = Control.FOCUS_NONE
 	button.set_meta("action_id", id)
 	button.set_meta("action_icon", icon_name)
 	button.set_meta("trailing_icon", trailing_icon)
@@ -253,6 +264,50 @@ func _apply_mode() -> void:
 	if _row != null:
 		_row.add_theme_constant_override("separation", GAP)
 	_apply_overflow()
+	_apply_all_button_styles()
+
+
+func _apply_all_button_styles() -> void:
+	for id in _buttons.keys():
+		_refresh_button_style(str(id))
+
+
+func _refresh_button_style(id: String) -> void:
+	var button: Button = _buttons.get(id, null)
+	if button == null:
+		return
+	for state in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
+		button.remove_theme_stylebox_override(state)
+	for key in ["font_color", "font_hover_color", "font_pressed_color",
+			"font_hover_pressed_color", "icon_normal_color", "icon_hover_color",
+			"icon_pressed_color", "icon_hover_pressed_color"]:
+		button.remove_theme_color_override(key)
+	button.focus_mode = Control.FOCUS_NONE
+	if bool(_active.get(id, false)):
+		var active_style := _active_style()
+		for state in ["normal", "hover", "pressed", "hover_pressed"]:
+			button.add_theme_stylebox_override(state, active_style.duplicate())
+		for key in ["font_color", "font_hover_color", "font_pressed_color",
+				"font_hover_pressed_color"]:
+			button.add_theme_color_override(key, Kit.TEXT)
+		for key in ["icon_normal_color", "icon_hover_color", "icon_pressed_color",
+				"icon_hover_pressed_color"]:
+			button.add_theme_color_override(key, Kit.TEXT)
+	elif _touch_mode:
+		var normal := button.get_theme_stylebox("normal")
+		if normal != null:
+			button.add_theme_stylebox_override("hover", normal.duplicate())
+		var pressed := button.get_theme_stylebox("pressed")
+		if pressed != null:
+			button.add_theme_stylebox_override("hover_pressed", pressed.duplicate())
+
+
+func _active_style() -> StyleBoxFlat:
+	var style := Kit.flat_style(
+		Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	style.border_color = Kit.FOCUS_BRIGHT
+	style.border_width_bottom = ACTIVE_UNDERLINE
+	return style
 
 
 func _apply_overflow() -> void:

@@ -924,9 +924,10 @@ func _ready() -> void:
 	_check(editor._outliner_panel.get_parent() == editor._scene_workspace.right_column()
 		and editor._inspector_panel.get_parent() == editor._scene_workspace.right_column(),
 		"the docked column owns the one outliner and inspector")
-	_check(editor._scene_workspace.right_column().custom_minimum_size.x >= 299.5,
-		"the docked column reserves 300 dp")
-	_check(editor._stage_host.size.x <= editor.size.x - 299.0,
+	_check(editor._scene_workspace.right_column().custom_minimum_size.x >= 239.5
+		and editor._scene_workspace.right_column().custom_minimum_size.x <= 240.5,
+		"the docked column reserves 240 dp")
+	_check(editor._stage_host.size.x <= editor.size.x - 239.0,
 		"the docked column takes real width from the stage")
 
 	var scene_outliner = editor._outliner
@@ -1642,8 +1643,11 @@ func _ready() -> void:
 		"the narrow shell reserves no panel width")
 	_check(editor._stage_host.size.x >= 300.0, "narrow studio stage keeps a usable width")
 	var view_rect: Rect2 = editor._view.get_global_rect()
-	var hud_rect: Rect2 = editor._view._quick_render_button.get_global_rect()
-	_check(view_rect.encloses(hud_rect), "narrow studio HUD stays inside the viewport")
+	var fps_label: Label = editor._view.fps_label()
+	_check(fps_label != null and view_rect.encloses(fps_label.get_global_rect()),
+		"narrow studio FPS label stays inside the viewport")
+	_check(fps_label != null and fps_label.mouse_filter == Control.MOUSE_FILTER_IGNORE,
+		"narrow studio FPS label has no hit target")
 	editor._toggle_scene_panel("scene")
 	for _i in 4:
 		await get_tree().process_frame
@@ -2590,18 +2594,27 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(not draft_view.is_draft_active(), "draft quality releases after idle")
 	_check(draft_view._viewport.msaa_3d == Gfx.MSAA_MODES[Gfx.msaa], "full MSAA returns after the draft pass")
-	_check(draft_view.quick_render_requested.is_connected(editor._enter_render_mode), "quick render HUD is wired to the live render mode")
+	_check(not draft_view.has_signal("quick_render_requested"),
+		"the render preview left the floating HUD")
 	draft_view.set_draft_quality(draft_pref)
 
 	print("SMOKE STEP: real-time render mode")
 	var render_view = editor._view
-	_check(render_view._quick_render_button != null, "quick render HUD control exists")
-	_check(render_view._quick_render_button.custom_minimum_size == Vector2(44, 44), "quick render HUD control is a 44 dp square")
-	_check(render_view._fps_chip.custom_minimum_size.y >= 44.0, "FPS chip keeps a 44 dp height")
-	# Frame and Grid moved from the old view header into the Scene context row.
+	# The render toggle moved from the floating HUD into the Scene toolbar.
+	editor.close_render_float()
+	editor.close_rig_float()
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	await get_tree().process_frame
+	var render_preview_action: Button = editor._context_bar.action_button("render_preview")
+	_check(render_preview_action != null,
+		"the Scene toolbar owns the real-time render toggle")
+	if render_preview_action != null:
+		_check(render_preview_action.custom_minimum_size.y >= 44.0,
+			"the render toggle keeps a 44 dp target")
+	_check(render_view.fps_label() != null,
+		"the passive FPS label replaced the HUD chips")
+	# Frame and Grid moved from the old view header into the Scene context row.
 	var render_frame_action: Button = editor._context_bar.action_button("frame")
 	var render_grid_action: Button = editor._context_bar.action_button("grid")
 	_check(render_frame_action != null and render_frame_action.custom_minimum_size.y >= 44.0,
@@ -2663,14 +2676,24 @@ func _ready() -> void:
 
 	print("SMOKE STEP: performance readout")
 	var perf_view = editor._view
-	_check(perf_view._fps_chip != null, "FPS chip exists")
-	_check(perf_view._fps_chip.custom_minimum_size.x >= 44.0, "FPS chip has a 44 dp target")
-	perf_view.set_fps_value(60.0, 16.6)
-	_check(perf_view._fps_chip.text.contains("60"), "FPS chip shows the real sample")
+	var perf_fps_label: Label = perf_view.fps_label()
+	_check(perf_fps_label != null, "the passive FPS label exists")
+	_check(perf_fps_label != null and perf_fps_label.focus_mode == Control.FOCUS_NONE,
+		"the passive FPS label never takes focus")
+	perf_view.set_fps_value(60.0, 16.6, true)
+	_check(perf_fps_label != null and perf_fps_label.text.contains("60"),
+		"the passive FPS label shows the real sample")
 	_check(Perf.sample_updated.is_connected(Callable(editor, "_on_perf_sample")), "perf samples drive the editor")
-	perf_view.performance_requested.emit()
+	# The detailed overlay still opens from the project menu, not from a HUD chip.
+	editor._open_project_menu(editor._workspace_bar.action_button("menu"))
 	await get_tree().process_frame
-	_check(editor._perf_overlay != null and editor._perf_overlay.visible, "FPS chip opens the performance overlay")
+	var perf_row: Button = editor._project_menu.row_button("performance")
+	_check(perf_row != null, "the project menu carries the performance overlay")
+	if perf_row != null:
+		perf_row.pressed.emit()
+		await get_tree().process_frame
+		_check(editor._perf_overlay != null and editor._perf_overlay.visible,
+			"the project menu opens the performance overlay")
 	editor._perf_overlay.set_sample({
 		"fps": 60.0, "frame_ms": 16.6, "draw_calls": 42, "primitives": 1200,
 		"preview_scale": 1.0, "samples": [16.6, 16.6, 16.6],
