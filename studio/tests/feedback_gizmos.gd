@@ -59,6 +59,7 @@ func _ready() -> void:
 	await _test_camera_helper()
 	await _test_directional_helper()
 	await _test_omni_helper()
+	await _test_origin_pick_depth()
 	await _test_common_contract()
 	await _test_visibility()
 	await _test_light_sheet()
@@ -237,6 +238,21 @@ func _test_camera_helper() -> void:
 	var near_depth: float = _view.camera_near_depth(_cam_id)
 	_check(near_depth > 0.02 and near_depth < far_depth,
 		"the near-plane depth sits between the lens and the far display depth")
+	# At the closest orbit zoom the near plane must stay in front of the fixed
+	# 0.24 m lens offset, or the lens-to-near edges fold backwards.
+	var saved_distance: float = _view.distance
+	_view.distance = 0.9
+	_view._apply_orbit_camera()
+	await _refresh()
+	var close_near: float = _view.camera_near_depth(_cam_id)
+	var close_far: float = _view.camera_display_depth(_cam_id)
+	_check(close_near > 0.24,
+		"the near plane stays in front of the lens at the closest zoom")
+	_check(close_near < close_far,
+		"the near plane stays behind the far display plane at the closest zoom")
+	_view.distance = saved_distance
+	_view._apply_orbit_camera()
+	await _refresh()
 	var near_corners: Array = _view.frustum_corners(fov, aspect, near_depth)
 	var far_corners: Array = _view.frustum_corners(fov, aspect, far_depth)
 	_check(_corners_present(near_corners, xform, segments),
@@ -383,6 +399,11 @@ func _test_directional_helper() -> void:
 	_check(up_end.is_finite() and (up_end - origin).normalized().distance_to(
 		(-_doc.nodes.get(_light_id).global_transform.basis.z).normalized()) <= 0.01,
 		"the upward arrow stays finite and follows the real -Z direction")
+	# The endpoint clamp is an on-screen bound, not just a world length: at the
+	# normal 10 m orbit an upward shaft must not end beyond the stage frame.
+	var stage_frame := Rect2(24.0, 24.0, 915.0 - 48.0, 412.0 - 48.0)
+	_check(stage_frame.has_point(_screen(up_end)),
+		"the arrow endpoint stays inside the viewport at the normal orbit distance")
 
 	# A visible ring/spoke/shaft is a hittable line.
 	await _only_visible([_light_id])
@@ -517,9 +538,114 @@ func _test_omni_helper() -> void:
 	_check(_view.marker_helper_segments(_omni_id).size() == _view.omni_helper_segments(_omni_id).size(),
 		"the marker dispatch uses the omni helper geometry")
 
+	# Zoom the editor camera inside the real range sphere. The great circles
+	# must draw their visible arcs; one behind-camera sample may not erase a
+	# whole ring.
+	var saved_target: Vector3 = _view.target
+	var saved_distance: float = _view.distance
+	_view.target = center
+	_view.distance = 1.5
+	_view._apply_orbit_camera()
+	await _refresh()
+	var inside: Array = _view.omni_helper_segments(_omni_id)
+	var arcs := 0
+	for poly in inside:
+		if (poly as PackedVector2Array).size() >= 3:
+			arcs += 1
+	_check(arcs >= 3,
+		"the omni great circles still draw visible arcs with the camera inside the range sphere")
+	var front_sample := Vector3.INF
+	for index in range(48):
+		var angle := TAU * float(index) / 48.0
+		var world := center + Vector3(cos(angle) * radius, sin(angle) * radius, 0.0)
+		if not _view._camera.is_position_behind(world):
+			front_sample = world
+			break
+	_check(front_sample != Vector3.INF
+			and _point_on_segments(_screen(front_sample), inside, POINT_EPS),
+		"a visible point on the range sphere is still drawn from inside the sphere")
+	_check(_all_finite(inside), "the omni helper stays finite with the camera inside the range sphere")
+	_view.target = saved_target
+	_view.distance = saved_distance
+	_view._apply_orbit_camera()
+	await _refresh()
+
 
 # -------------------------------------------------------------------------
-# 4. Common visual contract and compatibility
+# 4. Origin pick depth
+# -------------------------------------------------------------------------
+
+func _test_origin_pick_depth() -> void:
+	print("FEEDBACK GIZMOS STEP: origin pick depth")
+	if not _has(_view, "_marker_origin_hit"):
+		_check(false, "EditorView exposes _marker_origin_hit()")
+		return
+	var light_node: Node3D = _doc.nodes.get(_light_id)
+	if light_node == null:
+		_check(false, "the directional light node exists for the origin pick test")
+		return
+	var origin := light_node.global_position
+	var origin_screen := _screen(origin)
+	var camera: Camera3D = _view._camera
+	var toward_light := (origin - camera.global_position).normalized()
+	var cube_at := camera.global_position + toward_light * 4.0
+	var cube_id: String = _doc.add_primitive("box", cube_at)
+	_doc.set_object_transform(cube_id, cube_at, Quaternion.IDENTITY, Vector3(2.0, 2.0, 2.0), false)
+	await _refresh()
+	_check(_doc.get_object_aabb(cube_id).size.length() > 0.002,
+		"the occlusion test mesh has real bounds")
+	_view._pick(origin_screen)
+	_check(_doc.selected_id == cube_id,
+		"a nearer mesh beats an origin marker inside the 26 px target")
+	_doc.delete_object(cube_id)
+	await _refresh()
+
+	# A marker hidden by update_marker_scales() is not an origin target.
+	var omni_node: Node3D = _doc.nodes.get(_omni_id)
+	var marker := omni_node.get_node_or_null("Marker") as Node3D
+	if marker != null:
+		marker.visible = true
+		var origin_point := _screen(omni_node.global_position)
+		_check(_view._marker_origin_hit(origin_point) == _omni_id,
+			"a visible marker origin is pickable")
+		# Probe inside the 26 px target but away from every projected helper
+		# line, so only the marker origin can claim the tap.
+		var probe := Vector2.INF
+		for ring_index in range(6):
+			for step in range(24):
+				var angle := TAU * float(step) / 24.0
+				var candidate := origin_point + Vector2(cos(angle), sin(angle)) * (14.0 + float(ring_index) * 2.0)
+				if candidate.distance_to(origin_point) < 26.0 \
+						and _view._marker_overlay_distance(_omni_id, candidate) > 12.0:
+					probe = candidate
+					break
+			if probe != Vector2.INF:
+				break
+		_check(probe != Vector2.INF, "the origin target has space away from helper lines")
+		if probe != Vector2.INF:
+			_check(_view._marker_origin_hit(probe) == _omni_id,
+				"a visible marker origin wins inside its 26 px target")
+			# Isolate the omni so a neighbouring helper line cannot stand in
+			# for the hidden marker's origin target.
+			await _only_visible([_omni_id])
+			marker.visible = false
+			_check(_view._marker_origin_hit(probe) == "",
+				"a hidden marker origin is not pickable")
+			_view._pick(probe)
+			_check(_doc.selected_id != _omni_id,
+				"a hidden marker is not selected by normal picking")
+			_check(_view.pick_marker_overlay(probe) != _omni_id,
+				"a hidden marker is not selected by overlay picking")
+			marker.visible = true
+		for entry in _doc.objects:
+			_doc.set_object_visible(str(entry.get("id", "")), true)
+	else:
+		_check(false, "the omni marker body exists")
+	await _refresh()
+
+
+# -------------------------------------------------------------------------
+# 5. Common visual contract and compatibility
 # -------------------------------------------------------------------------
 
 func _test_common_contract() -> void:

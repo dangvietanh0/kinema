@@ -1130,6 +1130,11 @@ func _marker_origin_hit(point: Vector2) -> String:
 		var node: Node3D = doc.nodes.get(id)
 		if node == null or not node.visible:
 			continue
+		# update_marker_scales() hides a locator that is too close to the editor
+		# camera; a hidden marker must not keep a live 26 px pick target.
+		var marker := node.get_node_or_null("Marker") as Node3D
+		if marker != null and not marker.visible:
+			continue
 		if _camera.is_position_behind(node.global_position):
 			continue
 		var screen := _to_ui(_camera.unproject_position(node.global_position))
@@ -1139,6 +1144,35 @@ func _marker_origin_hit(point: Vector2) -> String:
 		if depth < best_depth:
 			best_depth = depth
 			best = id
+	# The origin target beats a helper line crossing it, but not a mesh that is
+	# actually nearer to the camera at the same screen point.
+	if best != "" and _nearest_mesh_depth(point) < best_depth:
+		return ""
+	return best
+
+## Nearest visible mesh whose projected AABB contains `point`. This mirrors the
+## mesh branch of `_pick()` so an origin target cannot punch through geometry
+## that is in front of it.
+func _nearest_mesh_depth(point: Vector2) -> float:
+	if doc == null or _camera == null:
+		return INF
+	var best := INF
+	for obj in doc.objects:
+		var kind := str(obj.get("kind", "mesh"))
+		if kind == "camera" or kind == "light" or kind == "empty":
+			continue
+		var id := str(obj.get("id", ""))
+		if id == "" or not bool(obj.get("visible", true)):
+			continue
+		var node: Node3D = doc.nodes.get(id)
+		if node == null or not node.visible:
+			continue
+		var aabb: AABB = doc.get_object_aabb(id)
+		if aabb.size.length() <= 0.002:
+			continue
+		var rect := _project_aabb_rect(aabb)
+		if rect.has_area() and rect.grow(5.0).has_point(point):
+			best = minf(best, _camera.global_position.distance_to(aabb.get_center()))
 	return best
 
 func _pick(point: Vector2) -> void:
@@ -1177,11 +1211,6 @@ func _pick(point: Vector2) -> void:
 			if overlay_distance <= MARKER_OVERLAY_PICK:
 				hit = true
 				depth = minf(depth, _camera.global_position.distance_to(node.global_position))
-			if not _camera.is_position_behind(node.global_position):
-				var screen := _to_ui(_camera.unproject_position(node.global_position))
-				if screen.distance_to(point) < 26.0:
-					hit = true
-					depth = minf(depth, _camera.global_position.distance_to(node.global_position))
 		if hit and depth < best_depth:
 			best_depth = depth
 			best_id = id
@@ -1209,9 +1238,6 @@ func pick_marker_overlay(point: Vector2) -> String:
 		if node == null or not node.visible:
 			continue
 		var hit := _marker_overlay_distance(id, point) <= MARKER_OVERLAY_PICK
-		if not hit and not _camera.is_position_behind(node.global_position):
-			var screen := _to_ui(_camera.unproject_position(node.global_position))
-			hit = screen.distance_to(point) < 26.0
 		if not hit:
 			continue
 		var depth := _camera.global_position.distance_to(node.global_position)
@@ -1538,7 +1564,14 @@ func camera_display_depth(id: String) -> float:
 ## the lens and the far plane at every zoom.
 func camera_near_depth(id: String) -> float:
 	var far := camera_display_depth(id)
-	return clampf(far * CAMERA_NEAR_RATIO, 0.02, far * 0.45)
+	# The fixed lens offset sits behind the near plane; without this floor the
+	# near rectangle folds behind the lens at close zoom and the lens-to-near
+	# edges invert. The display range keeps it below the far plane.
+	var near := maxf(CAMERA_LENS_DEPTH * 1.05, far * CAMERA_NEAR_RATIO)
+	near = minf(near, far * 0.45)
+	assert(near > CAMERA_LENS_DEPTH,
+		"the near plane must sit in front of the camera lens")
+	return near
 
 ## The complete Blender-style camera helper: body plate, lens, near rectangle,
 ## frustum sides, far rectangle, local -Z axis and target cross. Every point is
@@ -1623,15 +1656,26 @@ func _append_projected(out: Array, a: Vector3, b: Vector3) -> void:
 func _append_projected_ring(out: Array, world_points: Array) -> void:
 	if _camera == null or world_points.size() < 2:
 		return
-	var points := PackedVector2Array()
+	# Clip per sample instead of discarding the whole ring: a circle that
+	# straddles the editor camera plane still has a visible arc, and the omni
+	# range sphere must not vanish when the orbit camera enters it.
+	var run := PackedVector2Array()
+	var clipped := false
 	for point in world_points:
 		var world: Vector3 = point
 		if _camera.is_position_behind(world):
-			return
-		points.append(_to_ui(_camera.unproject_position(world)))
-	if points.size() >= 2:
-		points.append(points[0])
-		out.append(points)
+			clipped = true
+			if run.size() >= 2:
+				out.append(run)
+			run = PackedVector2Array()
+			continue
+		run.append(_to_ui(_camera.unproject_position(world)))
+	if run.size() >= 2:
+		# Close the polyline only when every sample was visible, so a clipped
+		# arc never draws a false chord across the camera plane.
+		if not clipped and run[0].distance_to(run[run.size() - 1]) > 0.001:
+			run.append(run[0])
+		out.append(run)
 
 ## Projected dashes along a real world-space axis. Ground aids use this so the
 ## gap is a world interval, not a screen-space pattern that changes with zoom.
@@ -1683,6 +1727,52 @@ func _light_hit(id: String) -> Dictionary:
 		return {"visible": false, "point": Vector3.ZERO}
 	return light_ground_hit(node.global_position, _light_direction(node))
 
+## True when `origin + direction * distance` is in front of the editor camera
+## and inside the inset viewport frame.
+func _arrow_point_on_screen(origin: Vector3, direction: Vector3, distance: float,
+		frame: Rect2) -> bool:
+	if _camera == null:
+		return false
+	var point := origin + direction * distance
+	if _camera.is_position_behind(point):
+		return false
+	return frame.has_point(_to_ui(_camera.unproject_position(point)))
+
+## Largest shaft length along the real direction whose endpoint still projects
+## inside the viewport. The fallback world bound alone lets the arrowhead leave
+## the frame at normal orbit distances, which the brief forbids.
+func _arrow_screen_length(origin: Vector3, direction: Vector3, length: float) -> float:
+	if _camera == null or length <= 0.0:
+		return length
+	var margin := 24.0
+	var frame := Rect2(Vector2(margin, margin), size - Vector2(margin, margin) * 2.0)
+	if frame.size.x <= 1.0 or frame.size.y <= 1.0:
+		return length
+	if _arrow_point_on_screen(origin, direction, length, frame):
+		return length
+	# Walk from the far end toward the origin: the first on-screen sample bounds
+	# the visible span, then bisect so the arrowhead sits just inside the frame.
+	var step := length / 48.0
+	var low := 0.0
+	var high := length
+	var found := false
+	for index in range(48, 0, -1):
+		var t := step * float(index)
+		if _arrow_point_on_screen(origin, direction, t, frame):
+			low = t
+			high = minf(length, t + step)
+			found = true
+			break
+	if not found:
+		return length
+	for _i in range(20):
+		var mid := (low + high) * 0.5
+		if _arrow_point_on_screen(origin, direction, mid, frame):
+			low = mid
+		else:
+			high = mid
+	return low
+
 ## The displayed arrow endpoint. A real ground hit is used while it stays
 ## inside the visible stage; otherwise the shaft is clamped along the real
 ## direction. The endpoint is never moved off that direction, so upward and
@@ -1699,12 +1789,14 @@ func arrow_endpoint(id: String) -> Vector3:
 	var origin := node.global_position
 	var direction := _light_direction(node)
 	var max_length := _light_max_length(origin)
+	var length := max_length
 	var hit := light_ground_hit(origin, direction)
 	if bool(hit.get("visible", false)):
 		var point: Vector3 = hit.get("point", origin)
-		if origin.distance_to(point) <= max_length:
-			return point
-	return origin + direction * max_length
+		var hit_length := origin.distance_to(point)
+		if hit_length <= max_length:
+			length = hit_length
+	return origin + direction * _arrow_screen_length(origin, direction, length)
 
 func light_ground_ring_visible(id: String) -> bool:
 	var obj := doc.get_object(id) if doc != null else {}
