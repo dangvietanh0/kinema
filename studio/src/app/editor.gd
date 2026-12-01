@@ -93,10 +93,7 @@ const WORKSPACE_LABELS := {
 	"scene": "Scene", "graph": "Graph", "material": "Material",
 }
 
-## Task 14's saved-graph edit flow. These are the same strings the Document and
-## the Task 11 resolver use, so the UI never invents a second reason.
-const GRAPH_EDIT_NO_OBJECT := "Select an object first."
-const GRAPH_EDIT_NO_SEGMENTS := "The channel has no segments."
+## Task 14's graph-specific edit reasons (no Task 11 resolver equivalent).
 const GRAPH_EDIT_STALE := "The edited segment is no longer selected."
 const GRAPH_EDIT_BAKED := "Baked segments carry keys. Convert to cubic before saving."
 
@@ -2650,127 +2647,6 @@ func editing_graph_id() -> String:
 	return _graph_edit_id
 
 
-func _graph_target_failure(reason: String, object_id := "", channel := "") -> Dictionary:
-	return {
-		"ok": false,
-		"object": object_id,
-		"channel": channel,
-		"start": 0.0,
-		"end": 0.0,
-		"kind": "",
-		"record": {},
-		"reason": reason,
-		"source": "",
-	}
-
-
-func _graph_target_from_span(object_id: String, channel: String,
-		start: float, end: float, span: Dictionary, source: String) -> Dictionary:
-	var target := {
-		"ok": true,
-		"object": object_id,
-		"channel": channel,
-		"start": start,
-		"end": end,
-		"kind": str(span.get("kind", "plain")),
-		"record": {},
-		"reason": "",
-		"source": source,
-	}
-	var record: Variant = span.get("record", {})
-	if record is Dictionary and not (record as Dictionary).is_empty():
-		target["record"] = (record as Dictionary).duplicate(true)
-	return target
-
-
-func _graph_object_exists(object_id: String) -> bool:
-	if doc == null or object_id == "":
-		return false
-	for raw in doc.objects:
-		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == object_id:
-			return true
-	return false
-
-
-## Task 11's resolver order: selected span, then the playhead, then the nearest
-## real segment. It is read-only and returns the same shape the future merged
-## `resolve_assign_target()` returns. A future merge wins without a conflict.
-func _resolve_graph_target() -> Dictionary:
-	if has_method("resolve_assign_target"):
-		var future: Variant = call("resolve_assign_target")
-		if future is Dictionary:
-			return future
-	if doc == null:
-		return _graph_target_failure(GRAPH_EDIT_NO_OBJECT)
-	var channel := str(_timeline.channel()) if _timeline != null else "position"
-	if channel == "":
-		channel = "position"
-	if doc.animation_system == null or doc.animation_system.graphs().is_empty():
-		return _graph_target_failure(
-			"No saved graphs. Save one in the Graph Editor.", "", channel)
-
-	var selected: Dictionary = _timeline.selected_span() \
-		if _timeline != null and _timeline.has_method("selected_span") else {}
-	if not selected.is_empty():
-		var selected_object := str(selected.get("object", ""))
-		var selected_channel := str(selected.get("channel", channel))
-		var selected_start := float(selected.get("start", 0.0))
-		var selected_end := float(selected.get("end", 0.0))
-		if _graph_object_exists(selected_object) and selected_end > selected_start:
-			var verified: Dictionary = doc.segment_span_at(selected_object,
-				selected_channel, (selected_start + selected_end) * 0.5)
-			if not verified.is_empty() \
-					and absf(float(verified.get("start", 0.0)) - selected_start) <= 0.001 \
-					and absf(float(verified.get("end", 0.0)) - selected_end) <= 0.001:
-				return _graph_target_from_span(selected_object, selected_channel,
-					selected_start, selected_end, verified, "selection")
-
-	if not _graph_object_exists(doc.selected_id):
-		return _graph_target_failure(GRAPH_EDIT_NO_OBJECT, doc.selected_id, channel)
-
-	var at_playhead: Dictionary = doc.segment_span_at(doc.selected_id, channel,
-		doc.current_time)
-	if not at_playhead.is_empty():
-		return _graph_target_from_span(doc.selected_id, channel,
-			float(at_playhead.get("start", 0.0)),
-			float(at_playhead.get("end", 0.0)), at_playhead, "playhead")
-
-	var spans: Array = []
-	if doc.has_method("_merged_segment_spans"):
-		var raw_spans: Variant = doc.call("_merged_segment_spans", doc.selected_id, channel)
-		if raw_spans is Array:
-			spans = raw_spans
-	if spans.is_empty():
-		spans = doc.segments_for(doc.selected_id, channel)
-	if spans.is_empty():
-		return _graph_target_failure(GRAPH_EDIT_NO_SEGMENTS, doc.selected_id, channel)
-
-	var time := float(doc.current_time)
-	var best: Dictionary = {}
-	var best_distance := INF
-	for raw in spans:
-		if not raw is Dictionary:
-			continue
-		var span: Dictionary = raw
-		var start := float(span.get("start", 0.0))
-		var end := float(span.get("end", 0.0))
-		var distance := 0.0
-		if time < start:
-			distance = start - time
-		elif time > end:
-			distance = time - end
-		if distance < best_distance - 0.000001 \
-				or (absf(distance - best_distance) <= 0.000001
-					and not best.is_empty()
-					and start < float(best.get("start", 0.0))):
-			best = span
-			best_distance = distance
-	if best.is_empty():
-		return _graph_target_failure(GRAPH_EDIT_NO_SEGMENTS, doc.selected_id, channel)
-	return _graph_target_from_span(doc.selected_id, channel,
-		float(best.get("start", 0.0)), float(best.get("end", 0.0)), best, "nearest")
-
-
 func _graph_target_snapshot(target: Dictionary) -> Dictionary:
 	return {
 		"object": str(target.get("object", "")),
@@ -2821,10 +2697,10 @@ func edit_saved_graph(id: String) -> Dictionary:
 	var saved: Dictionary = doc.animation_system.graph(id)
 	if saved.is_empty():
 		return _graph_edit_failure("The saved graph no longer exists.")
-	var target := _resolve_graph_target()
+	var target := resolve_assign_target()
 	if not bool(target.get("ok", false)):
-		var reason := str(target.get("reason", GRAPH_EDIT_NO_OBJECT))
-		if _overlay != null:
+		var reason := str(target.get("reason", ""))
+		if _overlay != null and reason != "":
 			_overlay.toast(reason, "triangle-alert", Kit.WARNING)
 		return _graph_edit_failure(reason)
 	var result: Dictionary = _apply_saved_graph(id, target)
@@ -2857,9 +2733,9 @@ func update_saved_graph() -> Dictionary:
 		return _graph_edit_failure("Select a saved graph to edit.")
 	if doc.animation_system.graph(_graph_edit_id).is_empty():
 		return _graph_edit_failure("The saved graph no longer exists.")
-	var target := _resolve_graph_target()
+	var target := resolve_assign_target()
 	if not bool(target.get("ok", false)):
-		return _graph_edit_failure(str(target.get("reason", GRAPH_EDIT_NO_OBJECT)))
+		return _graph_edit_failure(str(target.get("reason", "")))
 	if not _graph_target_matches(target):
 		return _graph_edit_failure(GRAPH_EDIT_STALE)
 	var record := _graph_target_record(target)
@@ -2889,9 +2765,9 @@ func update_saved_graph() -> Dictionary:
 func save_saved_graph_as(graph_name: String) -> Dictionary:
 	if doc == null or doc.animation_system == null:
 		return _graph_edit_failure("The animation system is not available.")
-	var target := _resolve_graph_target()
+	var target := resolve_assign_target()
 	if not bool(target.get("ok", false)):
-		return _graph_edit_failure(str(target.get("reason", GRAPH_EDIT_NO_OBJECT)))
+		return _graph_edit_failure(str(target.get("reason", "")))
 	if not _graph_edit_target.is_empty() and not _graph_target_matches(target):
 		return _graph_edit_failure(GRAPH_EDIT_STALE)
 	var record := _graph_target_record(target)
@@ -2926,7 +2802,7 @@ func _sync_graph_edit_state() -> void:
 	var library := _graph_library()
 	if library == null or doc == null:
 		return
-	var target := _resolve_graph_target()
+	var target := resolve_assign_target()
 	var target_ok := bool(target.get("ok", false))
 	var target_reason := str(target.get("reason", ""))
 	if library.has_method("set_edit_available"):
@@ -2985,7 +2861,7 @@ func _on_library_update_requested() -> void:
 func _on_library_save_as_requested() -> void:
 	if doc == null or _overlay == null or _graph_edit_id == "":
 		return
-	var target := _resolve_graph_target()
+	var target := resolve_assign_target()
 	if not bool(target.get("ok", false)) or not _graph_target_matches(target):
 		if _overlay != null:
 			_overlay.toast(GRAPH_EDIT_STALE, "triangle-alert", Kit.WARNING)
