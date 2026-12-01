@@ -29,6 +29,9 @@ const DEFAULTS := {
 	"ui.graph_library_expanded": true,
 	"ui.graph_strip_expanded": false,
 	"ui.timeline.channel": "position",
+	## Expanded Scene band height. The workspace clamps it to 120 dp-35% of
+	## the live surface, so this stays a plain desired value.
+	"ui.timeline.band_height": 120.0,
 	"editor.confirm_delete": true,
 	"editor.gizmo_size": 1.25,
 	"editor.translate_snap": 0.25,
