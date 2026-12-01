@@ -458,16 +458,22 @@ func _test_zoom_pan_and_reset() -> void:
 
 	# A two-finger distance change (a real pinch) zooms around the midpoint,
 	# not only the desktop magnify event.
-	# A window that spans more than the real record: the pinch starts over a
-	# time the selected span does not own, which is exactly the re-target bug.
-	graph.set_selection({"object": ctx["id"], "channel": "position",
-		"start": 0.0, "end": 3.0, "kind": "span"})
+	# Seed a second segment [1.0, 3.0] and zoom out so finger 1 lands outside the
+	# selected [0.0, 1.0] span over the second segment — exercising the re-target guard.
+	doc.apply_key_edits(ctx["id"], "position", [
+		{"index": -1, "time": 3.0, "value": Vector3(20, 0, 0)},
+	], "Seed second segment")
+	graph.set_selection(doc.segment_span_at(ctx["id"], "position", 0.5))
 	graph.call("reset_view")
+	graph.call("zoom_view", 0.25, plot.get_center())
+	var pinch_undo_before: int = (doc._undo_stack as Array).size()
 	var pinch_scale_before: float = float(graph.call("view_scale"))
 	var pinch_span_before: Dictionary = (graph.get("_span") as Dictionary).duplicate(true)
-	var pinch_mid := plot.get_center()
+	var pinch_mid := Vector2(graph.time_to_point(2.0).x, plot.get_center().y)
 	var pinch_a := pinch_mid + Vector2(-40, 0)
 	var pinch_b := pinch_mid + Vector2(40, 0)
+	_check(graph.point_to_time(pinch_a) > 1.0 and graph.point_to_time(pinch_a) < 3.0,
+		"the pinch finger starts inside the second segment outside the selected span")
 	graph.call("_gui_input", _touch(pinch_a, true, 0))
 	graph.call("_gui_input", _touch(pinch_b, true, 1))
 	graph.call("_gui_input", _touch_drag(pinch_a - Vector2(20, 0), Vector2(-20, 0), 0))
@@ -476,12 +482,14 @@ func _test_zoom_pan_and_reset() -> void:
 		"a two-finger pinch distance change zooms the graphic view")
 	_check(graph.get("_span") == pinch_span_before,
 		"a two-finger pinch never re-targets the edited span")
-	_check((doc._undo_stack as Array).size() == undo_before,
+	_check((doc._undo_stack as Array).size() == pinch_undo_before,
 		"a two-finger pinch writes no document history")
 	_check(is_equal_approx(doc.current_time, playhead_before),
 		"a two-finger pinch does not move the playhead")
 	graph.call("_gui_input", _touch(pinch_a - Vector2(20, 0), false, 0))
 	graph.call("_gui_input", _touch(pinch_b + Vector2(20, 0), false, 1))
+	doc.undo()
+	graph.set_selection(doc.segment_span_at(ctx["id"], "position", 0.5))
 
 	graph.call("reset_view")
 	var pan_before: float = float(graph.call("view_start"))
