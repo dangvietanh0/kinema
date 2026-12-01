@@ -66,6 +66,9 @@ const MOTION_BASE := Tokens.MOTION_BASE
 # Footer secondaries still clear the 44 dp touch floor with room for a label.
 const ACTION_MIN_WIDTH := 96.0
 const FOOTER_MIN_WIDTH := 80.0
+## Scroll surfaces show an 8 dp track but keep a 44 dp grab target.
+const SCROLL_TRACK := 8.0
+const SCROLL_GRAB := 44.0
 
 const FONT_UI := "res://assets/fonts/IBMPlexSans-Regular.ttf"
 const FONT_UI_MEDIUM := "res://assets/fonts/IBMPlexSans-Medium.ttf"
@@ -575,11 +578,11 @@ func style_scroll_container(scroll: ScrollContainer) -> void:
 		return
 	var v := scroll.get_v_scroll_bar()
 	if v != null:
-		v.custom_minimum_size = Vector2(6, 0)
+		v.custom_minimum_size = Vector2(SCROLL_TRACK, 0)
 		_style_scroll_bar(v)
 	var h := scroll.get_h_scroll_bar()
 	if h != null:
-		h.custom_minimum_size = Vector2(0, 6)
+		h.custom_minimum_size = Vector2(0, SCROLL_TRACK)
 		_style_scroll_bar(h)
 
 func _style_scroll_bar(bar: ScrollBar) -> void:

@@ -51,6 +51,7 @@ const DEFAULTS := {
 	"ui.scene.inspector_expanded": true,
 	"ui.scene.outliner_hidden": false,
 	"ui.scene.inspector_hidden": false,
+	"ui.scene.column_width": 240.0,
 	"editor.project_sort": "recent",
 	"performance.overlay": "compact",
 	"performance.frame_graph": false,

@@ -153,9 +153,9 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(scene.right_column_docked(),
 		"1280x800 docks the Scene right column")
-	_check(scene.right_column().size.x >= 299.5 and
-		scene.right_column().size.x <= 300.5,
-		"the docked column reserves 300 dp")
+	_check(scene.right_column().size.x >= 239.5 and
+		scene.right_column().size.x <= 240.5,
+		"the docked column reserves 240 dp")
 	_check(scene.stage_mount().size.x >= STAGE_FLOOR,
 		"the docked column leaves a 480 dp stage")
 	_check(editor._workspace_panel.mode() ==
@@ -182,8 +182,10 @@ func _ready() -> void:
 			editor.set_workspace("scene")
 			editor._set_timeline_expanded(false)
 			await get_tree().process_frame
-			var top_h := 44.0 if mode != "desktop" else 32.0
-			var context_h := 44.0 if mode != "desktop" else 32.0
+			# The merged top row is a 44 dp band in every mode; it holds the
+			# 44 dp scroll arrows. The transport keeps its 32 dp desktop band.
+			var top_h := 44.0
+			var context_h := 44.0
 			var transport_h := 44.0 if mode != "desktop" else 32.0
 			_check(absf(editor._workspace_bar.size.y - top_h) < 1.0,
 				label + ": top bar height")
@@ -351,7 +353,7 @@ func _ready() -> void:
 		]
 		_check(editor.layout_mode() == str(scaled["mode"]),
 			scaled_label + ": the layout mode applies")
-		_check(editor._workspace_bar.size.y >= (31.5 if scaled["mode"] == "desktop" else 43.5),
+		_check(editor._workspace_bar.size.y >= 43.5,
 			scaled_label + ": the top bar keeps its band height")
 		if _headless:
 			print("LAYOUT SKIP (headless 200% scale): " + scaled_label)

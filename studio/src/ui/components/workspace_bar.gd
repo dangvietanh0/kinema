@@ -17,10 +17,12 @@ signal workspace_tab_requested(id: String)
 signal camera_exit_requested
 
 const HEIGHT_TOUCH := 44
-const HEIGHT_DESKTOP := 32
+const HEIGHT_DESKTOP := 44
 const TAB_HEIGHT_TOUCH := 44
 const TAB_HEIGHT_DESKTOP := 28
 const NARROW_BAR := 600.0
+const SCROLL_DRAG_THRESHOLD := 8.0
+const ARROW_SIDE := 44.0
 const WORKSPACES := ["scene", "graph", "material"]
 const TAB_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Material"}
 const COMPACT_LABELS := {"scene": "Scene", "graph": "Graph", "material": "Mat"}
@@ -45,7 +47,18 @@ var _compact_labels := false
 var _row: HBoxContainer
 var _switch_host: HBoxContainer
 var _divider: ColorRect
+var _tool_frame: Control
 var _tool_host: ScrollContainer
+var _tool_touch: Control
+var _scroll_left: Button
+var _scroll_right: Button
+var _touch_mode := false
+var _touch_active := false
+var _touch_index := -1
+var _touch_total := Vector2.ZERO
+var _touch_dragging := false
+var _pointer_override := false
+var _emulated_click := false
 var _segments: BSSegmented
 var _back_button: Button
 var _dirty_dot: ColorRect
@@ -65,6 +78,12 @@ func _ready() -> void:
 	_apply_mode()
 	_apply_workspace_state()
 	_apply_camera_mode()
+
+
+## The row can grow, shrink or receive a different action set at any time. One
+## cheap visibility pass keeps the edge arrows honest without a signal graph.
+func _process(_delta: float) -> void:
+	_refresh_tool_scroll()
 
 
 ## The authored scene supplies the row, the switch host, the divider and the
@@ -98,15 +117,60 @@ func _ensure_built() -> void:
 		_row.add_child(_divider)
 	_divider.color = Kit.BORDER
 
+	# The strip is a frame, not the scroller itself: the capture layer and the
+	# two edge arrows must sit over the same viewport without taking width from
+	# the tools. The authored scene supplies this shape; a direct Script.new()
+	# builds the same one.
+	_tool_frame = get_node_or_null("%ToolFrame") as Control
+	if _tool_frame == null:
+		_tool_frame = Control.new()
+		_tool_frame.name = "ToolFrame"
+		_tool_frame.unique_name_in_owner = true
+		_row.add_child(_tool_frame)
+		if _divider != null:
+			_row.move_child(_tool_frame, _divider.get_index() + 1)
+	_tool_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tool_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
 	_tool_host = get_node_or_null("%ToolHost") as ScrollContainer
 	if _tool_host == null:
 		_tool_host = ScrollContainer.new()
 		_tool_host.name = "ToolHost"
 		_tool_host.unique_name_in_owner = true
-		_tool_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_tool_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-		_tool_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		_row.add_child(_tool_host)
+	if _tool_host.get_parent() != _tool_frame:
+		if _tool_host.get_parent() != null:
+			_tool_host.get_parent().remove_child(_tool_host)
+		_tool_frame.add_child(_tool_host)
+	_tool_host.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_tool_host.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tool_host.follow_focus = true
+	_tool_host.scroll_deadzone = int(SCROLL_DRAG_THRESHOLD)
+	_tool_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tool_host.size_flags_vertical = Control.SIZE_FILL
+	_tool_host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	Kit.style_scroll_container(_tool_host)
+
+	_tool_touch = get_node_or_null("%ToolTouch") as Control
+	if _tool_touch == null:
+		_tool_touch = Control.new()
+		_tool_touch.name = "ToolTouch"
+		_tool_touch.unique_name_in_owner = true
+		_tool_frame.add_child(_tool_touch)
+	_tool_touch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tool_touch.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if not _tool_touch.gui_input.is_connected(tool_touch_input):
+		_tool_touch.gui_input.connect(tool_touch_input)
+
+	_scroll_left = _tool_frame.get_node_or_null("ScrollLeft") as Button
+	if _scroll_left == null:
+		_scroll_left = _make_scroll_arrow("ScrollLeft", "chevron-left",
+			"Scroll tools left", -1)
+		_tool_frame.add_child(_scroll_left)
+	_scroll_right = _tool_frame.get_node_or_null("ScrollRight") as Button
+	if _scroll_right == null:
+		_scroll_right = _make_scroll_arrow("ScrollRight", "chevron-right",
+			"Scroll tools right", 1)
+		_tool_frame.add_child(_scroll_right)
 
 	if _back_button == null:
 		_back_button = _make_action_button("back", "Back")
@@ -158,6 +222,13 @@ func _bind() -> void:
 	_segments.current = workspace_index(_workspace)
 	_segments.custom_minimum_size.y = tab_height()
 	_segments.row_height = tab_height()
+	# The merged bar reads the same active language as the tool strip: a filled
+	# surface with a bright underline, never the Basalt accent's dark glyphs.
+	_segments.selected_fill = Kit.SURFACE_ACTIVE
+	_segments.selected_text = Kit.TEXT
+	_segments.selected_underline = Kit.FOCUS_BRIGHT
+	_segments.hover_enabled = not _touch_mode
+	_segments.focus_mode = Control.FOCUS_NONE
 	if not _segments.selected.is_connected(_on_segment_selected):
 		_segments.selected.connect(_on_segment_selected)
 
@@ -182,6 +253,18 @@ func _make_action_button(action_id: String, tooltip: String) -> Button:
 	button.set_meta("action_icon", str(ACTION_ICONS.get(action_id, "")))
 	button.pressed.connect(func() -> void: action_requested.emit(action_id))
 	_action_buttons[action_id] = button
+	return button
+
+
+func _make_scroll_arrow(node_name: String, icon_name: String,
+		tooltip: String, direction: int) -> Button:
+	var button := Kit.icon_button(icon_name, tooltip, 44, 18)
+	button.name = node_name
+	button.unique_name_in_owner = true
+	button.focus_mode = Control.FOCUS_NONE
+	button.set_meta("action_icon", icon_name)
+	button.visible = false
+	button.pressed.connect(func() -> void: _page_tools(direction))
 	return button
 
 
@@ -302,12 +385,25 @@ func _apply_mode() -> void:
 		_segments.row_height = tab_height
 		if desktop:
 			Kit.exempt_from_hit_floor(_segments)
+	if _tool_frame != null:
+		_tool_frame.custom_minimum_size.y = height
 	if _tool_host != null:
 		_tool_host.custom_minimum_size.y = height
+	var arrow_side := ARROW_SIDE
+	for arrow in [_scroll_left, _scroll_right]:
+		if arrow == null:
+			continue
+		# Layout mode is width-based, so a 1280x800 dp tablet resolves to
+		# desktop while staying touch-first. The row is a 44 dp band in every
+		# mode and the arrows fill it, so the 44 dp target is fully reachable.
+		arrow.custom_minimum_size = Vector2(arrow_side, arrow_side)
+	_place_arrows(arrow_side, height)
 	_camera_chip.custom_minimum_size = Vector2(0, tab_height)
 	if desktop:
 		Kit.exempt_from_hit_floor(_camera_chip)
+	_apply_touch_button_styles()
 	_refresh_visibility()
+	_refresh_tool_scroll()
 
 
 func _apply_camera_mode() -> void:
@@ -316,8 +412,8 @@ func _apply_camera_mode() -> void:
 	_back_button.visible = not active
 	if _divider != null:
 		_divider.visible = not active
-	if _tool_host != null:
-		_tool_host.visible = not active
+	if _tool_frame != null:
+		_tool_frame.visible = not active
 	if active:
 		_camera_chip.text = "Camera: " + _camera_mode
 		_camera_chip.visible = true
@@ -361,6 +457,149 @@ func tool_host() -> ScrollContainer:
 	return _tool_host
 
 
+func tool_scroll_left() -> Button:
+	return _scroll_left
+
+
+func tool_scroll_right() -> Button:
+	return _scroll_right
+
+
+func tool_touch_layer() -> Control:
+	return _tool_touch
+
+
+## The one scroll path used by the arrows, the touch drag and any test. A
+## positive delta moves toward the end of the row.
+func scroll_tools_by(delta: float) -> void:
+	if _tool_host == null:
+		return
+	var h_bar := _tool_host.get_h_scroll_bar()
+	var max_scroll := 0.0
+	if h_bar != null:
+		max_scroll = maxf(0.0, h_bar.max_value - h_bar.page)
+	var target := clampf(
+		float(_tool_host.scroll_horizontal) + delta, 0.0, max_scroll)
+	_tool_host.scroll_horizontal = int(roundf(target))
+	_refresh_tool_scroll()
+
+
+func tool_scroll_at_end(side: String) -> bool:
+	if _tool_host == null:
+		return true
+	var h_bar := _tool_host.get_h_scroll_bar()
+	var max_scroll := 0.0
+	if h_bar != null:
+		max_scroll = maxf(0.0, h_bar.max_value - h_bar.page)
+	if side == "left":
+		return float(_tool_host.scroll_horizontal) <= 0.5
+	if side == "right":
+		return max_scroll <= 0.5 \
+			or float(_tool_host.scroll_horizontal) >= max_scroll - 1.0
+	return false
+
+
+## The visible 8 dp track and the 44 dp grab hit that the touch layer provides.
+func tool_scroll_track_rect() -> Rect2:
+	if _tool_host == null:
+		return Rect2()
+	return Rect2(
+		_tool_host.get_global_position() + Vector2(
+			0.0, _tool_host.size.y - Kit.SCROLL_TRACK),
+		Vector2(_tool_host.size.x, Kit.SCROLL_TRACK))
+
+
+func tool_scroll_hit_rect() -> Rect2:
+	if _tool_host == null:
+		return Rect2()
+	return Rect2(_tool_host.get_global_position(),
+		Vector2(_tool_host.size.x, Kit.SCROLL_GRAB))
+
+
+## Touch devices keep hover equal to rest. Desktop keeps the real hover fill.
+func set_touch_mode(enabled: bool) -> void:
+	_touch_mode = enabled
+	_reset_touch_gesture()
+	_emulated_click = false
+	_pointer_override = false
+	if _tool_touch != null:
+		_tool_touch.mouse_filter = Control.MOUSE_FILTER_STOP if enabled \
+			else Control.MOUSE_FILTER_IGNORE
+	if _segments != null:
+		_segments.hover_enabled = not enabled
+		_segments.queue_redraw()
+	_apply_touch_button_styles()
+
+
+## A hybrid device reports a touchscreen and still has a mouse. The layer must
+## only ever swallow what came from a finger: an emulated mouse event (Godot's
+## `DEVICE_ID_EMULATION`) is the shadow of a touch and stays behind the layer,
+## while a real pointer makes the layer transparent for its event so clicks,
+## drags, hover, the wheel and trackpad gestures reach the tool host underneath.
+##
+## Godot dispatches the emulated pair *before* the touch it belongs to, so after
+## real pointer use a finger tap can land its emulated press on a tool button
+## before the layer is consulted. That press is balanced by letting its release
+## through and skipping the synthesised tap: the button is never left pressed and
+## the action still fires exactly once.
+func _input(event: InputEvent) -> void:
+	if not _touch_mode or _tool_touch == null:
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.canceled:
+			_end_touch_session()
+		elif touch.pressed:
+			# A fresh contact owns the cycle; any stale emulated click is moot.
+			_emulated_click = false
+		_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+		return
+	if event is InputEventScreenDrag:
+		_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+		return
+	if event is InputEventPanGesture or event is InputEventMagnifyGesture:
+		_reset_touch_gesture()
+		_emulated_click = false
+		_pointer_override = true
+		_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+		return
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		if event.device == InputEvent.DEVICE_ID_EMULATION:
+			if _pointer_override and _touch_active and not _emulated_click \
+					and event is InputEventMouseButton \
+					and not (event as InputEventMouseButton).pressed:
+				# The press escaped before the layer could take it. Let the
+				# release land so the button never stays pressed.
+				_emulated_click = true
+				_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+			return
+		_reset_touch_gesture()
+		_emulated_click = false
+		_pointer_override = true
+		_set_tool_touch_filter(Control.MOUSE_FILTER_IGNORE)
+
+
+## A real pointer or a cancel invalidates any half-finished finger gesture, so a
+## lost touch release can never latch the capture layer back over the mouse.
+func _reset_touch_gesture() -> void:
+	_touch_active = false
+	_touch_dragging = false
+	_touch_total = Vector2.ZERO
+	_touch_index = -1
+
+
+func _end_touch_session() -> void:
+	_reset_touch_gesture()
+	_emulated_click = false
+	_pointer_override = false
+	_set_tool_touch_filter(Control.MOUSE_FILTER_STOP)
+
+
+func _set_tool_touch_filter(filter: Control.MouseFilter) -> void:
+	if _tool_touch != null and _tool_touch.mouse_filter != filter:
+		_tool_touch.mouse_filter = filter
+
+
 func divider() -> Control:
 	return _divider
 
@@ -371,3 +610,148 @@ func workspace_switch_width() -> float:
 	if _segments == null:
 		return 0.0
 	return _segments.get_combined_minimum_size().x
+
+
+# -------------------------------------------------------------------------
+# Tool-strip scrolling
+# -------------------------------------------------------------------------
+
+func _page_tools(direction: int) -> void:
+	if _tool_host == null:
+		return
+	var page := maxf(160.0, _tool_host.size.x - Kit.SCROLL_GRAB)
+	scroll_tools_by(float(direction) * page)
+
+
+func _refresh_tool_scroll() -> void:
+	if _tool_host == null or _scroll_left == null or _scroll_right == null:
+		return
+	var h_bar := _tool_host.get_h_scroll_bar()
+	if h_bar == null:
+		return
+	var max_scroll := maxf(0.0, h_bar.max_value - h_bar.page)
+	var overflow := max_scroll > 0.5
+	var position := float(_tool_host.scroll_horizontal)
+	var show_left := overflow and position > 0.5
+	var show_right := overflow and position < max_scroll - 1.0
+	if _scroll_left.visible != show_left:
+		_scroll_left.visible = show_left
+	if _scroll_right.visible != show_right:
+		_scroll_right.visible = show_right
+
+
+## The arrows are 44 dp and the row is a 44 dp band, so centring puts them on
+## the row bounds; the arithmetic still centres a shorter row around them.
+func _place_arrows(side: float, height: float) -> void:
+	if _scroll_left != null:
+		_scroll_left.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		_scroll_left.offset_left = 0.0
+		_scroll_left.offset_right = side
+		var y_left := (height - side) * 0.5
+		_scroll_left.offset_top = y_left
+		_scroll_left.offset_bottom = y_left + side
+	if _scroll_right != null:
+		_scroll_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		_scroll_right.offset_left = -side
+		_scroll_right.offset_right = 0.0
+		var y_right := (height - side) * 0.5
+		_scroll_right.offset_top = y_right
+		_scroll_right.offset_bottom = y_right + side
+
+
+## A touch press on the tool viewport. A horizontal drag over the threshold
+## pans the strip; a clean tap is forwarded to the real button under the
+## finger. The layer never requires a blank gutter.
+func tool_touch_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.canceled:
+			_end_touch_session()
+			return
+		if touch.pressed:
+			_touch_active = true
+			_touch_index = touch.index
+			_touch_total = Vector2.ZERO
+			_touch_dragging = false
+			return
+		if not _touch_active or touch.index != _touch_index:
+			return
+		var moved := _touch_total.length() > SCROLL_DRAG_THRESHOLD
+		if not _touch_dragging and not moved and not _emulated_click:
+			_activate_tool_at(touch.position)
+		_end_touch_session()
+		return
+	if event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if not _touch_active or drag.index != _touch_index:
+			return
+		_touch_total += drag.relative
+		if not _touch_dragging \
+				and absf(_touch_total.x) > SCROLL_DRAG_THRESHOLD \
+				and absf(_touch_total.x) > absf(_touch_total.y):
+			_touch_dragging = true
+			scroll_tools_by(-_touch_total.x)
+		elif _touch_dragging:
+			scroll_tools_by(-drag.relative.x)
+
+
+func _activate_tool_at(local_position: Vector2) -> void:
+	if _tool_touch == null or _tool_host == null:
+		return
+	var button := _button_at_global(
+		_tool_touch.get_global_position() + local_position, _tool_host)
+	if button == null:
+		return
+	if button.toggle_mode:
+		button.set_pressed_no_signal(not button.button_pressed)
+	button.pressed.emit()
+
+
+func _button_at_global(point: Vector2, root: Node) -> BaseButton:
+	for child in root.get_children():
+		if child is BaseButton:
+			var button := child as BaseButton
+			if button.is_visible_in_tree() and not button.disabled \
+					and button.get_global_rect().has_point(point):
+				return button
+		var found := _button_at_global(point, child)
+		if found != null:
+			return found
+	return null
+
+
+func _apply_touch_button_styles() -> void:
+	for id in _action_buttons.keys():
+		_apply_touch_button_style(_action_buttons[id] as Button)
+	_apply_touch_button_style(_scroll_left)
+	_apply_touch_button_style(_scroll_right)
+
+
+func _apply_touch_button_style(button: Button) -> void:
+	if button == null:
+		return
+	if _touch_mode:
+		if not button.has_meta("_ws_touch_styles"):
+			button.set_meta("_ws_touch_styles", {
+				"hover": button.get_theme_stylebox("hover"),
+				"hover_pressed": button.get_theme_stylebox("hover_pressed"),
+			})
+		var normal := button.get_theme_stylebox("normal")
+		if normal != null:
+			button.add_theme_stylebox_override("hover", normal.duplicate())
+		else:
+			button.remove_theme_stylebox_override("hover")
+		var pressed := button.get_theme_stylebox("pressed")
+		if pressed != null:
+			button.add_theme_stylebox_override("hover_pressed", pressed.duplicate())
+		else:
+			button.remove_theme_stylebox_override("hover_pressed")
+	elif button.has_meta("_ws_touch_styles"):
+		var saved: Dictionary = button.get_meta("_ws_touch_styles")
+		for state in saved.keys():
+			var style: StyleBox = saved[state]
+			if style != null:
+				button.add_theme_stylebox_override(str(state), style)
+			else:
+				button.remove_theme_stylebox_override(str(state))
+		button.remove_meta("_ws_touch_styles")

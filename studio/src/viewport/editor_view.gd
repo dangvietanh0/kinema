@@ -10,6 +10,8 @@ const HUD_BG := Color(0.063, 0.063, 0.063, 0.90)
 const DRAFT_SCALE := 0.72
 const DRAFT_CAP := 1400
 const DRAFT_IDLE_DELAY := 0.45
+## The passive readout samples at 4 Hz, never once per frame.
+const FPS_SAMPLE_INTERVAL := 0.25
 
 ## Projected camera/light chrome. A 2 px colour line over a 1 px dark underlay
 ## survives both the black stage and the brightest material, the same
@@ -25,8 +27,6 @@ const FRUSTUM_MIN_DEPTH := 1.2
 const FRUSTUM_MAX_DEPTH := 8.0
 const LOCATOR_EDGE_MARGIN := 28.0
 
-signal quick_render_requested
-signal performance_requested
 ## The viewport header owns the visible camera/grid controls; the view reports
 ## its state so the two never disagree.
 signal view_changed(label: String)
@@ -65,8 +65,9 @@ var _nav_gizmo: Control
 var _nav_yaw := INF
 var _nav_pitch := INF
 var _nav_density := -1.0
-var _fps_chip: Button
-var _quick_render_button: Button
+var _fps_label: Label
+var _fps_wanted := true
+var _fps_last_sample_msec := 0
 ## The viewport header owns the visible grid and frame controls. These two
 ## references keep the frozen shell test (and any older call site) able to
 ## inspect the real buttons without a second, invisible copy in the HUD.
@@ -302,7 +303,8 @@ func _build_hud() -> void:
 
 	# Camera, grid and frame moved to the viewport header, which occupies
 	# layout space instead of floating over the image. The HUD keeps only the
-	# transient draft tag, the FPS chip and the render shortcut.
+	# transient draft tag and the passive FPS readout; render and the detailed
+	# performance overlay live in the toolbar and the project menu.
 	# A quiet draft tag explains the softer image during gestures; it never
 	# appears on the idle viewport or in a render.
 	var draft_panel := PanelContainer.new()
@@ -319,38 +321,28 @@ func _build_hud() -> void:
 	top_left.add_child(_draft_chip)
 
 	var top_right := HBoxContainer.new()
-	top_right.add_theme_constant_override("separation", 6)
+	top_right.add_theme_constant_override("separation", 0)
 	top_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top_right.offset_right = -12
-	top_right.offset_top = 10
+	top_right.offset_right = -8
+	top_right.offset_top = 8
 	top_right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	top_right.grow_vertical = Control.GROW_DIRECTION_END
 	_hud_root.add_child(top_right)
 
-	# The FPS chip is the always-on performance readout on touch devices. It
-	# is sampled at 4 Hz, not per frame, and opens the detailed overlay.
-	_fps_chip = Button.new()
-	_fps_chip.text = "—"
-	_fps_chip.tooltip_text = "Frames per second · tap for performance details"
-	_fps_chip.focus_mode = Control.FOCUS_NONE
-	_fps_chip.custom_minimum_size = Vector2(48, 44)
-	_fps_chip.add_theme_font_override("font", Kit.font_mono)
-	_fps_chip.add_theme_font_size_override("font_size", 11)
-	_fps_chip.add_theme_color_override("font_color", Kit.TEXT_MUTED)
-	_fps_chip.add_theme_color_override("font_hover_color", Kit.TEXT)
-	_fps_chip.add_theme_color_override("font_pressed_color", Kit.TEXT)
-	_override_hud_button(_fps_chip)
-	_fps_chip.pressed.connect(func() -> void: performance_requested.emit())
-	top_right.add_child(_fps_chip)
-
-	# Render is an icon-only 44 dp square, so the HUD row has one height and
-	# one target size. A labelled button made the right cluster wider than the
-	# viewport on a phone and read as a call to action rather than a tool.
-	_quick_render_button = Kit.icon_button("clapperboard", "Quick render at full quality", 44, 20)
-	_override_hud_button(_quick_render_button)
-	_quick_render_button.pressed.connect(func() -> void: quick_render_requested.emit())
-	top_right.add_child(_quick_render_button)
+	# FPS is passive instrumentation: 11 sp mono, no background, no hit target.
+	# It never opens the overlay; that stays in the project menu.
+	_fps_label = Label.new()
+	_fps_label.name = "FpsLabel"
+	_fps_label.text = "—"
+	_fps_label.focus_mode = Control.FOCUS_NONE
+	_fps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_fps_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_fps_label.add_theme_font_override("font", Kit.font_mono)
+	_fps_label.add_theme_font_size_override("font_size", 11)
+	_fps_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+	top_right.add_child(_fps_label)
 
 	# Orientation control: a 116 dp floating surface in the stage's
 	# bottom-right corner, 12 dp in from both edges. It sits in the HUD layer,
@@ -505,6 +497,7 @@ func set_render_mode(enabled: bool) -> void:
 			doc.update_marker_scales(_camera)
 		if _viewport != null and not _interactive and not _playback_active:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_sync_fps_visibility()
 	_repaint()
 	queue_redraw()
 
@@ -677,30 +670,44 @@ func _preview_busy_check() -> void:
 func is_interactive() -> bool:
 	return _interactive
 
-## Called from Perf.sample_updated at 4 Hz. The chip is a real monitor readout,
-## not a decoration: a missing sample shows a dash.
-func set_fps_value(fps: float, frame_ms: float) -> void:
-	if _fps_chip == null:
-		return
-	if fps > 0.0:
-		_fps_chip.text = "%d" % int(round(fps))
-		if fps >= 55.0:
-			_fps_chip.add_theme_color_override("font_color", Kit.TEXT)
-		elif fps >= 30.0:
-			_fps_chip.add_theme_color_override("font_color", Kit.TEXT_MUTED)
-		else:
-			_fps_chip.add_theme_color_override("font_color", Kit.DANGER)
-	else:
-		_fps_chip.text = "—"
-		_fps_chip.add_theme_color_override("font_color", Kit.TEXT_DIM)
-	if frame_ms >= 0.0:
-		_fps_chip.tooltip_text = "Frames per second · %.1f ms · tap for performance details" % frame_ms
-	else:
-		_fps_chip.tooltip_text = "Frames per second · tap for performance details"
+func fps_label() -> Label:
+	return _fps_label
 
-func set_fps_chip_visible(on: bool) -> void:
-	if _fps_chip != null:
-		_fps_chip.visible = on
+
+## Called from Perf.sample_updated. The label is a real monitor readout, not a
+## decoration: a missing sample shows a dash, and samples inside the 4 Hz window
+## are ignored unless the editor's own timer forces the update.
+func set_fps_value(fps: float, frame_ms: float, force := false) -> void:
+	if _fps_label == null:
+		return
+	var now := Time.get_ticks_msec()
+	var interval_msec := int(round(FPS_SAMPLE_INTERVAL * 1000.0))
+	if not force and now - _fps_last_sample_msec < interval_msec:
+		return
+	_fps_last_sample_msec = now
+	if fps > 0.0:
+		_fps_label.text = "%d" % int(round(fps))
+		if fps >= 55.0:
+			_fps_label.add_theme_color_override("font_color", Kit.TEXT)
+		elif fps >= 30.0:
+			_fps_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+		else:
+			_fps_label.add_theme_color_override("font_color", Kit.DANGER)
+	else:
+		_fps_label.text = "—"
+		_fps_label.add_theme_color_override("font_color", Kit.TEXT_DIM)
+
+
+## The one visibility switch. Render mode and look-through override the
+## preference while they own the frame, then restore it on exit.
+func set_fps_visible(on: bool) -> void:
+	_fps_wanted = on
+	_sync_fps_visibility()
+
+
+func _sync_fps_visibility() -> void:
+	if _fps_label != null:
+		_fps_label.visible = _fps_wanted and not render_mode and not look_through
 
 func set_hud_visible(on: bool) -> void:
 	if _hud_root != null:
@@ -1929,6 +1936,7 @@ func enter_look_through(camera_id: String) -> bool:
 	look_through = true
 	_look_camera_id = camera_id
 	_copy_camera_view(obj, node)
+	_sync_fps_visibility()
 	_grid_on = false
 	grid_changed.emit(false)
 	_set_grid_strength(0.0)
@@ -1962,6 +1970,7 @@ func exit_look_through() -> void:
 	if not look_through:
 		return
 	look_through = false
+	_sync_fps_visibility()
 	var saved := _look_saved
 	_look_saved = {}
 	_look_camera_id = ""
