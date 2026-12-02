@@ -12,6 +12,8 @@ const ProjectStoreScript = preload("res://src/core/project_store.gd")
 const InspectorScript = preload("res://src/ui/inspector.gd")
 const MaterialSheetScript = preload("res://src/ui/material_sheet.gd")
 const MaterialEditorSheetScript = preload("res://src/ui/material_editor_sheet.gd")
+const ShadingPanelScript = preload("res://src/ui/shading_panel.gd")
+const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd")
 const KitScript = preload("res://src/ui/kit.gd")
 
 const RECORD_KEYS := [
@@ -58,6 +60,7 @@ func _ready() -> void:
 	await _test_texture_import()
 	await _test_adoption()
 	await _test_material_ui()
+	await _test_material_workspace()
 	_finish()
 
 
@@ -1047,3 +1050,194 @@ func _test_material_ui() -> void:
 	doc.queue_free()
 	sheet_doc.queue_free()
 	edit_doc.queue_free()
+
+
+func _boot_material_shell(width: int, height: int) -> Control:
+	get_window().size = Vector2i(width, height)
+	await get_tree().process_frame
+	Prefs.set_value("display.layout", "auto")
+	Prefs.set_value("editor.workspace", "scene")
+	Prefs.set_value("ui.workspace", "scene")
+	var packed: PackedScene = load("res://src/app/main.tscn")
+	var main: Control = packed.instantiate()
+	add_child(main)
+	await get_tree().process_frame
+	main._on_new_project_requested("Material Workspace", "blank")
+	for _i in 4:
+		await get_tree().process_frame
+	main._editor._overlay.clear_toast()
+	return main
+
+
+func _resize_material_shell(main: Control, width: int, height: int) -> void:
+	get_window().size = Vector2i(width, height)
+	for _i in 3:
+		await get_tree().process_frame
+	main.refresh_layout_scale()
+	await get_tree().process_frame
+
+
+func _test_material_workspace() -> void:
+	print("MATERIALS STEP: material workspace")
+	Prefs.clear_value("ui.material_library_expanded")
+	var main: Control = await _boot_material_shell(1280, 800)
+	var editor = main._editor
+	var doc = editor.doc
+	editor.set_workspace("material")
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var material = editor._material_workspace
+	_check(material != null, "the Material workspace is mounted")
+	_check(material.has_method("shading_panel") and editor._shading_panel == material.call("shading_panel"),
+		"_shading_panel is the mounted ShadingPanel coordinator")
+	var shading = material.call("shading_panel") if material.has_method("shading_panel") else null
+	_check(shading != null and shading.material_sheet() != null, "the library is mounted")
+	_check(shading != null and shading.material_editor() != null, "the editor is mounted")
+	var bar: Control = material.call("assign_bar") if material.has_method("assign_bar") else null
+	_check(bar != null, "the assignment bar is mounted")
+	_check(not editor._viewport_host.visible, "the Material workspace has no viewport")
+	_check(editor._context_bar.action_button("select") == null \
+		and editor._context_bar.action_button("move") == null \
+		and editor._context_bar.action_button("light_add") == null \
+		and editor._context_bar.action_button("grid") == null \
+		and editor._context_bar.action_button("view") == null \
+		and editor._context_bar.action_button("camera_view") == null,
+		"the Material context bar omits viewport-only tools")
+
+	if bar == null or shading == null:
+		remove_child(main)
+		main.free()
+		return
+
+	_check(bar.size.y >= 55.5 and bar.size.y <= 56.5, "the assignment bar is 56 dp tall")
+	var assign_btn: Button = shading.assign_button()
+	var pick_btn: Button = shading.pick_button() if shading.has_method("pick_button") else null
+	_check(assign_btn != null and assign_btn.custom_minimum_size.y >= 44.0,
+		"Assign button keeps the 44 dp target")
+	_check(pick_btn != null and pick_btn.custom_minimum_size.y >= 44.0,
+		"Pick button keeps the 44 dp target")
+
+	# Target-picker contract: no target -> Assign disabled with ASSIGN_REASON;
+	# picking a real object enables Assign and writes through MaterialSystem.
+	doc.set_selection("")
+	material.call("set_target", "", "", -1)
+	await get_tree().process_frame
+	_check(assign_btn != null and assign_btn.disabled,
+		"Assign disables with no target object")
+	_check(assign_btn != null and assign_btn.tooltip_text == ShadingPanelScript.ASSIGN_REASON,
+		"Assign states the exact no-target reason")
+
+	var box_id: String = doc.add_primitive("box")
+	var mat_id: String = shading.new_material()
+	doc.set_selection("")
+	material.call("set_target", "", "", -1)
+	await get_tree().process_frame
+	_check(assign_btn.disabled and assign_btn.tooltip_text == ShadingPanelScript.ASSIGN_REASON,
+		"Assign stays disabled with no target even when a material is selected")
+
+	pick_btn.pressed.emit()
+	await get_tree().process_frame
+	var picker_menu = shading.target_picker_menu() if shading.has_method("target_picker_menu") else null
+	_check(picker_menu != null and picker_menu.is_open(), "Pick opens the target picker menu")
+	if picker_menu != null and picker_menu.is_open():
+		var box_row: Button = picker_menu.row_button(box_id)
+		_check(box_row != null, "the target picker lists the real box object")
+		if box_row != null:
+			box_row.pressed.emit()
+			await get_tree().process_frame
+	_check(str(shading.target().get("object_id", "")) == box_id,
+		"picking an object sets the ShadingPanel target")
+	_check(not assign_btn.disabled, "Assign enables once a real target and material are selected")
+	var target_lbl: Label = shading.target_label() if shading.has_method("target_label") else null
+	_check(target_lbl != null and target_lbl.text.contains(str(doc.get_object(box_id).get("name", ""))),
+		"the assignment bar displays the target object name")
+
+	var undo_before: int = (doc._undo_stack as Array).size()
+	assign_btn.pressed.emit()
+	await get_tree().process_frame
+	_check(doc.material_system.resolve_assignment(box_id, "", -1) == mat_id,
+		"Assign bar writes the material assignment through doc.material_system")
+	_check((doc._undo_stack as Array).size() == undo_before + 1,
+		"Assign bar creates one undo entry")
+	var saved_data: Dictionary = doc.to_data()
+	var reloaded = _new_document()
+	_check(reloaded.load_project(saved_data, _project_dir), "saved material assignment project reloads")
+	_check(reloaded.material_system.resolve_assignment(box_id, "", -1) == mat_id,
+		"material assignment persists across save/reload")
+	reloaded.queue_free()
+
+	# Responsive library breakpoints: >=1024 -> 300, 768-1023 -> 280, 600-767 -> 240,
+	# <600 -> single overlay with scrim.
+	var library_panel: Control = shading.library_panel() if shading.has_method("library_panel") else null
+	_check(library_panel != null, "ShadingPanel exposes LibraryPanel")
+	if library_panel != null:
+		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 300.0) <= 1.0,
+			">=1024 dp docks the material library at 300 dp")
+		await _resize_material_shell(main, 915, 412)
+		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 280.0) <= 1.0,
+			"768-1023 dp docks the material library at 280 dp")
+		await _resize_material_shell(main, 680, 800)
+		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 240.0) <= 1.0,
+			"600-767 dp docks the material library at 240 dp")
+
+		await _resize_material_shell(main, 412, 915)
+		var narrow_bar: Control = material.call("narrow_bar") if material.has_method("narrow_bar") else null
+		var mat_btn: Button = material.call("materials_button") if material.has_method("materials_button") else null
+		var overlay: Control = material.call("workspace_overlay") if material.has_method("workspace_overlay") else null
+		_check(narrow_bar != null and narrow_bar.visible, "<600 dp shows the narrow library bar")
+		_check(not library_panel.visible, "<600 dp hides the docked library panel")
+		_check(mat_btn != null and mat_btn.custom_minimum_size.y >= 44.0,
+			"<600 dp Materials trigger keeps 44 dp touch height")
+		if mat_btn != null and overlay != null:
+			mat_btn.pressed.emit()
+			await get_tree().process_frame
+			_check(overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY,
+				"<600 dp opens the library in the single overlay")
+			_check(overlay.call("scrim").visible, "<600 dp overlay shows a scrim")
+			_check(overlay.call("content") == library_panel,
+				"<600 dp overlay hosts the real LibraryPanel")
+			editor.handle_back()
+			await get_tree().process_frame
+			_check(overlay.call("mode") == WorkspacePanelScript.Mode.HIDDEN and editor.workspace() == "material",
+				"Back closes the Material library overlay before leaving workspace")
+
+		await _resize_material_shell(main, 1280, 800)
+		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 300.0) <= 1.0,
+			"resizing back to >=1024 dp restores the 300 dp docked library")
+
+		# Collapse to 44 dp header and persist ui.material_library_expanded.
+		var chevron: Button = library_panel.find_child("Chevron", true, false) as Button
+		_check(chevron != null and chevron.custom_minimum_size.y >= 44.0,
+			"library header chevron keeps a 44 dp target")
+		if chevron != null:
+			chevron.pressed.emit()
+			await get_tree().process_frame
+			_check(not shading.library_expanded(), "clicking chevron collapses the material library")
+			_check(Prefs.get_value("ui.material_library_expanded", true) == false,
+				"collapsed library state persists under ui.material_library_expanded")
+			_check(library_panel.size.y <= 44.5 and library_panel.size.y >= 43.5,
+				"collapsed library shrinks to its 44 dp header")
+			_check(not shading._library_scroll.visible,
+				"collapsed library hides its scroll body")
+
+			remove_child(main)
+			main.free()
+			var fresh: Control = await _boot_material_shell(1280, 800)
+			var fresh_editor = fresh._editor
+			fresh_editor.set_workspace("material")
+			await get_tree().process_frame
+			await get_tree().process_frame
+			var fresh_shading = fresh_editor._shading_panel
+			var fresh_lib: Control = fresh_shading.library_panel()
+			_check(not fresh_shading.library_expanded(),
+				"a fresh Material workspace restores the collapsed library state")
+			_check(fresh_lib != null and fresh_lib.size.y <= 44.5,
+				"a fresh Material workspace restores the 44 dp collapsed header")
+			Prefs.clear_value("ui.material_library_expanded")
+			remove_child(fresh)
+			fresh.free()
+			return
+
+	remove_child(main)
+	main.free()

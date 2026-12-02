@@ -6,9 +6,9 @@ extends Control
 ## fabricates a control or a state: every assertion is the user-facing object.
 
 const PROJECT_TITLE := "Chrome suite"
-const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "camera_view",
-	"scene_tree", "inspector", "loop", "snap", "fit", "clip", "fps", "duration",
-	"frame", "render_preview", "grid", "view"]
+const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "light_add",
+	"camera_view", "scene_tree", "inspector", "loop", "snap", "fit", "clip",
+	"fps", "duration", "frame", "render_preview", "grid", "view"]
 
 var _failures: Array[String] = []
 var _checks := 0

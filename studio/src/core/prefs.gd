@@ -28,6 +28,7 @@ const DEFAULTS := {
 	"ui.graph_tracks_expanded": true,
 	"ui.graph_library_expanded": true,
 	"ui.graph_strip_expanded": false,
+	"ui.material_library_expanded": true,
 	## 0 keeps the automatic canvas fill; a positive value is the explicit
 	## canvas height in dp, restored by the Graph workspace and clamped there.
 	"ui.graph.canvas_height": 0.0,

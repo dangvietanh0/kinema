@@ -111,7 +111,16 @@ const MANIFESTS := {
 	},
 	"res://src/app/material_workspace.tscn": {
 		"root_type": "Control",
-		"required": {"Mount": "Control"},
+		"required": {
+			"Layout": "VBoxContainer",
+			"NarrowBar": "HBoxContainer",
+			"MaterialsButton": "Button",
+			"ShadingPanel": "VBoxContainer",
+			"WorkspaceOverlay": "Control",
+		},
+		"required_methods": [
+			"shading_panel", "set_target", "assign_bar",
+		],
 	},
 	"res://src/app/rig_float.tscn": {
 		"root_type": "PanelContainer",
@@ -181,6 +190,43 @@ const MANIFESTS := {
 	"res://src/ui/scenes/interface_sheet.tscn": {
 		"root_type": "VBoxContainer",
 		"required": {"Body": "VBoxContainer"},
+	},
+	"res://src/ui/scenes/shading_panel.tscn": {
+		"root_type": "VBoxContainer",
+		"required": {
+			"Body": "HBoxContainer",
+			"LibraryPanel": "PanelContainer",
+			"EditorPanel": "PanelContainer",
+			"AssignBar": "PanelContainer",
+		},
+	},
+	"res://src/ui/scenes/material_library_panel.tscn": {
+		"root_type": "PanelContainer",
+		"required": {
+			"Column": "VBoxContainer",
+			"Header": "HBoxContainer",
+			"Title": "Label",
+			"Chevron": "Button",
+			"LibraryScroll": "ScrollContainer",
+		},
+	},
+	"res://src/ui/scenes/material_editor_panel.tscn": {
+		"root_type": "PanelContainer",
+		"required": {
+			"Column": "VBoxContainer",
+			"EditorHeader": "HBoxContainer",
+			"EditorTitle": "Label",
+			"EditorScroll": "ScrollContainer",
+		},
+	},
+	"res://src/ui/scenes/material_assign_bar.tscn": {
+		"root_type": "PanelContainer",
+		"required": {
+			"Row": "HBoxContainer",
+			"TargetLabel": "Label",
+			"PickButton": "Button",
+			"AssignButton": "Button",
+		},
 	},
 }
 
@@ -331,7 +377,8 @@ static func _check_owners(node: Node, root: Node, root_owned: bool, errors: Arra
 		var owner := child.owner
 		if owner == null:
 			errors.append("%s: node %s has no owner" % [root.name, _node_path(child, root)])
-		elif root_owned and owner != root:
+		elif root_owned and owner != root \
+				and not (owner.scene_file_path != "" and owner.is_ancestor_of(child)):
 			errors.append("%s: node %s is owned by %s, not the scene root"
 				% [root.name, _node_path(child, root), owner.name])
 		elif not root_owned and owner != root and not owner.is_ancestor_of(child):

@@ -155,6 +155,8 @@ func _add_row(material_id: String, record: Dictionary) -> void:
 	select.custom_minimum_size = Vector2(0.0, 44.0)
 	select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	select.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	select.clip_text = true
+	select.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	select.pressed.connect(func() -> void: select_material(material_id))
 	row.add_child(select)
 	var badge := Kit.mono_label(str(record.get("shading", "pbr")).to_upper(), 9, Kit.TEXT_DIM)

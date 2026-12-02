@@ -6,8 +6,8 @@ extends Control
 ## and reads the live controls. It never fabricates a control or a state.
 
 const PROJECT_TITLE := "Shell suite"
-const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "camera_view",
-	"scene_tree", "inspector", "loop", "snap", "fit", "clip",
+const SCENE_TOOLS := ["select", "move", "rotate", "scale", "add", "light_add",
+	"camera_view", "scene_tree", "inspector", "loop", "snap", "fit", "clip",
 	"fps", "duration", "frame", "render_preview", "grid", "view"]
 const SettingsPanelScript = preload("res://src/ui/settings_panel.gd")
 const TimelineScript = preload("res://src/ui/timeline.gd")
@@ -587,7 +587,7 @@ func _test_context_bar_overflow_and_icons() -> void:
 	# The transform group is real in every transform workspace, 44 dp each,
 	# and keeps all four controls visible on the 360 dp context row.
 	var transforms := ["select", "move", "rotate", "scale"]
-	for workspace_id in ["scene", "material", "render"]:
+	for workspace_id in ["scene", "render"]:
 		editor.set_workspace(workspace_id)
 		await get_tree().process_frame
 		var row: PackedStringArray = bar.visible_action_ids()
@@ -606,12 +606,15 @@ func _test_context_bar_overflow_and_icons() -> void:
 				"%s %s uses the tool icon" % [workspace_id, id])
 			_check(button.toggle_mode, "%s %s is a toggle" % [workspace_id, id])
 
-	# Priority order: Material after Assign, Scene first, Render after Render.
+	# Material has no viewport, so it omits viewport-only tools and leads with Assign.
 	editor.set_workspace("material")
 	await get_tree().process_frame
 	var order: PackedStringArray = bar.visible_action_ids()
-	_check(order.find("assign") >= 0 and order.find("select") > order.find("assign"),
-		"Material puts the transform group after Assign")
+	_check(order.size() > 0 and order[0] == "assign",
+		"Material puts Assign first")
+	for viewport_tool in ["select", "move", "rotate", "scale", "light_add", "frame", "grid", "view", "camera_view"]:
+		_check(not order.has(viewport_tool),
+			"Material omits viewport-only tool %s" % viewport_tool)
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	order = bar.visible_action_ids()
@@ -624,20 +627,23 @@ func _test_context_bar_overflow_and_icons() -> void:
 		"Render puts the transform group after Render")
 
 	# The current tool survives a workspace switch and shows the active fill.
+	editor.set_workspace("scene")
+	await get_tree().process_frame
 	bar.action_button("move").pressed.emit()
 	await get_tree().process_frame
 	_check(editor._tool == "move", "Move becomes the current tool")
 	_check(_is_filled(bar.action_button("move")), "the active tool uses the fill")
-	editor.set_workspace("scene")
-	await get_tree().process_frame
-	_check(editor._tool == "move" and bar.action_button("move").button_pressed,
-		"the current tool survives a workspace switch")
 	editor.set_workspace("material")
 	await get_tree().process_frame
+	_check(editor._tool == "move", "the current tool survives switching to Material")
+	editor.set_workspace("render")
+	await get_tree().process_frame
 	_check(bar.action_button("move").button_pressed,
-		"Material restores the active tool without a reset")
+		"Render restores the active tool without a reset")
 
 	# No editable selection disables the four tools with a real reason.
+	editor.set_workspace("scene")
+	await get_tree().process_frame
 	editor.doc.set_selection("")
 	for id in transforms:
 		var button: Button = bar.action_button(id)
@@ -650,8 +656,8 @@ func _test_context_bar_overflow_and_icons() -> void:
 		_check(not bar.action_button(id).disabled,
 			"%s enables with an editable selection" % id)
 
-	# Material keeps only Assign in the 96 x 44 text form. New and Add light are
-	# 44 x 44 icon actions; Add light still advertises its menu with a chevron.
+	# Material keeps only Assign in the 96 x 44 text form; New and Materials panel
+	# are 44 x 44 icon actions.
 	editor.set_workspace("material")
 	await get_tree().process_frame
 	var assign_action: Button = bar.action_button("assign")
@@ -670,19 +676,6 @@ func _test_context_bar_overflow_and_icons() -> void:
 		"Material New renders the plus glyph")
 	_check(new_action != null and new_action.get_theme_constant("icon_max_width") == 18,
 		"Material New keeps the 18 px glyph")
-	var light_action: Button = bar.action_button("light_add")
-	_check(light_action != null and not light_action.get_meta("is_text", true),
-		"Material Add light is an icon action")
-	_check(light_action != null and light_action.custom_minimum_size.x <= 44.5,
-		"Material Add light is a 44 dp icon action")
-	_check(light_action != null and light_action.get_meta("action_icon", "") == "lightbulb",
-		"Material Add light uses the lightbulb glyph")
-	_check(light_action != null and light_action.get_meta("trailing_icon", "") == "chevron-down",
-		"Material Add light advertises its menu with chevron-down")
-	_check(light_action != null and light_action.icon != null,
-		"Material Add light renders the combined glyph")
-	_check(light_action != null and light_action.get_theme_constant("icon_max_width") == 30,
-		"Material Add light widens its glyph for the menu chevron")
 
 	# Assign is enabled only when an object and a material are both selected.
 	# Clearing the library is a real UI action; bouncing the workspace runs the
@@ -712,11 +705,26 @@ func _test_context_bar_overflow_and_icons() -> void:
 	_check(editor.doc.material_system.resolve_assignment(assign_target, "", -1) == material_id,
 		"Assign writes the selected material to the selected object")
 
-	# Add light opens its real menu; choosing Omni creates and selects a real
-	# omni light and closes the menu.
+	# Add light lives in Scene, advertises its menu with a chevron, and
+	# choosing Omni creates and selects a real omni light and closes the menu.
+	editor.set_workspace("scene")
+	await get_tree().process_frame
+	var light_action: Button = bar.action_button("light_add")
+	_check(light_action != null and not light_action.get_meta("is_text", true),
+		"Scene Add light is an icon action")
+	_check(light_action != null and light_action.custom_minimum_size.x <= 44.5,
+		"Scene Add light is a 44 dp icon action")
+	_check(light_action != null and light_action.get_meta("action_icon", "") == "lightbulb",
+		"Scene Add light uses the lightbulb glyph")
+	_check(light_action != null and light_action.get_meta("trailing_icon", "") == "chevron-down",
+		"Scene Add light advertises its menu with chevron-down")
+	_check(light_action != null and light_action.icon != null,
+		"Scene Add light renders the combined glyph")
+	_check(light_action != null and light_action.get_theme_constant("icon_max_width") == 30,
+		"Scene Add light widens its glyph for the menu chevron")
 	bar.action_button("light_add").pressed.emit()
 	await get_tree().process_frame
-	_check(editor._light_menu.is_open(), "Material Add light opens the light menu")
+	_check(editor._light_menu.is_open(), "Scene Add light opens the light menu")
 	var omni_row: Button = editor._light_menu.row_button("omni")
 	_check(omni_row != null, "the light menu offers the omni row")
 	if omni_row != null:

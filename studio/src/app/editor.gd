@@ -562,15 +562,26 @@ func _build_panel_content() -> void:
 	if _rig_float != null:
 		_rig_float.set_content(_rig_panel)
 
-	# The Material workspace embeds the real library and editor. The document
-	# arrives with _adopt_document(); setup() is repeated there so both children
-	# build against the live MaterialSystem.
-	_shading_panel = ShadingPanelScript.new()
-	_shading_panel.name = "ShadingPanel"
-	_shading_panel.changed.connect(func() -> void: _on_material_sheet_changed(""))
-	_shading_panel.delete_requested.connect(_confirm_delete_material)
-	_shading_panel.color_requested.connect(_on_material_color_requested)
-	_material_workspace.mount_content(_shading_panel)
+	# The Material workspace mounts the authored ShadingPanel coordinator. The
+	# document arrives with _adopt_document(); setup() runs there so both
+	# children build against the live MaterialSystem.
+	_shading_panel = _material_workspace.shading_panel() as VBoxContainer \
+		if (_material_workspace != null and _material_workspace.has_method("shading_panel")) \
+		else null
+	if _shading_panel == null:
+		_shading_panel = ShadingPanelScript.new()
+		_shading_panel.name = "ShadingPanel"
+		if _material_workspace != null:
+			_material_workspace.mount_content(_shading_panel)
+	if not _shading_panel.changed.is_connected(_on_shading_panel_changed):
+		_shading_panel.changed.connect(_on_shading_panel_changed)
+	if not _shading_panel.delete_requested.is_connected(_confirm_delete_material):
+		_shading_panel.delete_requested.connect(_confirm_delete_material)
+	if not _shading_panel.color_requested.is_connected(_on_material_color_requested):
+		_shading_panel.color_requested.connect(_on_material_color_requested)
+	if _shading_panel.has_signal("target_picked") \
+			and not _shading_panel.is_connected("target_picked", _on_shading_target_picked):
+		_shading_panel.connect("target_picked", _on_shading_target_picked)
 
 	_render_panel = RenderPanelScript.new()
 	_render_panel.setup(doc, _view)
@@ -833,6 +844,8 @@ func _context_actions(id: String) -> Array:
 				_act("rotate", "Rotate", "tool-rotate", 92, false, true),
 				_act("scale", "Scale", "tool-scale", 88, false, true),
 				_act("add", "Add", "plus", 84),
+				_act("light_add", "Add light", "lightbulb", 82, false, false, 0.0,
+					"", "chevron-down"),
 				_act("camera_view", "Camera", "camera", 80),
 				_act("scene_tree", "Scene tree", "layers", 76, false, true),
 				_act("inspector", "Properties", "sliders-horizontal", 72, false, true),
@@ -862,18 +875,8 @@ func _context_actions(id: String) -> Array:
 		"material":
 			return [
 				_act("assign", "Assign", "check", 100, true),
-				_act("select", "Select", "tool-select", 98, false, true),
-				_act("move", "Move", "tool-move", 97, false, true),
-				_act("rotate", "Rotate", "tool-rotate", 96, false, true),
-				_act("scale", "Scale", "tool-scale", 95, false, true),
 				_act("material_new", "New", "plus", 90),
-				_act("light_add", "Add light", "lightbulb", 80, false, false, 0.0,
-					"", "chevron-down"),
-				_act("panel", "Materials panel", "panel-right", 70),
-				_act("frame", "Frame selection", "focus", 60),
-				_act("grid", "Grid", "grid-3x3", 50, false, true),
-				_act("view", "View", "orbit", 40),
-				_act("camera_view", "Camera", "camera", 30),
+				_act("panel", "Materials panel", "panel-right", 70, false, true),
 			]
 		"rig":
 			return [
@@ -963,9 +966,16 @@ func _sync_context_state() -> void:
 	_context_bar.set_action_active("inspector", inspector_visible)
 	match _context_key():
 		"material":
-			_context_bar.set_action_enabled("panel", false,
-				"The Material workspace is always open.")
-			_context_bar.set_action_active("panel", true)
+			var lib_open := false
+			if size.x < 600.0 and _material_workspace != null \
+					and _material_workspace.has_method("workspace_overlay"):
+				var mat_overlay: Control = _material_workspace.call("workspace_overlay")
+				lib_open = mat_overlay != null \
+					and mat_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY
+			elif _shading_panel != null and _shading_panel.has_method("library_expanded"):
+				lib_open = bool(_shading_panel.call("library_expanded"))
+			_context_bar.set_action_enabled("panel", true)
+			_context_bar.set_action_active("panel", lib_open)
 		"rig":
 			_context_bar.set_action_enabled("panel", false, "The panel is already open.")
 			_context_bar.set_action_active("panel", true)
@@ -1065,6 +1075,10 @@ func _on_context_action(id: String) -> void:
 			_open_view_menu(_context_bar.action_button("view"))
 		"panel":
 			match _context_key():
+				"material":
+					if _material_workspace != null \
+							and _material_workspace.has_method("toggle_library_panel"):
+						_material_workspace.call("toggle_library_panel")
 				"rig":
 					open_rig_float()
 				"render":
@@ -2456,6 +2470,12 @@ func handle_back() -> bool:
 				and graph_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY:
 			_graph_workspace.call("close_overlay")
 			return true
+	if _material_workspace != null and _material_workspace.has_method("workspace_overlay"):
+		var mat_overlay: Control = _material_workspace.call("workspace_overlay")
+		if mat_overlay != null \
+				and mat_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY:
+			_material_workspace.call("close_overlay")
+			return true
 	if _workspace_panel != null and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY:
 		_close_workspace_panel()
 		return true
@@ -3040,8 +3060,12 @@ func _apply_workspace_mounts(scene: bool) -> void:
 			graph.call("bind_timeline", _timeline)
 		if graph != null and graph.has_method("close_overlay"):
 			graph.call("close_overlay")
+		if _material_workspace != null and _material_workspace.has_method("close_overlay"):
+			_material_workspace.call("close_overlay")
 		return
 	if _workspace == "graph" and graph != null:
+		if _material_workspace != null and _material_workspace.has_method("close_overlay"):
+			_material_workspace.call("close_overlay")
 		_timeline.set_dope_only(false)
 		var segment = _timeline.detach_segment_graph() as Control
 		var canvas: Control = graph.call("canvas_mount")
@@ -3077,6 +3101,9 @@ func _apply_workspace_mounts(scene: bool) -> void:
 		detached.visible = false
 	if graph != null and graph.has_method("close_overlay"):
 		graph.call("close_overlay")
+	if _workspace == "material" and _material_workspace != null \
+			and _material_workspace.has_method("set_available_width"):
+		_material_workspace.call("set_available_width", size.x)
 
 
 ## Arranges the shell for the current workbench mode. Idempotent: it is safe to
@@ -5268,6 +5295,21 @@ func _total_keys() -> int:
 # -------------------------------------------------------------------------
 # Material surfaces
 # -------------------------------------------------------------------------
+
+func _on_shading_panel_changed() -> void:
+	_on_material_sheet_changed("")
+
+
+func _on_shading_target_picked(object_id: String, part_path: String, _surface: int) -> void:
+	if doc == null or object_id == "":
+		return
+	if part_path != "":
+		doc.set_selected_part(object_id, part_path)
+	else:
+		doc.clear_selected_part()
+		doc.set_selection(object_id)
+	_sync_context_state()
+
 
 func _on_material_sheet_changed(_material_id: String) -> void:
 	if _inspector != null:
