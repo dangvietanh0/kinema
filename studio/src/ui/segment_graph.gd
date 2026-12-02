@@ -678,7 +678,7 @@ func _build_controls() -> void:
 	add_child(_rail_scroll)
 	_rail_row = HBoxContainer.new()
 	_rail_row.add_theme_constant_override("separation", 4)
-	_rail_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_rail_row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_rail_scroll.add_child(_rail_row)
 
 	for def in PRESET_DEFS:
