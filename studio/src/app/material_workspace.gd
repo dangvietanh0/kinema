@@ -3,6 +3,8 @@ extends Control
 ## and routes the responsive library column across breakpoints (<600 overlay,
 ## 600-767 240 dp, 768-1023 280 dp, >=1024 300 dp).
 
+signal panel_state_changed
+
 const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd")
 
 const NARROW_BREAK := 600.0
@@ -39,6 +41,9 @@ func _bind() -> void:
 			_materials_button.add_theme_constant_override("h_separation", 6)
 		if not _materials_button.pressed.is_connected(toggle_library_overlay):
 			_materials_button.pressed.connect(toggle_library_overlay)
+	if _overlay != null and _overlay.has_signal("closed") \
+			and not _overlay.is_connected("closed", _on_overlay_closed):
+		_overlay.connect("closed", _on_overlay_closed)
 	if not resized.is_connected(_on_workspace_resized):
 		resized.connect(_on_workspace_resized)
 
@@ -109,11 +114,19 @@ func toggle_library_overlay() -> void:
 	_overlay.call("set_panel_width", maxf(0.0, size.x - OVERLAY_MARGIN))
 	if _shading_panel.has_method("prepare_overlay"):
 		_shading_panel.call("prepare_overlay")
+	panel_state_changed.emit()
 
 
 func close_overlay() -> void:
 	if _overlay != null:
+		var was_open: bool = _overlay.call("mode") != WorkspacePanelScript.Mode.HIDDEN
 		_overlay.call("set_mode", WorkspacePanelScript.Mode.HIDDEN)
+		if was_open:
+			panel_state_changed.emit()
+
+
+func _on_overlay_closed() -> void:
+	panel_state_changed.emit()
 
 
 func _on_workspace_resized() -> void:

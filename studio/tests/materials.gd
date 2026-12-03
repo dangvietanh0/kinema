@@ -1190,6 +1190,11 @@ func _test_material_workspace() -> void:
 		_check(mat_btn != null and mat_btn.custom_minimum_size.y >= 44.0,
 			"<600 dp Materials trigger keeps 44 dp touch height")
 		if mat_btn != null and overlay != null:
+			var panel_action: Button = editor._context_bar.action_button("panel")
+			var lib_header: Control = library_panel.find_child("Header", true, false) as Control
+			var lib_chevron: Button = library_panel.find_child("Chevron", true, false) as Button
+			_check(panel_action != null and not panel_action.button_pressed,
+				"<600 dp panel toggle starts inactive while overlay is closed")
 			mat_btn.pressed.emit()
 			await get_tree().process_frame
 			_check(overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY,
@@ -1197,29 +1202,69 @@ func _test_material_workspace() -> void:
 			_check(overlay.call("scrim").visible, "<600 dp overlay shows a scrim")
 			_check(overlay.call("content") == library_panel,
 				"<600 dp overlay hosts the real LibraryPanel")
+			_check(panel_action != null and panel_action.button_pressed,
+				"<600 dp MaterialsButton updates the top-bar panel toggle to active")
+			_check(lib_header != null and not lib_header.is_visible_in_tree(),
+				"<600 dp overlay hides the docked library header")
+			if lib_chevron != null:
+				lib_chevron.pressed.emit()
+				await get_tree().process_frame
+				_check(shading._library_scroll.visible,
+					"chevron input inside overlay does not collapse the overlay scroll")
+				_check(Prefs.get_value("ui.material_library_expanded", true) == true,
+					"overlay mode does not corrupt ui.material_library_expanded")
+			var overlay_close: Button = overlay.call("close_button")
+			_check(overlay_close != null, "<600 dp overlay exposes its Close button")
+			if overlay_close != null:
+				overlay_close.pressed.emit()
+				await get_tree().process_frame
+				_check(overlay.call("mode") == WorkspacePanelScript.Mode.HIDDEN,
+					"overlay Close button closes the <600 dp library overlay")
+				_check(panel_action != null and not panel_action.button_pressed,
+					"overlay Close button syncs the top-bar panel toggle to inactive")
+			mat_btn.pressed.emit()
+			await get_tree().process_frame
+			_check(panel_action != null and panel_action.button_pressed,
+				"reopening via MaterialsButton syncs the top-bar panel toggle to active")
 			editor.handle_back()
 			await get_tree().process_frame
 			_check(overlay.call("mode") == WorkspacePanelScript.Mode.HIDDEN and editor.workspace() == "material",
 				"Back closes the Material library overlay before leaving workspace")
+			_check(panel_action != null and not panel_action.button_pressed,
+				"Back closing the overlay syncs the top-bar panel toggle to inactive")
 
 		await _resize_material_shell(main, 1280, 800)
 		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 300.0) <= 1.0,
 			"resizing back to >=1024 dp restores the 300 dp docked library")
+		var restored_header: Control = library_panel.find_child("Header", true, false) as Control
+		_check(restored_header != null and restored_header.is_visible_in_tree(),
+			"re-docking at >=1024 dp restores the docked library header")
 
 		# Collapse to 44 dp header and persist ui.material_library_expanded.
 		var chevron: Button = library_panel.find_child("Chevron", true, false) as Button
 		_check(chevron != null and chevron.custom_minimum_size.y >= 44.0,
 			"library header chevron keeps a 44 dp target")
 		if chevron != null:
+			var panel_btn: Button = editor._context_bar.action_button("panel")
+			_check(panel_btn != null and panel_btn.button_pressed,
+				"top-bar panel toggle reads active when docked library is expanded")
 			chevron.pressed.emit()
 			await get_tree().process_frame
 			_check(not shading.library_expanded(), "clicking chevron collapses the material library")
+			_check(panel_btn != null and not panel_btn.button_pressed,
+				"collapsing via chevron syncs the top-bar panel toggle to inactive")
 			_check(Prefs.get_value("ui.material_library_expanded", true) == false,
 				"collapsed library state persists under ui.material_library_expanded")
 			_check(library_panel.size.y <= 44.5 and library_panel.size.y >= 43.5,
 				"collapsed library shrinks to its 44 dp header")
 			_check(not shading._library_scroll.visible,
 				"collapsed library hides its scroll body")
+			chevron.pressed.emit()
+			await get_tree().process_frame
+			_check(shading.library_expanded() and panel_btn != null and panel_btn.button_pressed,
+				"expanding via chevron syncs the top-bar panel toggle back to active")
+			chevron.pressed.emit()
+			await get_tree().process_frame
 
 			remove_child(main)
 			main.free()

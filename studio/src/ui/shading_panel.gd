@@ -10,6 +10,7 @@ signal changed
 signal delete_requested(material_id: String)
 signal color_requested(property: String, current: Color, material_id: String)
 signal target_picked(object_id: String, part_path: String, surface: int)
+signal library_expanded_changed(expanded: bool)
 
 const MaterialSheetScript = preload("res://src/ui/material_sheet.gd")
 const MaterialEditorSheetScript = preload("res://src/ui/material_editor_sheet.gd")
@@ -43,6 +44,7 @@ var _library: Control
 var _editor: Control
 var _target: Dictionary = {}
 var _library_expanded := true
+var _in_overlay := false
 
 
 func _ready() -> void:
@@ -401,13 +403,20 @@ func set_library_expanded(value: bool, persist := true) -> void:
 	_apply_library_expanded(value)
 	if persist:
 		Prefs.set_value(PREF_LIBRARY_EXPANDED, value)
+	library_expanded_changed.emit(value)
 
 
 func apply_library_layout() -> void:
+	_in_overlay = false
+	if _library_header != null:
+		_library_header.visible = true
 	_apply_library_expanded(_library_expanded)
 
 
 func prepare_overlay() -> void:
+	_in_overlay = true
+	if _library_header != null:
+		_library_header.visible = false
 	if _library_scroll != null:
 		_library_scroll.visible = true
 	if _library_panel != null:
@@ -528,6 +537,14 @@ func _on_assign_button_pressed() -> void:
 
 func _apply_library_expanded(value: bool) -> void:
 	_library_expanded = value
+	if _in_overlay:
+		if _library_header != null:
+			_library_header.visible = false
+		if _library_scroll != null:
+			_library_scroll.visible = true
+		return
+	if _library_header != null:
+		_library_header.visible = true
 	if _library_scroll != null:
 		_library_scroll.visible = value
 	if _library_panel != null:
@@ -539,10 +556,14 @@ func _apply_library_expanded(value: bool) -> void:
 
 
 func _on_library_chevron_pressed() -> void:
+	if _in_overlay:
+		return
 	set_library_expanded(not _library_expanded, true)
 
 
 func _on_library_header_input(event: InputEvent) -> void:
+	if _in_overlay:
+		return
 	if event is InputEventMouseButton:
 		var mouse := event as InputEventMouseButton
 		if mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT and mouse.double_click:

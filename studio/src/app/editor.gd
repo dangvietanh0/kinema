@@ -366,6 +366,12 @@ func _bind_shell() -> void:
 					and not library.is_connected(
 						"save_as_requested", _on_library_save_as_requested):
 				library.connect("save_as_requested", _on_library_save_as_requested)
+	if _material_workspace != null \
+			and _material_workspace.has_signal("panel_state_changed") \
+			and not _material_workspace.is_connected(
+				"panel_state_changed", _on_material_panel_state_changed):
+		_material_workspace.connect(
+			"panel_state_changed", _on_material_panel_state_changed)
 
 func _host_context_bar() -> void:
 	# The authored ContextBar stays in editor.tscn so it remains editable. The
@@ -582,6 +588,9 @@ func _build_panel_content() -> void:
 	if _shading_panel.has_signal("target_picked") \
 			and not _shading_panel.is_connected("target_picked", _on_shading_target_picked):
 		_shading_panel.connect("target_picked", _on_shading_target_picked)
+	if _shading_panel.has_signal("library_expanded_changed") \
+			and not _shading_panel.is_connected("library_expanded_changed", _on_material_library_expanded_changed):
+		_shading_panel.connect("library_expanded_changed", _on_material_library_expanded_changed)
 
 	_render_panel = RenderPanelScript.new()
 	_render_panel.setup(doc, _view)
@@ -5298,6 +5307,14 @@ func _total_keys() -> int:
 
 func _on_shading_panel_changed() -> void:
 	_on_material_sheet_changed("")
+
+
+func _on_material_panel_state_changed() -> void:
+	_sync_context_state()
+
+
+func _on_material_library_expanded_changed(_expanded: bool) -> void:
+	_sync_context_state()
 
 
 func _on_shading_target_picked(object_id: String, part_path: String, _surface: int) -> void:
