@@ -80,9 +80,8 @@ func _ready() -> void:
 		"home-new":
 			main._home._open_new_project_sheet()
 		"timeline", "timeline-folded":
-			main._editor.set_workspace("animate")
-			if action == "timeline-folded":
-				main._editor._timeline.set_sheet_visible(false)
+			main._editor.set_workspace("scene")
+			main._editor._set_timeline_expanded(action == "timeline")
 		"scene-rail", "scene-expanded":
 			main._editor.set_workspace("scene")
 			main._editor._toggle_scene_panel("scene")
@@ -105,31 +104,36 @@ func _ready() -> void:
 		"graphics":
 			main._editor._open_graphics_settings()
 		"render":
-			main._editor.set_workspace("render")
+			main._editor.set_workspace("scene")
+			main._editor.open_render_float()
 		"quick-render":
 			main._editor._enter_render_mode()
 		"workspace":
-			main._editor._toggle_workspace_menu()
+			main._editor.set_workspace("scene")
 		"draft":
 			main._editor._view.set_interactive(true)
 		"graph":
-			main._editor.set_workspace("animate")
+			main._editor.set_workspace("graph")
 			var timeline = main._editor._timeline
 			var graph_doc = main._editor.doc
-			timeline.set_mode("graph")
-			timeline.set_channel("position")
+			var target_channel := "position"
 			# The study selects the orbiting torus, whose keys are on rotation;
 			# photograph a channel that actually carries keys so the segment
 			# highlight and the speed stats are real.
-			if graph_doc.get_channel_keys(graph_doc.selected_id, "position").size() < 2:
+			if graph_doc.get_channel_keys(graph_doc.selected_id, target_channel).size() < 2:
 				for channel in ["rotation", "scale"]:
 					if graph_doc.get_channel_keys(graph_doc.selected_id, channel).size() >= 2:
-						timeline.set_channel(channel)
+						target_channel = channel
 						break
+			timeline.set_channel(target_channel)
 			# The playhead can sit before the first key on a fresh study; fall
 			# back to the middle of the range so a segment is always selected.
-			if not timeline.select_segment_at_time(graph_doc.current_time):
-				timeline.select_segment_at_time(graph_doc.duration * 0.5)
+			var span: Dictionary = graph_doc.segment_span_at(
+				graph_doc.selected_id, target_channel, graph_doc.current_time)
+			if span.is_empty():
+				span = graph_doc.segment_span_at(
+					graph_doc.selected_id, target_channel, graph_doc.duration * 0.5)
+			main._editor.select_graph_context(graph_doc.selected_id, target_channel, span)
 	if action != "":
 		for _i in 15:
 			await get_tree().process_frame

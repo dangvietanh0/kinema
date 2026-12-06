@@ -67,6 +67,18 @@ var _key_next: Button
 var _key_delete: Button
 var _key_bone: Button
 var _key_pose: Button
+var _key_channels_caption: Label
+var _skin_section: VBoxContainer
+var _bone_tree_host: VBoxContainer
+var _pose_panel_host: VBoxContainer
+var _ik_panel_host: VBoxContainer
+var _rest_pos_row: HBoxContainer
+var _rest_rot_row: HBoxContainer
+var _rest_scale_row: HBoxContainer
+var _rest_metrics_row: HBoxContainer
+var _pose_pos_row: HBoxContainer
+var _pose_rot_row: HBoxContainer
+var _pose_scale_row: HBoxContainer
 var _pose_panel: VBoxContainer
 var _ik_panel: VBoxContainer
 var _selected_mesh := ""
@@ -75,14 +87,19 @@ var _key_index := 0
 var _updating := false
 var _refreshing := false
 var _connected := false
+var _built := false
+var _bound := false
+var _scene_authored := false
 
 
 func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation", 0)
-	_build_shell()
-	visibility_changed.connect(_on_visibility_changed)
+	_ensure_built()
+	_bind()
+	if not visibility_changed.is_connected(_on_visibility_changed):
+		visibility_changed.connect(_on_visibility_changed)
 	set_process(true)
 
 
@@ -91,12 +108,18 @@ func setup(document) -> void:
 	rig_system = doc.rig_system if doc != null else null
 	if not _connected and doc != null:
 		_connected = true
-		doc.rigs_changed.connect(_on_rigs_changed)
-		doc.rig_selection_changed.connect(_on_rig_selection_changed)
-		doc.scene_changed.connect(_on_scene_changed)
-		doc.object_spawned.connect(_on_object_spawned)
-		doc.keyframes_changed.connect(func(_id: String) -> void: _refresh_keys())
-	_build_shell()
+		if not doc.rigs_changed.is_connected(_on_rigs_changed):
+			doc.rigs_changed.connect(_on_rigs_changed)
+		if not doc.rig_selection_changed.is_connected(_on_rig_selection_changed):
+			doc.rig_selection_changed.connect(_on_rig_selection_changed)
+		if not doc.scene_changed.is_connected(_on_scene_changed):
+			doc.scene_changed.connect(_on_scene_changed)
+		if not doc.object_spawned.is_connected(_on_object_spawned):
+			doc.object_spawned.connect(_on_object_spawned)
+		if not doc.keyframes_changed.is_connected(_on_keyframes_changed):
+			doc.keyframes_changed.connect(_on_keyframes_changed)
+	_ensure_built()
+	_bind()
 	if _tree != null:
 		_tree.setup(doc, rig_system)
 	if _pose_panel != null:
@@ -104,6 +127,20 @@ func setup(document) -> void:
 	if _ik_panel != null:
 		_ik_panel.setup(doc, rig_system)
 	refresh()
+
+
+func _on_keyframes_changed(_id: String) -> void:
+	_refresh_keys()
+
+
+func _ensure_built() -> void:
+	if _built:
+		return
+	_built = true
+	if get_node_or_null("%RigScroll") != null:
+		_scene_authored = true
+		return
+	_build_shell()
 
 
 func empty_state_visible() -> bool:
@@ -156,13 +193,17 @@ func _build_shell() -> void:
 	mode_margin.add_child(mode_box)
 	_mode_label = Kit.mono_label("Pose", Kit.TYPE_CAPTION, Kit.FOCUS_BRIGHT)
 	_mode_label.name = "RigModeLabel"
+	_mode_label.unique_name_in_owner = true
 	mode_box.add_child(_mode_label)
 	_mode_hint = Kit.label("Pose · drag a bone to rotate, or use the gizmo.", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
 	_mode_hint.name = "RigModeHint"
+	_mode_hint.unique_name_in_owner = true
 	_mode_hint.autowrap_mode = TextServer.AUTOWRAP_OFF
 	mode_box.add_child(_mode_hint)
 
 	_scroll = Kit.make_scroll("vertical")
+	_scroll.name = "RigScroll"
+	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_scroll)
 	var margin := MarginContainer.new()
@@ -174,17 +215,21 @@ func _build_shell() -> void:
 	margin.add_theme_constant_override("margin_bottom", 16)
 	_scroll.add_child(margin)
 	_content = VBoxContainer.new()
+	_content.name = "Content"
+	_content.unique_name_in_owner = true
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.add_theme_constant_override("separation", 10)
 	margin.add_child(_content)
 
 	_empty_box = VBoxContainer.new()
 	_empty_box.name = "RigEmptyState"
+	_empty_box.unique_name_in_owner = true
 	_empty_box.add_theme_constant_override("separation", 10)
 	_content.add_child(_empty_box)
 
 	_empty_label = Kit.label("No rig on the selected object.", Kit.TYPE_BODY, Kit.TEXT_MUTED)
 	_empty_label.name = "RigEmpty"
+	_empty_label.unique_name_in_owner = true
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_box.add_child(_empty_label)
 
@@ -193,16 +238,18 @@ func _build_shell() -> void:
 	_empty_box.add_child(empty_actions)
 	_empty_add = Kit.text_button("Add rig", "plus", true)
 	_empty_add.name = "AddRigButton"
+	_empty_add.unique_name_in_owner = true
 	_empty_add.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_empty_add.pressed.connect(_on_add_rig)
 	empty_actions.add_child(_empty_add)
 	_empty_import = Kit.text_button("Import model", "upload", false)
 	_empty_import.name = "ImportModelButton"
+	_empty_import.unique_name_in_owner = true
 	_empty_import.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_empty_import.pressed.connect(func() -> void: import_model_requested.emit())
 	empty_actions.add_child(_empty_import)
 
 	_sections = VBoxContainer.new()
+	_sections.name = "Sections"
+	_sections.unique_name_in_owner = true
 	_sections.add_theme_constant_override("separation", 10)
 	_content.add_child(_sections)
 
@@ -211,129 +258,118 @@ func _build_shell() -> void:
 	_sections.add_child(rig_row)
 	_rig_picker = OptionButton.new()
 	_rig_picker.name = "RigPicker"
+	_rig_picker.unique_name_in_owner = true
 	_rig_picker.custom_minimum_size = Vector2(44, ROW_HEIGHT)
 	_rig_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_rig_picker.item_selected.connect(_on_rig_picked)
 	rig_row.add_child(_rig_picker)
 
-	_tree = BoneTreeScript.new()
-	_tree.name = "BoneTree"
-	_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tree.bone_selected.connect(_on_bone_selected)
-	_tree.changed.connect(_on_tree_changed)
-	_sections.add_child(_tree)
+	_bone_tree_host = VBoxContainer.new()
+	_bone_tree_host.name = "BoneTreeHost"
+	_bone_tree_host.unique_name_in_owner = true
+	_bone_tree_host.add_theme_constant_override("separation", 0)
+	_sections.add_child(_bone_tree_host)
 
 	_build_inspector()
 	_build_bind()
 	_build_keys()
-	_pose_panel = PosePanelScript.new()
-	_pose_panel.name = "PosePanel"
-	_pose_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_pose_panel.changed.connect(_on_pose_changed)
-	_sections.add_child(_pose_panel)
-	_ik_panel = IkPanelScript.new()
-	_ik_panel.name = "IKPanel"
-	_ik_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_ik_panel.changed.connect(_on_ik_changed)
-	_sections.add_child(_ik_panel)
+
+	_pose_panel_host = VBoxContainer.new()
+	_pose_panel_host.name = "PosePanelHost"
+	_pose_panel_host.unique_name_in_owner = true
+	_pose_panel_host.add_theme_constant_override("separation", 0)
+	_sections.add_child(_pose_panel_host)
+
+	_ik_panel_host = VBoxContainer.new()
+	_ik_panel_host.name = "IKPanelHost"
+	_ik_panel_host.unique_name_in_owner = true
+	_ik_panel_host.add_theme_constant_override("separation", 0)
+	_sections.add_child(_ik_panel_host)
 
 
 func _build_inspector() -> void:
 	_inspector = VBoxContainer.new()
 	_inspector.name = "BoneInspector"
+	_inspector.unique_name_in_owner = true
 	_inspector.add_theme_constant_override("separation", 4)
 	_sections.add_child(_inspector)
 	var head := HBoxContainer.new()
 	_inspector.add_child(head)
 	_inspector_title = Kit.section_label("Bone")
+	_inspector_title.name = "InspectorTitle"
+	_inspector_title.unique_name_in_owner = true
 	_inspector_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(_inspector_title)
 	_reset_button = Kit.text_button("Reset pose", "rotate-ccw", false, true)
 	_reset_button.name = "ResetPoseButton"
+	_reset_button.unique_name_in_owner = true
 	_reset_button.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_reset_button.pressed.connect(_on_reset_pose)
 	head.add_child(_reset_button)
 	_reset_all_button = Kit.icon_button("rotate-ccw", "Reset all bone poses", 44, 18)
 	_reset_all_button.name = "ResetAllPoseButton"
-	_reset_all_button.pressed.connect(_on_reset_all_poses)
+	_reset_all_button.unique_name_in_owner = true
 	head.add_child(_reset_all_button)
 
 	_imported_note = Kit.label("Imported skeleton: rest editing is locked. Pose and IK still work.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	_imported_note.name = "ImportedRigNote"
+	_imported_note.unique_name_in_owner = true
 	_imported_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_imported_note.visible = false
 	_inspector.add_child(_imported_note)
 
 	_rest_section = VBoxContainer.new()
 	_rest_section.name = "RestSection"
+	_rest_section.unique_name_in_owner = true
 	_rest_section.add_theme_constant_override("separation", 4)
 	_inspector.add_child(_rest_section)
 	var rest_label := Kit.section_label("Rest")
 	rest_label.name = "RestSectionLabel"
+	rest_label.unique_name_in_owner = true
 	_rest_section.add_child(rest_label)
-	var position_row := HBoxContainer.new()
-	position_row.add_theme_constant_override("separation", 2)
-	_rest_section.add_child(position_row)
-	_px = _num("X", "RestPX", position_row)
-	_py = _num("Y", "RestPY", position_row)
-	_pz = _num("Z", "RestPZ", position_row)
-	var rotation_row := HBoxContainer.new()
-	rotation_row.add_theme_constant_override("separation", 2)
-	_rest_section.add_child(rotation_row)
-	_rx = _num("X°", "RestRX", rotation_row)
-	_ry = _num("Y°", "RestRY", rotation_row)
-	_rz = _num("Z°", "RestRZ", rotation_row)
-	var scale_row := HBoxContainer.new()
-	scale_row.add_theme_constant_override("separation", 2)
-	_rest_section.add_child(scale_row)
-	_sx = _num("X", "RestSX", scale_row)
-	_sy = _num("Y", "RestSY", scale_row)
-	_sz = _num("Z", "RestSZ", scale_row)
-
-	var metrics := HBoxContainer.new()
-	metrics.add_theme_constant_override("separation", 4)
-	_rest_section.add_child(metrics)
-	_length_field = _num("Len", "BoneLengthField", metrics, 0.0001, 100.0, 0.01)
-	_influence_field = _num("Inf", "BoneInfluenceField", metrics, 0.0, 1000.0, 0.05)
-	_length_field.value_changed.connect(func(_value: float) -> void: _apply_rest())
-	_influence_field.value_changed.connect(func(value: float) -> void: _apply_influence(value))
-	for field in [_px, _py, _pz, _rx, _ry, _rz, _sx, _sy, _sz]:
-		field.value_changed.connect(func(_value: float) -> void: _apply_rest())
+	_rest_pos_row = HBoxContainer.new()
+	_rest_pos_row.name = "RestPosRow"
+	_rest_pos_row.unique_name_in_owner = true
+	_rest_pos_row.add_theme_constant_override("separation", 2)
+	_rest_section.add_child(_rest_pos_row)
+	_rest_rot_row = HBoxContainer.new()
+	_rest_rot_row.name = "RestRotRow"
+	_rest_rot_row.unique_name_in_owner = true
+	_rest_rot_row.add_theme_constant_override("separation", 2)
+	_rest_section.add_child(_rest_rot_row)
+	_rest_scale_row = HBoxContainer.new()
+	_rest_scale_row.name = "RestScaleRow"
+	_rest_scale_row.unique_name_in_owner = true
+	_rest_scale_row.add_theme_constant_override("separation", 2)
+	_rest_section.add_child(_rest_scale_row)
+	_rest_metrics_row = HBoxContainer.new()
+	_rest_metrics_row.name = "RestMetricsRow"
+	_rest_metrics_row.unique_name_in_owner = true
+	_rest_metrics_row.add_theme_constant_override("separation", 4)
+	_rest_section.add_child(_rest_metrics_row)
 
 	_pose_section = VBoxContainer.new()
 	_pose_section.name = "PoseSection"
+	_pose_section.unique_name_in_owner = true
 	_pose_section.add_theme_constant_override("separation", 4)
 	_inspector.add_child(_pose_section)
 	var pose_label := Kit.section_label("Pose")
 	pose_label.name = "PoseSectionLabel"
+	pose_label.unique_name_in_owner = true
 	_pose_section.add_child(pose_label)
-	var pose_position_row := HBoxContainer.new()
-	pose_position_row.add_theme_constant_override("separation", 2)
-	_pose_section.add_child(pose_position_row)
-	_pose_px = _num("X", "PosePX", pose_position_row)
-	_pose_py = _num("Y", "PosePY", pose_position_row)
-	_pose_pz = _num("Z", "PosePZ", pose_position_row)
-	var pose_rotation_row := HBoxContainer.new()
-	pose_rotation_row.add_theme_constant_override("separation", 2)
-	_pose_section.add_child(pose_rotation_row)
-	_pose_rx = _num("X°", "PoseRX", pose_rotation_row)
-	_pose_ry = _num("Y°", "PoseRY", pose_rotation_row)
-	_pose_rz = _num("Z°", "PoseRZ", pose_rotation_row)
-	var pose_scale_row := HBoxContainer.new()
-	pose_scale_row.add_theme_constant_override("separation", 2)
-	_pose_section.add_child(pose_scale_row)
-	_pose_sx = _num("X", "PoseSX", pose_scale_row)
-	_pose_sy = _num("Y", "PoseSY", pose_scale_row)
-	_pose_sz = _num("Z", "PoseSZ", pose_scale_row)
-	_pose_px.value_changed.connect(func(_value: float) -> void: _apply_pose_position())
-	_pose_py.value_changed.connect(func(_value: float) -> void: _apply_pose_position())
-	_pose_pz.value_changed.connect(func(_value: float) -> void: _apply_pose_position())
-	_pose_rx.value_changed.connect(func(_value: float) -> void: _apply_pose_rotation())
-	_pose_ry.value_changed.connect(func(_value: float) -> void: _apply_pose_rotation())
-	_pose_rz.value_changed.connect(func(_value: float) -> void: _apply_pose_rotation())
-	_pose_sx.value_changed.connect(func(_value: float) -> void: _apply_pose_scale())
-	_pose_sy.value_changed.connect(func(_value: float) -> void: _apply_pose_scale())
-	_pose_sz.value_changed.connect(func(_value: float) -> void: _apply_pose_scale())
+	_pose_pos_row = HBoxContainer.new()
+	_pose_pos_row.name = "PosePosRow"
+	_pose_pos_row.unique_name_in_owner = true
+	_pose_pos_row.add_theme_constant_override("separation", 2)
+	_pose_section.add_child(_pose_pos_row)
+	_pose_rot_row = HBoxContainer.new()
+	_pose_rot_row.name = "PoseRotRow"
+	_pose_rot_row.unique_name_in_owner = true
+	_pose_rot_row.add_theme_constant_override("separation", 2)
+	_pose_section.add_child(_pose_rot_row)
+	_pose_scale_row = HBoxContainer.new()
+	_pose_scale_row.name = "PoseScaleRow"
+	_pose_scale_row.unique_name_in_owner = true
+	_pose_scale_row.add_theme_constant_override("separation", 2)
+	_pose_section.add_child(_pose_scale_row)
 
 
 func _num(axis: String, node_name: String, parent: HBoxContainer, minimum: float = -1000.0, maximum: float = 1000.0, step: float = 0.01) -> PanelContainer:
@@ -349,69 +385,75 @@ func _num(axis: String, node_name: String, parent: HBoxContainer, minimum: float
 
 
 func _build_bind() -> void:
-	var section := VBoxContainer.new()
-	section.add_theme_constant_override("separation", 4)
-	_sections.add_child(section)
+	_skin_section = VBoxContainer.new()
+	_skin_section.name = "SkinSection"
+	_skin_section.unique_name_in_owner = true
+	_skin_section.add_theme_constant_override("separation", 4)
+	_sections.add_child(_skin_section)
 	var title := Kit.section_label("Skin")
-	section.add_child(title)
+	title.name = "SkinTitle"
+	title.unique_name_in_owner = true
+	_skin_section.add_child(title)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
-	section.add_child(row)
+	_skin_section.add_child(row)
 	_bind_picker = OptionButton.new()
 	_bind_picker.name = "BindMeshPicker"
+	_bind_picker.unique_name_in_owner = true
 	_bind_picker.custom_minimum_size = Vector2(0, ROW_HEIGHT)
 	_bind_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_bind_picker.item_selected.connect(_on_bind_picked)
 	row.add_child(_bind_picker)
 	_bind_button = Kit.text_button("Bind", "link", true)
 	_bind_button.name = "BindButton"
+	_bind_button.unique_name_in_owner = true
 	_bind_button.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_bind_button.pressed.connect(func() -> void: bind_selected_mesh())
 	row.add_child(_bind_button)
 	_rebind_button = Kit.text_button("Rebind", "", false, true)
 	_rebind_button.name = "RebindButton"
+	_rebind_button.unique_name_in_owner = true
 	_rebind_button.custom_minimum_size = Vector2(44, ROW_HEIGHT)
-	_rebind_button.pressed.connect(func() -> void: bind_selected_mesh())
 	row.add_child(_rebind_button)
 	_unbind_button = Kit.text_button("Unbind", "", false, true)
 	_unbind_button.name = "UnbindButton"
+	_unbind_button.unique_name_in_owner = true
 	_unbind_button.custom_minimum_size = Vector2(44, ROW_HEIGHT)
-	_unbind_button.pressed.connect(_on_unbind)
 	row.add_child(_unbind_button)
 
-	_bind_progress = ProgressBar.new()
-	_bind_progress.name = "BindProgress"
-	_bind_progress.min_value = 0
-	_bind_progress.max_value = 100
-	_bind_progress.value = 0
-	_bind_progress.show_percentage = false
-	_bind_progress.custom_minimum_size = Vector2(0, 6)
-	section.add_child(_bind_progress)
 	_bind_summary = Kit.mono_label("Not bound.", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
 	_bind_summary.name = "BindSummary"
+	_bind_summary.unique_name_in_owner = true
 	_bind_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	section.add_child(_bind_summary)
+	_skin_section.add_child(_bind_summary)
 	_rebind_note = Kit.label("Change influence scale, then Rebind to apply.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	_rebind_note.name = "RebindNote"
+	_rebind_note.unique_name_in_owner = true
 	_rebind_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	section.add_child(_rebind_note)
+	_skin_section.add_child(_rebind_note)
 
 
 func _build_keys() -> void:
 	var section := VBoxContainer.new()
+	section.name = "BoneKeysSection"
+	section.unique_name_in_owner = true
 	section.add_theme_constant_override("separation", 4)
 	_sections.add_child(section)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 4)
 	section.add_child(head)
 	var title := Kit.section_label("Bone keys")
+	title.name = "KeysTitle"
+	title.unique_name_in_owner = true
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(title)
 	_key_bone_label = Kit.mono_label("", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
+	_key_bone_label.name = "KeyBoneLabel"
+	_key_bone_label.unique_name_in_owner = true
 	_key_bone_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_key_bone_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(_key_bone_label)
 	_key_count_label = Kit.mono_label("", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	_key_count_label.name = "KeyCountLabel"
+	_key_count_label.unique_name_in_owner = true
 	_key_count_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(_key_count_label)
 
@@ -420,32 +462,284 @@ func _build_keys() -> void:
 	section.add_child(row)
 	_key_prev = Kit.icon_button("chevron-left", "Previous bone key", 44, 18)
 	_key_prev.name = "PrevBoneKey"
-	_key_prev.pressed.connect(func() -> void: _step_key(-1))
+	_key_prev.unique_name_in_owner = true
 	row.add_child(_key_prev)
 	_key_next = Kit.icon_button("chevron-right", "Next bone key", 44, 18)
 	_key_next.name = "NextBoneKey"
-	_key_next.pressed.connect(func() -> void: _step_key(1))
+	_key_next.unique_name_in_owner = true
 	row.add_child(_key_next)
 	_key_delete = Kit.icon_button("trash-2", "Delete the selected bone key", 44, 18)
 	_key_delete.name = "DeleteBoneKey"
-	_key_delete.pressed.connect(_on_delete_key)
+	_key_delete.unique_name_in_owner = true
 	row.add_child(_key_delete)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
 	_key_bone = Kit.text_button("Key bone", "diamond-plus", false, true)
 	_key_bone.name = "KeyBoneButton"
+	_key_bone.unique_name_in_owner = true
 	_key_bone.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_key_bone.pressed.connect(_on_key_bone)
 	row.add_child(_key_bone)
 	_key_pose = Kit.text_button("Key pose", "diamond-plus", false, true)
 	_key_pose.name = "KeyPoseButton"
+	_key_pose.unique_name_in_owner = true
 	_key_pose.custom_minimum_size = Vector2(96, ROW_HEIGHT)
-	_key_pose.pressed.connect(_on_key_pose)
 	row.add_child(_key_pose)
-	var caption := Kit.label("Rotation, position and scale", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
-	caption.name = "KeyChannelsCaption"
-	section.add_child(caption)
+	_key_channels_caption = Kit.label("Rotation, position and scale", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	_key_channels_caption.name = "KeyChannelsCaption"
+	_key_channels_caption.unique_name_in_owner = true
+	section.add_child(_key_channels_caption)
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_mode_label = get_node_or_null("%RigModeLabel") as Label
+		_mode_hint = get_node_or_null("%RigModeHint") as Label
+		_scroll = get_node_or_null("%RigScroll") as ScrollContainer
+		_content = get_node_or_null("%Content") as VBoxContainer
+		_empty_box = get_node_or_null("%RigEmptyState") as VBoxContainer
+		_empty_label = get_node_or_null("%RigEmpty") as Label
+		_empty_add = get_node_or_null("%AddRigButton") as Button
+		_empty_import = get_node_or_null("%ImportModelButton") as Button
+		_sections = get_node_or_null("%Sections") as VBoxContainer
+		_rig_picker = get_node_or_null("%RigPicker") as OptionButton
+		_bone_tree_host = get_node_or_null("%BoneTreeHost") as VBoxContainer
+		_inspector = get_node_or_null("%BoneInspector") as VBoxContainer
+		_inspector_title = get_node_or_null("%InspectorTitle") as Label
+		_reset_button = get_node_or_null("%ResetPoseButton") as Button
+		_reset_all_button = get_node_or_null("%ResetAllPoseButton") as Button
+		_imported_note = get_node_or_null("%ImportedRigNote") as Label
+		_rest_section = get_node_or_null("%RestSection") as VBoxContainer
+		_rest_pos_row = get_node_or_null("%RestPosRow") as HBoxContainer
+		_rest_rot_row = get_node_or_null("%RestRotRow") as HBoxContainer
+		_rest_scale_row = get_node_or_null("%RestScaleRow") as HBoxContainer
+		_rest_metrics_row = get_node_or_null("%RestMetricsRow") as HBoxContainer
+		_pose_section = get_node_or_null("%PoseSection") as VBoxContainer
+		_pose_pos_row = get_node_or_null("%PosePosRow") as HBoxContainer
+		_pose_rot_row = get_node_or_null("%PoseRotRow") as HBoxContainer
+		_pose_scale_row = get_node_or_null("%PoseScaleRow") as HBoxContainer
+		_skin_section = get_node_or_null("%SkinSection") as VBoxContainer
+		_bind_picker = get_node_or_null("%BindMeshPicker") as OptionButton
+		_bind_button = get_node_or_null("%BindButton") as Button
+		_rebind_button = get_node_or_null("%RebindButton") as Button
+		_unbind_button = get_node_or_null("%UnbindButton") as Button
+		_bind_summary = get_node_or_null("%BindSummary") as Label
+		_rebind_note = get_node_or_null("%RebindNote") as Label
+		_key_bone_label = get_node_or_null("%KeyBoneLabel") as Label
+		_key_count_label = get_node_or_null("%KeyCountLabel") as Label
+		_key_prev = get_node_or_null("%PrevBoneKey") as Button
+		_key_next = get_node_or_null("%NextBoneKey") as Button
+		_key_delete = get_node_or_null("%DeleteBoneKey") as Button
+		_key_bone = get_node_or_null("%KeyBoneButton") as Button
+		_key_pose = get_node_or_null("%KeyPoseButton") as Button
+		_key_channels_caption = get_node_or_null("%KeyChannelsCaption") as Label
+		_pose_panel_host = get_node_or_null("%PosePanelHost") as VBoxContainer
+		_ik_panel_host = get_node_or_null("%IKPanelHost") as VBoxContainer
+		if _scroll != null:
+			Kit.configure_scroll(_scroll, "vertical")
+		_apply_authored_styles()
+
+	# Dynamic child widgets (never saved in .tscn)
+	if _tree == null and _bone_tree_host != null:
+		_tree = BoneTreeScript.new()
+		_tree.name = "BoneTree"
+		_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_bone_tree_host.add_child(_tree)
+	if _px == null and _rest_pos_row != null:
+		_px = _num("X", "RestPX", _rest_pos_row)
+		_py = _num("Y", "RestPY", _rest_pos_row)
+		_pz = _num("Z", "RestPZ", _rest_pos_row)
+		_rx = _num("X°", "RestRX", _rest_rot_row)
+		_ry = _num("Y°", "RestRY", _rest_rot_row)
+		_rz = _num("Z°", "RestRZ", _rest_rot_row)
+		_sx = _num("X", "RestSX", _rest_scale_row)
+		_sy = _num("Y", "RestSY", _rest_scale_row)
+		_sz = _num("Z", "RestSZ", _rest_scale_row)
+		_length_field = _num("Len", "BoneLengthField", _rest_metrics_row, 0.0001, 100.0, 0.01)
+		_influence_field = _num("Inf", "BoneInfluenceField", _rest_metrics_row, 0.0, 1000.0, 0.05)
+	if _pose_px == null and _pose_pos_row != null:
+		_pose_px = _num("X", "PosePX", _pose_pos_row)
+		_pose_py = _num("Y", "PosePY", _pose_pos_row)
+		_pose_pz = _num("Z", "PosePZ", _pose_pos_row)
+		_pose_rx = _num("X°", "PoseRX", _pose_rot_row)
+		_pose_ry = _num("Y°", "PoseRY", _pose_rot_row)
+		_pose_rz = _num("Z°", "PoseRZ", _pose_rot_row)
+		_pose_sx = _num("X", "PoseSX", _pose_scale_row)
+		_pose_sy = _num("Y", "PoseSY", _pose_scale_row)
+		_pose_sz = _num("Z", "PoseSZ", _pose_scale_row)
+	if _bind_progress == null and _skin_section != null:
+		_bind_progress = ProgressBar.new()
+		_bind_progress.name = "BindProgress"
+		_bind_progress.min_value = 0
+		_bind_progress.max_value = 100
+		_bind_progress.value = 0
+		_bind_progress.show_percentage = false
+		_bind_progress.custom_minimum_size = Vector2(0, 6)
+		_skin_section.add_child(_bind_progress)
+		if _bind_summary != null:
+			_skin_section.move_child(_bind_progress, _bind_summary.get_index())
+	if _pose_panel == null and _pose_panel_host != null:
+		_pose_panel = PosePanelScript.new()
+		_pose_panel.name = "PosePanel"
+		_pose_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_pose_panel_host.add_child(_pose_panel)
+	if _ik_panel == null and _ik_panel_host != null:
+		_ik_panel = IkPanelScript.new()
+		_ik_panel.name = "IKPanel"
+		_ik_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_ik_panel_host.add_child(_ik_panel)
+
+	# Connect signals with is_connected guards
+	if _empty_add != null and not _empty_add.pressed.is_connected(_on_add_rig):
+		_empty_add.pressed.connect(_on_add_rig)
+	if _empty_import != null and not _empty_import.pressed.is_connected(_on_import_model_pressed):
+		_empty_import.pressed.connect(_on_import_model_pressed)
+	if _rig_picker != null and not _rig_picker.item_selected.is_connected(_on_rig_picked):
+		_rig_picker.item_selected.connect(_on_rig_picked)
+	if _tree != null:
+		if not _tree.bone_selected.is_connected(_on_bone_selected):
+			_tree.bone_selected.connect(_on_bone_selected)
+		if not _tree.changed.is_connected(_on_tree_changed):
+			_tree.changed.connect(_on_tree_changed)
+	if _reset_button != null and not _reset_button.pressed.is_connected(_on_reset_pose):
+		_reset_button.pressed.connect(_on_reset_pose)
+	if _reset_all_button != null and not _reset_all_button.pressed.is_connected(_on_reset_all_poses):
+		_reset_all_button.pressed.connect(_on_reset_all_poses)
+	if _length_field != null and not _length_field.value_changed.is_connected(_on_rest_field_changed):
+		_length_field.value_changed.connect(_on_rest_field_changed)
+	if _influence_field != null and not _influence_field.value_changed.is_connected(_apply_influence):
+		_influence_field.value_changed.connect(_apply_influence)
+	for field in [_px, _py, _pz, _rx, _ry, _rz, _sx, _sy, _sz]:
+		if field != null and not field.value_changed.is_connected(_on_rest_field_changed):
+			field.value_changed.connect(_on_rest_field_changed)
+	for field in [_pose_px, _pose_py, _pose_pz]:
+		if field != null and not field.value_changed.is_connected(_on_pose_pos_changed):
+			field.value_changed.connect(_on_pose_pos_changed)
+	for field in [_pose_rx, _pose_ry, _pose_rz]:
+		if field != null and not field.value_changed.is_connected(_on_pose_rot_changed):
+			field.value_changed.connect(_on_pose_rot_changed)
+	for field in [_pose_sx, _pose_sy, _pose_sz]:
+		if field != null and not field.value_changed.is_connected(_on_pose_scale_changed):
+			field.value_changed.connect(_on_pose_scale_changed)
+	if _bind_picker != null and not _bind_picker.item_selected.is_connected(_on_bind_picked):
+		_bind_picker.item_selected.connect(_on_bind_picked)
+	if _bind_button != null and not _bind_button.pressed.is_connected(_on_bind_pressed):
+		_bind_button.pressed.connect(_on_bind_pressed)
+	if _rebind_button != null and not _rebind_button.pressed.is_connected(_on_bind_pressed):
+		_rebind_button.pressed.connect(_on_bind_pressed)
+	if _unbind_button != null and not _unbind_button.pressed.is_connected(_on_unbind):
+		_unbind_button.pressed.connect(_on_unbind)
+	if _key_prev != null and not _key_prev.pressed.is_connected(_on_prev_key_pressed):
+		_key_prev.pressed.connect(_on_prev_key_pressed)
+	if _key_next != null and not _key_next.pressed.is_connected(_on_next_key_pressed):
+		_key_next.pressed.connect(_on_next_key_pressed)
+	if _key_delete != null and not _key_delete.pressed.is_connected(_on_delete_key):
+		_key_delete.pressed.connect(_on_delete_key)
+	if _key_bone != null and not _key_bone.pressed.is_connected(_on_key_bone):
+		_key_bone.pressed.connect(_on_key_bone)
+	if _key_pose != null and not _key_pose.pressed.is_connected(_on_key_pose):
+		_key_pose.pressed.connect(_on_key_pose)
+	if _pose_panel != null and not _pose_panel.changed.is_connected(_on_pose_changed):
+		_pose_panel.changed.connect(_on_pose_changed)
+	if _ik_panel != null and not _ik_panel.changed.is_connected(_on_ik_changed):
+		_ik_panel.changed.connect(_on_ik_changed)
+
+
+func _apply_authored_styles() -> void:
+	if _mode_label != null:
+		_mode_label.add_theme_font_override("font", Kit.font_mono)
+		_mode_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_mode_label.add_theme_color_override("font_color", Kit.FOCUS_BRIGHT)
+	if _mode_hint != null:
+		_mode_hint.add_theme_font_override("font", Kit.font_regular)
+		_mode_hint.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_mode_hint.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+		_mode_hint.autowrap_mode = TextServer.AUTOWRAP_OFF
+	if _empty_label != null:
+		_empty_label.add_theme_font_override("font", Kit.font_regular)
+		_empty_label.add_theme_font_size_override("font_size", Kit.TYPE_BODY)
+		_empty_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+	for sec_label in [
+		_inspector_title,
+		get_node_or_null("%RestSectionLabel") as Label,
+		get_node_or_null("%PoseSectionLabel") as Label,
+		get_node_or_null("%SkinTitle") as Label,
+		get_node_or_null("%KeysTitle") as Label,
+	]:
+		if sec_label != null:
+			sec_label.add_theme_font_override("font", Kit.font_mono)
+			sec_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+			sec_label.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	for cap_label in [_imported_note, _rebind_note, _key_channels_caption]:
+		if cap_label != null:
+			cap_label.add_theme_font_override("font", Kit.font_regular)
+			cap_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+			cap_label.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	for mono in [_bind_summary, _key_bone_label]:
+		if mono != null:
+			mono.add_theme_font_override("font", Kit.font_mono)
+			mono.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+			mono.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+	if _key_count_label != null:
+		_key_count_label.add_theme_font_override("font", Kit.font_mono)
+		_key_count_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_key_count_label.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	for text_btn in [
+		[_empty_add, "plus"],
+		[_empty_import, "upload"],
+		[_reset_button, "rotate-ccw"],
+		[_bind_button, "link"],
+		[_key_bone, "diamond-plus"],
+		[_key_pose, "diamond-plus"],
+	]:
+		var btn: Button = text_btn[0]
+		if btn != null:
+			btn.icon = Kit.icon_texture(text_btn[1])
+			btn.add_theme_constant_override("icon_max_width", 15)
+			btn.add_theme_constant_override("h_separation", 6)
+	if _reset_all_button != null:
+		Kit.style_icon_button(_reset_all_button, "rotate-ccw", 44, 18)
+	if _key_prev != null:
+		Kit.style_icon_button(_key_prev, "chevron-left", 44, 18)
+	if _key_next != null:
+		Kit.style_icon_button(_key_next, "chevron-right", 44, 18)
+	if _key_delete != null:
+		Kit.style_icon_button(_key_delete, "trash-2", 44, 18)
+
+
+func _on_import_model_pressed() -> void:
+	import_model_requested.emit()
+
+
+func _on_rest_field_changed(_value: float) -> void:
+	_apply_rest()
+
+
+func _on_pose_pos_changed(_value: float) -> void:
+	_apply_pose_position()
+
+
+func _on_pose_rot_changed(_value: float) -> void:
+	_apply_pose_rotation()
+
+
+func _on_pose_scale_changed(_value: float) -> void:
+	_apply_pose_scale()
+
+
+func _on_bind_pressed() -> void:
+	bind_selected_mesh()
+
+
+func _on_prev_key_pressed() -> void:
+	_step_key(-1)
+
+
+func _on_next_key_pressed() -> void:
+	_step_key(1)
 
 
 func refresh() -> void:

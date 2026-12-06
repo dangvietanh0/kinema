@@ -87,6 +87,7 @@ func _ready() -> void:
 	await _test_overlay_hit_transform()
 	await _test_octahedral_bones()
 	await _test_rig_toolbar()
+	await _test_rig_float()
 	await _test_viewport_modes()
 	await _test_extrude()
 	if _capture_requested():
@@ -2379,6 +2380,259 @@ func _test_rig_toolbar() -> void:
 	_check(not ResourceLoader.exists("res://src/ui/rig_toolbar.gd"),
 		"the floating rig toolbar script is gone")
 
+	if editor.doc.is_playing:
+		editor.doc.pause()
+	var project_id: String = editor.doc.project_id
+	editor._leave(false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if project_id != "":
+		Store.delete_project(project_id)
+	main.queue_free()
+	await get_tree().process_frame
+	get_window().size = original_window
+	for _i in 3:
+		await get_tree().process_frame
+
+
+func _test_rig_float() -> void:
+	print("RIG STEP: rig float, geometry, persistence, back, reset layout, imported guard")
+	var original_window := get_window().size
+	Prefs.clear_value("ui.rig_float.rect")
+	Prefs.clear_value("ui.render_float.rect")
+	Prefs.clear_value("ui.rig_float.expanded")
+	Prefs.clear_value("ui.render_float.expanded")
+	get_window().size = Vector2i(1280, 800)
+	await get_tree().process_frame
+	var packed: PackedScene = load("res://src/app/main.tscn")
+	var main: Control = packed.instantiate()
+	add_child(main)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	main.refresh_layout_scale()
+	await get_tree().process_frame
+	Prefs.set_value("editor.workspace", "scene")
+	Prefs.set_value("ui.workspace", "scene")
+	main._on_new_project_requested("Rig float suite", "blank")
+	for _i in 5:
+		await get_tree().process_frame
+	var editor = main._editor
+	_check(editor != null, "the editor opens for the rig float suite")
+	if editor == null:
+		main.queue_free()
+		get_window().size = original_window
+		await get_tree().process_frame
+		return
+
+	var doc = editor.doc
+	var rig_id := _make_chain_rig(doc)
+	editor.set_workspace("scene")
+	editor.open_rig_float()
+	await get_tree().process_frame
+	_check(editor._rig_float.visible, "the Rig float opens")
+	_check(editor._context_bar.visible_action_ids().has("pose"),
+		"the context bar switches to Rig actions")
+	_check(not editor._render_float.visible, "opening Rig closes Render")
+	editor._rig_float.set_expanded(false)
+	await get_tree().process_frame
+	_check(not editor._rig_float.expanded() and editor._rig_float.size.y <= 44.5,
+		"collapsing the float keeps its 44 dp header")
+	_check(editor._context_bar.visible_action_ids().has("pose"),
+		"collapsing the float keeps Rig actions until closed")
+	editor.close_rig_float()
+	await get_tree().process_frame
+	_check(editor.workspace() == "scene", "closing the Rig float stays in Scene")
+	_check(not editor._context_bar.visible_action_ids().has("pose"),
+		"closing the Rig float returns to Scene actions")
+
+	editor.open_rig_float()
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	_check(not editor._rig_float.visible, "leaving Scene closes the Rig float")
+	editor.set_workspace("scene")
+	await get_tree().process_frame
+	_check(not editor._rig_float.visible, "returning to Scene does not silently reopen it")
+
+	# Re-expand and verify default/min/max clamping + resize while open.
+	editor._rig_float.set_expanded(true)
+	editor.open_rig_float()
+	await get_tree().process_frame
+	_check(absf(editor._rig_float.size.x - 360.0) <= 1.0 and absf(editor._rig_float.size.y - 420.0) <= 1.0,
+		"the Rig float defaults to 360x420 on 1280x800")
+
+	editor._rig_float.set_geometry(Rect2(5000.0, 5000.0, 900.0, 900.0))
+	await get_tree().process_frame
+	var body_rect: Rect2 = editor._scene_workspace.body().get_global_rect()
+	var max_rect: Rect2 = editor._rig_float.rect()
+	_check(body_rect.grow(0.5).encloses(max_rect),
+		"oversized float geometry clamps inside the safe body area")
+	_check(max_rect.size.x <= 560.5, "float width clamps to max 560 dp")
+	_check(max_rect.size.y <= minf(560.0, body_rect.size.y * 0.7) + 1.0,
+		"float height clamps to min(560, 70% body height)")
+
+	editor._rig_float.set_geometry(Rect2(-100.0, -100.0, 100.0, 100.0))
+	await get_tree().process_frame
+	var min_rect: Rect2 = editor._rig_float.rect()
+	_check(body_rect.grow(0.5).encloses(min_rect),
+		"undersized float geometry clamps inside the safe body area")
+	_check(min_rect.size.x >= 319.5 and min_rect.size.y >= 279.5,
+		"float clamps up to 320x280 minimum when space allows")
+
+	# Custom geometry + interactive header drag + corner resize grip.
+	_check(editor._rig_float.has_method("resize_grip") and editor._rig_float.resize_grip() != null,
+		"the Rig float exposes its bottom-left corner resize grip")
+	if editor._rig_float.has_method("resize_grip") and editor._rig_float.resize_grip() != null:
+		var grip: Control = editor._rig_float.resize_grip()
+		_check(absf(grip.size.x - 20.0) <= 1.0 and absf(grip.size.y - 20.0) <= 1.0,
+			"the desktop resize handle is 20x20 dp")
+		editor._rig_float.set_touch_mode(true)
+		await get_tree().process_frame
+		_check(grip.size.x >= 43.5 and grip.size.y >= 43.5,
+			"the touch resize grip is at least 44x44 dp")
+		# Position away from left/bottom edges so header drag and bottom-left resize have room.
+		editor._rig_float.set_geometry(Rect2(400.0, 100.0, 360.0, 300.0))
+		await get_tree().process_frame
+		# Interactive header drag repositions within safe area.
+		var drag_start_pos: Vector2 = editor._rig_float.position
+		var header_node: Control = editor._rig_float.header()
+		var h_press := InputEventMouseButton.new()
+		h_press.button_index = MOUSE_BUTTON_LEFT
+		h_press.pressed = true
+		h_press.position = Vector2(20.0, 20.0)
+		header_node.gui_input.emit(h_press)
+		var h_move := InputEventMouseMotion.new()
+		h_move.position = Vector2(-40.0, 60.0)
+		header_node.gui_input.emit(h_move)
+		var h_release := InputEventMouseButton.new()
+		h_release.button_index = MOUSE_BUTTON_LEFT
+		h_release.pressed = false
+		h_release.position = Vector2(-40.0, 60.0)
+		header_node.gui_input.emit(h_release)
+		await get_tree().process_frame
+		_check(editor._rig_float.position.x < drag_start_pos.x and editor._rig_float.position.y > drag_start_pos.y,
+			"dragging the header repositions the float")
+		_check(body_rect.grow(0.5).encloses(editor._rig_float.rect()),
+			"header drag keeps the float inside the safe area")
+		# Interactive corner resize grip drag changes size and clamps.
+		var pre_resize := Rect2(editor._rig_float.position, editor._rig_float.size)
+		var g_press := InputEventMouseButton.new()
+		g_press.button_index = MOUSE_BUTTON_LEFT
+		g_press.pressed = true
+		g_press.position = Vector2(10.0, 10.0)
+		grip.gui_input.emit(g_press)
+		var g_move := InputEventMouseMotion.new()
+		g_move.position = Vector2(-30.0, 40.0)
+		grip.gui_input.emit(g_move)
+		var g_release := InputEventMouseButton.new()
+		g_release.button_index = MOUSE_BUTTON_LEFT
+		g_release.pressed = false
+		g_release.position = Vector2(-30.0, 40.0)
+		grip.gui_input.emit(g_release)
+		await get_tree().process_frame
+		_check(editor._rig_float.size.x > pre_resize.size.x and editor._rig_float.size.y > pre_resize.size.y,
+			"dragging the bottom-left resize grip grows the float")
+		_check(body_rect.grow(0.5).encloses(editor._rig_float.rect()),
+			"corner resize keeps the float inside the safe area")
+	editor._rig_float.set_geometry(Rect2(120.0, 80.0, 410.0, 330.0))
+	await get_tree().process_frame
+	var custom_rect := Rect2(editor._rig_float.position, editor._rig_float.size)
+	_check(absf(custom_rect.size.x - 410.0) <= 1.0 and absf(custom_rect.size.y - 330.0) <= 1.0,
+		"custom float geometry preserves width and height")
+	editor._rig_float.set_expanded(false)
+	await get_tree().process_frame
+	_check(editor._rig_float.size.y <= 44.5, "collapsing keeps 44 dp header")
+	editor._rig_float.set_expanded(true)
+	await get_tree().process_frame
+	_check(absf(editor._rig_float.size.y - 330.0) <= 1.0,
+		"re-expanding restores the saved float height rather than 44 dp")
+
+	# Android Back closes the float before changing workspace.
+	var back_handled: bool = editor.handle_back()
+	await get_tree().process_frame
+	_check(back_handled and not editor._rig_float.visible and editor.workspace() == "scene",
+		"Android Back closes the float before changing workspace")
+
+	# Geometry survives project close/open.
+	var old_project_id := str(doc.project_id)
+	if doc.is_playing:
+		doc.pause()
+	editor._leave(false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if old_project_id != "":
+		Store.delete_project(old_project_id)
+	main._on_new_project_requested("Rig float reopen", "blank")
+	for _i in 5:
+		await get_tree().process_frame
+	editor = main._editor
+	doc = editor.doc
+	editor.open_rig_float()
+	await get_tree().process_frame
+	_check(absf(editor._rig_float.size.x - 410.0) <= 1.0 and absf(editor._rig_float.size.y - 330.0) <= 1.0,
+		"float geometry survives project close/open")
+	_check(absf(editor._rig_float.position.x - 120.0) <= 1.0 and absf(editor._rig_float.position.y - 80.0) <= 1.0,
+		"float position survives project close/open")
+
+	# Imported skeleton without a runtime Skeleton3D keeps Edit disabled with the existing reason.
+	var no_skel_rig: String = _make_chain_rig(doc)
+	doc.rig_system.get_rig(no_skel_rig)["imported"] = true
+	var rig_node: Node3D = doc.nodes.get(no_skel_rig)
+	var skel_node := rig_node.get_node_or_null("Skeleton3D")
+	if skel_node != null:
+		rig_node.remove_child(skel_node)
+		skel_node.free()
+	editor._sync_context_state()
+	await get_tree().process_frame
+	var edit_btn: Button = editor._context_bar.action_button("edit")
+	_check(edit_btn != null and edit_btn.disabled,
+		"imported rig without runtime Skeleton3D disables Edit")
+	_check(edit_btn != null and edit_btn.tooltip_text == "Imported skeleton: rest editing is locked.",
+		"imported rig without runtime Skeleton3D keeps the existing Edit disabled reason")
+
+	# Reset layout from Project menu clears layout prefs without touching doc.
+	Prefs.set_value("ui.scene.column_width", 320.0)
+	Prefs.set_value("ui.timeline.band_height", 145.0)
+	Prefs.set_value("ui.graph.canvas_height", 210.0)
+	Prefs.set_value("ui.graph_strip_expanded", true)
+	Prefs.set_value("ui.graph_tracks_expanded", false)
+	Prefs.set_value("ui.graph_library_expanded", false)
+	Prefs.set_value("ui.material_library_expanded", false)
+	Prefs.set_value("ui.render_float.expanded", false)
+	var undo_before_reset: int = (doc._undo_stack as Array).size()
+	var dirty_before_reset: bool = doc.is_dirty()
+	editor._workspace_bar.action_button("menu").pressed.emit()
+	await get_tree().process_frame
+	var reset_row: Button = editor._project_menu.row_button("reset_layout")
+	_check(reset_row != null, "the project menu exposes Reset layout")
+	if reset_row != null:
+		reset_row.pressed.emit()
+		await get_tree().process_frame
+		_check(absf(float(Prefs.get_value("ui.scene.column_width", 0.0)) - 240.0) <= 0.5,
+			"Reset layout restores default scene column width")
+		_check(absf(float(Prefs.get_value("ui.timeline.band_height", 0.0)) - 120.0) <= 0.5,
+			"Reset layout restores default timeline band height")
+		_check(absf(float(Prefs.get_value("ui.graph.canvas_height", -1.0))) <= 0.5,
+			"Reset layout restores default graph canvas height")
+		_check(bool(Prefs.get_value("ui.graph_strip_expanded", true)) == false,
+			"Reset layout restores graph strip expanded")
+		_check(bool(Prefs.get_value("ui.graph_tracks_expanded", false)) == true,
+			"Reset layout restores graph tracks expanded")
+		_check(bool(Prefs.get_value("ui.graph_library_expanded", false)) == true,
+			"Reset layout restores graph library expanded")
+		_check(bool(Prefs.get_value("ui.material_library_expanded", false)) == true,
+			"Reset layout restores material library expanded")
+		_check(bool(Prefs.get_value("ui.render_float.expanded", false)) == true,
+			"Reset layout restores float expanded state")
+		_check(absf(editor._rig_float.size.x - 360.0) <= 1.0 and absf(editor._rig_float.size.y - 420.0) <= 1.0,
+			"Reset layout restores open float default geometry")
+		_check((doc._undo_stack as Array).size() == undo_before_reset,
+			"Reset layout creates zero undo entries")
+		_check(doc.is_dirty() == dirty_before_reset,
+			"Reset layout leaves document dirty state untouched")
+	else:
+		editor._project_menu.close()
+
+	editor.close_rig_float()
 	if editor.doc.is_playing:
 		editor.doc.pause()
 	var project_id: String = editor.doc.project_id

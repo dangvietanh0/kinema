@@ -13,6 +13,7 @@ func _run() -> void:
 	errors.append_array(await SceneChecks.check_all_layout())
 	errors.append_array(await _check_graph_scene_contract())
 	errors.append_array(await _check_transport_assign_contract())
+	errors.append_array(await _check_task18_scenes_contract())
 	errors.append_array(_check_hit_floor_exemption())
 	for error in errors:
 		printerr("UI SCENE FAIL: " + error)
@@ -91,6 +92,33 @@ func _check_transport_assign_contract() -> Array[String]:
 			errors.append("transport bar: Animate renders its chevron icon")
 	bar.queue_free()
 	await get_tree().process_frame
+	return errors
+
+
+## Task 18 migrated scenes: rig_panel, render_panel, menu_panel, timeline_header.
+func _check_task18_scenes_contract() -> Array[String]:
+	var errors: Array[String] = []
+	for path in [
+		"res://src/ui/scenes/rig_panel.tscn",
+		"res://src/ui/scenes/render_panel.tscn",
+		"res://src/ui/scenes/menu_panel.tscn",
+		"res://src/ui/scenes/timeline_header.tscn",
+	]:
+		if not ResourceLoader.exists(path):
+			errors.append("task 18 scene missing: %s" % path)
+			continue
+		var packed: PackedScene = load(path)
+		if packed == null:
+			errors.append("task 18 scene failed to load: %s" % path)
+			continue
+		var inst := packed.instantiate()
+		if inst == null:
+			errors.append("task 18 scene failed to instantiate: %s" % path)
+			continue
+		add_child(inst)
+		await get_tree().process_frame
+		inst.queue_free()
+		await get_tree().process_frame
 	return errors
 
 

@@ -228,8 +228,8 @@ func _test_workspace_bar_and_floats() -> void:
 	await get_tree().process_frame
 	var project = editor._project_menu
 	var expected := ["settings", "import", "graphics", "interface", "performance",
-		"instrumentation", "shortcuts", "about", "close"]
-	_check(project.row_count() == expected.size(), "the project menu has nine rows")
+		"instrumentation", "reset_layout", "shortcuts", "about", "close"]
+	_check(project.row_count() == expected.size(), "the project menu has ten rows")
 	for id in expected:
 		_check(project.row_button(id) != null, "project menu row %s exists" % id)
 	_check(not project.row_button("instrumentation").visible,

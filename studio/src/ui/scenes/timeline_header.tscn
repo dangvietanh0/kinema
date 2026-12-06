@@ -1,0 +1,242 @@
+[gd_scene format=3]
+
+[node name="TimelineHeader" type="VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="PaneHeader" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+
+[node name="PaneRow" type="HBoxContainer" parent="PaneHeader"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="ClipSelector" type="Button" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 44)
+layout_mode = 2
+focus_mode = 0
+clip_text = true
+text_overrun_behavior = 3
+tooltip_text = "Active clip and layer"
+
+[node name="DopeTab" type="Button" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(60, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Dope"
+
+[node name="GraphTab" type="Button" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(60, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Graph"
+
+[node name="PrevSegment" type="Button" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Previous segment"
+
+[node name="NextSegment" type="Button" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Next segment"
+
+[node name="SegmentLabel" type="Label" parent="PaneHeader/PaneRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+clip_text = true
+text_overrun_behavior = 3
+vertical_alignment = 1
+
+[node name="GraphHeader" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+
+[node name="GraphHeaderWide" type="HBoxContainer" parent="GraphHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="WideChannelButton" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(112, 44)
+layout_mode = 2
+focus_mode = 0
+clip_text = true
+text_overrun_behavior = 3
+tooltip_text = "Object and channel"
+
+[node name="ComponentAll" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "All"
+tooltip_text = "Show All"
+
+[node name="ComponentX" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "X"
+tooltip_text = "Show X"
+
+[node name="ComponentY" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Y"
+tooltip_text = "Show Y"
+
+[node name="ComponentZ" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Z"
+tooltip_text = "Show Z"
+
+[node name="WideTabsHost" type="HBoxContainer" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="WideKeyButton" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+text = "Key"
+tooltip_text = "Key time and value"
+
+[node name="WidePresetsButton" type="Button" parent="GraphHeader/GraphHeaderWide"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Curve presets"
+
+[node name="GraphHeaderNarrow" type="VBoxContainer" parent="GraphHeader"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="NarrowTop" type="HBoxContainer" parent="GraphHeader/GraphHeaderNarrow"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="NarrowChannelButton" type="Button" parent="GraphHeader/GraphHeaderNarrow/NarrowTop"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+clip_text = true
+text_overrun_behavior = 3
+tooltip_text = "Object and channel"
+
+[node name="NarrowKeyButton" type="Button" parent="GraphHeader/GraphHeaderNarrow/NarrowTop"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+text = "Key"
+
+[node name="NarrowPresetsButton" type="Button" parent="GraphHeader/GraphHeaderNarrow/NarrowTop"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Curve presets"
+
+[node name="NarrowBottom" type="HBoxContainer" parent="GraphHeader/GraphHeaderNarrow"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="ComponentMenuButton" type="Button" parent="GraphHeader/GraphHeaderNarrow/NarrowBottom"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(64, 44)
+layout_mode = 2
+focus_mode = 0
+text = "All"
+
+[node name="NarrowTabsHost" type="HBoxContainer" parent="GraphHeader/GraphHeaderNarrow/NarrowBottom"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="MergedHeader" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+
+[node name="MergedRow" type="HBoxContainer" parent="MergedHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="MergedDopeTab" type="Button" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(60, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Dope"
+
+[node name="MergedGraphTab" type="Button" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(60, 44)
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+text = "Graph"
+
+[node name="MergedChannelButton" type="Button" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+clip_text = true
+text_overrun_behavior = 3
+tooltip_text = "Object and channel"
+
+[node name="MergedTabsHost" type="HBoxContainer" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="MergedKeyButton" type="Button" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+text = "Key"
+
+[node name="MoreButton" type="Button" parent="MergedHeader/MergedRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "More graph actions"

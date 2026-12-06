@@ -16,11 +16,15 @@ var _doc = null
 var _view = null
 var _tab := TAB_RENDER
 var _built := false
+var _bound := false
+var _scene_authored := false
 var _tabs: HBoxContainer
 var _render_tab: Button
 var _export_tab: Button
 var _render_page: ScrollContainer
+var _render_box: VBoxContainer
 var _export_page: ScrollContainer
+var _scene_export_title: Label
 var _media_sheet: Control
 var _scope_label: Label
 var _animations_toggle: Button
@@ -34,80 +38,192 @@ var _result_text := ""
 
 func _ready() -> void:
 	_ensure_built()
+	_bind()
 
 
 func _ensure_built() -> void:
 	if _built:
 		return
 	_built = true
+	if get_node_or_null("%Tabs") != null:
+		_scene_authored = true
+		return
 	add_theme_constant_override("separation", 0)
 	_tabs = HBoxContainer.new()
+	_tabs.name = "Tabs"
+	_tabs.unique_name_in_owner = true
 	_tabs.add_theme_constant_override("separation", 2)
 	_tabs.custom_minimum_size.y = 44
 	add_child(_tabs)
-	var group := ButtonGroup.new()
-	group.allow_unpress = false
 	_render_tab = Kit.text_toggle("Render")
-	_render_tab.button_group = group
+	_render_tab.name = "RenderTab"
+	_render_tab.unique_name_in_owner = true
 	_render_tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_render_tab.button_pressed = true
-	_render_tab.toggled.connect(func(on: bool) -> void:
-		if on:
-			set_active_tab(TAB_RENDER)
-	)
 	_tabs.add_child(_render_tab)
 	_export_tab = Kit.text_toggle("3D export")
-	_export_tab.button_group = group
+	_export_tab.name = "ExportTab"
+	_export_tab.unique_name_in_owner = true
 	_export_tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_export_tab.toggled.connect(func(on: bool) -> void:
-		if on:
-			set_active_tab(TAB_EXPORT)
-	)
 	_tabs.add_child(_export_tab)
 
 	_render_page = _make_page()
+	_render_page.name = "RenderPage"
+	_render_page.unique_name_in_owner = true
 	var render_margin := _make_margin()
 	_render_page.add_child(render_margin)
-	var render_box := VBoxContainer.new()
-	render_box.add_theme_constant_override("separation", 8)
-	render_margin.add_child(render_box)
-	_media_sheet = MediaExportSheetScript.new()
-	render_box.add_child(_media_sheet)
+	_render_box = VBoxContainer.new()
+	_render_box.name = "RenderBox"
+	_render_box.unique_name_in_owner = true
+	_render_box.add_theme_constant_override("separation", 8)
+	render_margin.add_child(_render_box)
 	add_child(_render_page)
 
 	_export_page = _make_page()
+	_export_page.name = "ExportPage"
+	_export_page.unique_name_in_owner = true
 	_export_page.visible = false
 	var export_margin := _make_margin()
 	_export_page.add_child(export_margin)
 	var export_box := VBoxContainer.new()
 	export_box.add_theme_constant_override("separation", 10)
 	export_margin.add_child(export_box)
-	export_box.add_child(Kit.section_label("Scene export"))
+	_scene_export_title = Kit.section_label("Scene export")
+	_scene_export_title.name = "SceneExportTitle"
+	_scene_export_title.unique_name_in_owner = true
+	export_box.add_child(_scene_export_title)
 	_scope_label = Kit.label("Whole scene", Kit.TYPE_BODY, Kit.TEXT_MUTED)
+	_scope_label.name = "ScopeLabel"
+	_scope_label.unique_name_in_owner = true
 	_scope_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	export_box.add_child(_scope_label)
 	_animations_toggle = Kit.text_toggle("Animations")
+	_animations_toggle.name = "AnimationsToggle"
+	_animations_toggle.unique_name_in_owner = true
 	_animations_toggle.button_pressed = true
 	_animations_toggle.tooltip_text = "Export the active clip as a real glTF animation."
 	export_box.add_child(_animations_toggle)
 	_selection_toggle = Kit.text_toggle("Selection only")
+	_selection_toggle.name = "SelectionToggle"
+	_selection_toggle.unique_name_in_owner = true
 	_selection_toggle.tooltip_text = SELECT_REASON
-	_selection_toggle.toggled.connect(func(_on: bool) -> void: _update_scope())
 	export_box.add_child(_selection_toggle)
 	_export_button = Kit.text_button("Export GLB", "download", true, true)
-	_export_button.pressed.connect(_on_export_pressed)
+	_export_button.name = "ExportButton"
+	_export_button.unique_name_in_owner = true
 	export_box.add_child(_export_button)
 	_status_label = Kit.label("", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
+	_status_label.name = "StatusLabel"
+	_status_label.unique_name_in_owner = true
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	export_box.add_child(_status_label)
 	_result_label = Kit.label("", Kit.TYPE_CAPTION, Kit.TEXT)
+	_result_label.name = "ResultLabel"
+	_result_label.unique_name_in_owner = true
 	_result_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_result_label.visible = false
 	export_box.add_child(_result_label)
 	add_child(_export_page)
-	if _doc != null:
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_tabs = get_node_or_null("%Tabs") as HBoxContainer
+		_render_tab = get_node_or_null("%RenderTab") as Button
+		_export_tab = get_node_or_null("%ExportTab") as Button
+		_render_page = get_node_or_null("%RenderPage") as ScrollContainer
+		_render_box = get_node_or_null("%RenderBox") as VBoxContainer
+		_export_page = get_node_or_null("%ExportPage") as ScrollContainer
+		_scene_export_title = get_node_or_null("%SceneExportTitle") as Label
+		_scope_label = get_node_or_null("%ScopeLabel") as Label
+		_animations_toggle = get_node_or_null("%AnimationsToggle") as Button
+		_selection_toggle = get_node_or_null("%SelectionToggle") as Button
+		_export_button = get_node_or_null("%ExportButton") as Button
+		_status_label = get_node_or_null("%StatusLabel") as Label
+		_result_label = get_node_or_null("%ResultLabel") as Label
+		if _render_page != null:
+			Kit.configure_scroll(_render_page, "vertical")
+		if _export_page != null:
+			Kit.configure_scroll(_export_page, "vertical")
+		_apply_authored_styles()
+
+	var group := ButtonGroup.new()
+	group.allow_unpress = false
+	if _render_tab != null:
+		_render_tab.button_group = group
+		if not _render_tab.toggled.is_connected(_on_render_tab_toggled):
+			_render_tab.toggled.connect(_on_render_tab_toggled)
+	if _export_tab != null:
+		_export_tab.button_group = group
+		if not _export_tab.toggled.is_connected(_on_export_tab_toggled):
+			_export_tab.toggled.connect(_on_export_tab_toggled)
+	if _selection_toggle != null and not _selection_toggle.toggled.is_connected(_on_selection_toggled):
+		_selection_toggle.toggled.connect(_on_selection_toggled)
+	if _export_button != null and not _export_button.pressed.is_connected(_on_export_pressed):
+		_export_button.pressed.connect(_on_export_pressed)
+
+	if _media_sheet == null and _render_box != null:
+		_media_sheet = MediaExportSheetScript.new()
+		_media_sheet.name = "MediaExportSheet"
+		_render_box.add_child(_media_sheet)
+	if _doc != null and _media_sheet != null:
 		_media_sheet.setup(_doc, _view)
 		refresh()
+
+
+func _apply_authored_styles() -> void:
+	for toggle in [_render_tab, _export_tab, _animations_toggle, _selection_toggle]:
+		if toggle == null:
+			continue
+		toggle.focus_mode = Control.FOCUS_NONE
+		toggle.add_theme_font_override("font", Kit.font_medium)
+		toggle.add_theme_font_size_override("font_size", Kit.TYPE_BODY)
+		toggle.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+		toggle.add_theme_color_override("font_hover_color", Kit.TEXT)
+		toggle.add_theme_color_override("font_pressed_color", Kit.TEXT)
+		toggle.add_theme_color_override("font_hover_pressed_color", Kit.TEXT)
+		toggle.add_theme_stylebox_override("normal", Kit.style_with_margins(Color(0, 0, 0, 0), Kit.R_CONTROL, Color(0, 0, 0, 0), 0, Vector4(9, 2, 9, 2)))
+		toggle.add_theme_stylebox_override("hover", Kit.style_with_margins(Kit.SURFACE_HOVER, Kit.R_CONTROL, Color(0, 0, 0, 0), 0, Vector4(9, 2, 9, 2)))
+		toggle.add_theme_stylebox_override("pressed", Kit.style_with_margins(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0, Vector4(9, 2, 9, 2)))
+		toggle.add_theme_stylebox_override("hover_pressed", Kit.style_with_margins(Kit.SURFACE_ACTIVE.lightened(0.04), Kit.R_CONTROL, Color(0, 0, 0, 0), 0, Vector4(9, 2, 9, 2)))
+		toggle.add_theme_stylebox_override("focus", Kit.flat_style(Color(0, 0, 0, 0), Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
+	if _scene_export_title != null:
+		_scene_export_title.add_theme_font_override("font", Kit.font_mono)
+		_scene_export_title.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_scene_export_title.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	if _scope_label != null:
+		_scope_label.add_theme_font_override("font", Kit.font_regular)
+		_scope_label.add_theme_font_size_override("font_size", Kit.TYPE_BODY)
+		_scope_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+	if _status_label != null:
+		_status_label.add_theme_font_override("font", Kit.font_regular)
+		_status_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_status_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+	if _result_label != null:
+		_result_label.add_theme_font_override("font", Kit.font_regular)
+		_result_label.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+		_result_label.add_theme_color_override("font_color", Kit.TEXT)
+	if _export_button != null:
+		_export_button.icon = Kit.icon_texture("download")
+		_export_button.add_theme_constant_override("icon_max_width", 15)
+		_export_button.add_theme_constant_override("h_separation", 6)
+
+
+func _on_render_tab_toggled(on: bool) -> void:
+	if on:
+		set_active_tab(TAB_RENDER)
+
+
+func _on_export_tab_toggled(on: bool) -> void:
+	if on:
+		set_active_tab(TAB_EXPORT)
+
+
+func _on_selection_toggled(_on: bool) -> void:
+	_update_scope()
 
 
 func _make_page() -> ScrollContainer:
@@ -129,6 +245,7 @@ func _make_margin() -> MarginContainer:
 
 func setup(doc, view = null) -> void:
 	_ensure_built()
+	_bind()
 	_doc = doc
 	_view = view
 	if _media_sheet != null:
@@ -138,6 +255,7 @@ func setup(doc, view = null) -> void:
 
 func set_active_tab(tab: String) -> void:
 	_ensure_built()
+	_bind()
 	var next := TAB_EXPORT if tab == TAB_EXPORT else TAB_RENDER
 	_tab = next
 	if _render_tab != null:
@@ -157,6 +275,7 @@ func active_tab() -> String:
 
 func export_button() -> Button:
 	_ensure_built()
+	_bind()
 	return _export_button
 
 
@@ -166,6 +285,7 @@ func result_text() -> String:
 
 func media_sheet() -> Control:
 	_ensure_built()
+	_bind()
 	return _media_sheet
 
 
@@ -179,11 +299,13 @@ func scope_text() -> String:
 
 func selection_toggle() -> Button:
 	_ensure_built()
+	_bind()
 	return _selection_toggle
 
 
 func animations_toggle() -> Button:
 	_ensure_built()
+	_bind()
 	return _animations_toggle
 
 

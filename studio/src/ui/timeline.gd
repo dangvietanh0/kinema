@@ -138,6 +138,7 @@ var _duration_open := false
 var _hint_seen := false
 
 # Pane header (clip/layer, Dope/Graph, segment navigation).
+var _timeline_header: VBoxContainer
 var _pane_header_panel: PanelContainer
 var _clip_selector: Button
 var _dope_tab: Button
@@ -259,14 +260,271 @@ func _ready() -> void:
 	add_theme_constant_override("separation", 0)
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_build_transport()
-	_build_pane_header()
-	_build_graph_header()
-	_build_merged_header()
+	_ensure_built_headers()
 	_build_duration_row()
 	_build_sheet()
 	_build_segment_graph()
-	resized.connect(_refresh_layout)
+	if not resized.is_connected(_refresh_layout):
+		resized.connect(_refresh_layout)
 	_refresh_layout()
+
+
+func _ensure_built_headers() -> void:
+	_timeline_header = get_node_or_null("TimelineHeader") as VBoxContainer
+	if _timeline_header != null:
+		move_child(_transport_panel, 0)
+		move_child(_timeline_header, 1)
+		_bind_authored_headers()
+		return
+	_build_pane_header()
+	_build_graph_header()
+	_build_merged_header()
+
+
+func _bind_authored_headers() -> void:
+	if _timeline_header == null:
+		return
+	_pane_header_panel = _timeline_header.get_node_or_null("%PaneHeader") as PanelContainer
+	_clip_selector = _timeline_header.get_node_or_null("%ClipSelector") as Button
+	_dope_tab = _timeline_header.get_node_or_null("%DopeTab") as Button
+	_graph_tab = _timeline_header.get_node_or_null("%GraphTab") as Button
+	_prev_button = _timeline_header.get_node_or_null("%PrevSegment") as Button
+	_next_button = _timeline_header.get_node_or_null("%NextSegment") as Button
+	_segment_label = _timeline_header.get_node_or_null("%SegmentLabel") as Label
+
+	_graph_header_panel = _timeline_header.get_node_or_null("%GraphHeader") as PanelContainer
+	_graph_header_wide = _timeline_header.get_node_or_null("%GraphHeaderWide") as HBoxContainer
+	_wide_channel_button = _timeline_header.get_node_or_null("%WideChannelButton") as Button
+	_component_buttons.clear()
+	for comp_name in ["ComponentAll", "ComponentX", "ComponentY", "ComponentZ"]:
+		var chip := _timeline_header.get_node_or_null("%" + comp_name) as Button
+		if chip != null:
+			_component_buttons.append(chip)
+	_wide_tabs_host = _timeline_header.get_node_or_null("%WideTabsHost") as HBoxContainer
+	_key_button = _timeline_header.get_node_or_null("%WideKeyButton") as Button
+	_presets_button = _timeline_header.get_node_or_null("%WidePresetsButton") as Button
+	_graph_header_narrow = _timeline_header.get_node_or_null("%GraphHeaderNarrow") as VBoxContainer
+	_narrow_channel_button = _timeline_header.get_node_or_null("%NarrowChannelButton") as Button
+	_narrow_key_button = _timeline_header.get_node_or_null("%NarrowKeyButton") as Button
+	_narrow_presets_button = _timeline_header.get_node_or_null("%NarrowPresetsButton") as Button
+	_component_menu_button = _timeline_header.get_node_or_null("%ComponentMenuButton") as Button
+	_narrow_tabs_host = _timeline_header.get_node_or_null("%NarrowTabsHost") as HBoxContainer
+
+	_merged_header_panel = _timeline_header.get_node_or_null("%MergedHeader") as PanelContainer
+	_merged_row = _timeline_header.get_node_or_null("%MergedRow") as HBoxContainer
+	_merged_dope_tab = _timeline_header.get_node_or_null("%MergedDopeTab") as Button
+	_merged_graph_tab = _timeline_header.get_node_or_null("%MergedGraphTab") as Button
+	_merged_channel_button = _timeline_header.get_node_or_null("%MergedChannelButton") as Button
+	_merged_tabs_host = _timeline_header.get_node_or_null("%MergedTabsHost") as HBoxContainer
+	_merged_key_button = _timeline_header.get_node_or_null("%MergedKeyButton") as Button
+	_more_button = _timeline_header.get_node_or_null("%MoreButton") as Button
+
+	for panel in [_pane_header_panel, _graph_header_panel, _merged_header_panel]:
+		if panel != null:
+			_style_header_panel(panel)
+
+	if _clip_selector != null:
+		_style_small_text_button(_clip_selector, 112.0)
+		if not _clip_selector.pressed.is_connected(_on_clip_selector_pressed):
+			_clip_selector.pressed.connect(_on_clip_selector_pressed)
+
+	_pane_tab_group = ButtonGroup.new()
+	if _dope_tab != null:
+		_style_mode_tab(_dope_tab, _pane_tab_group)
+		if not _dope_tab.pressed.is_connected(_on_dope_tab_pressed):
+			_dope_tab.pressed.connect(_on_dope_tab_pressed)
+	if _graph_tab != null:
+		_style_mode_tab(_graph_tab, _pane_tab_group)
+		if not _graph_tab.pressed.is_connected(_on_graph_tab_pressed):
+			_graph_tab.pressed.connect(_on_graph_tab_pressed)
+	if _prev_button != null:
+		Kit.style_icon_button(_prev_button, "chevron-left", 44, 16)
+		_prev_button.set_meta("action_id", "prev_segment")
+		_prev_button.set_meta("action_icon", "chevron-left")
+		if not _prev_button.pressed.is_connected(_on_prev_segment_pressed):
+			_prev_button.pressed.connect(_on_prev_segment_pressed)
+	if _next_button != null:
+		Kit.style_icon_button(_next_button, "chevron-right", 44, 16)
+		_next_button.set_meta("action_id", "next_segment")
+		_next_button.set_meta("action_icon", "chevron-right")
+		if not _next_button.pressed.is_connected(_on_next_segment_pressed):
+			_next_button.pressed.connect(_on_next_segment_pressed)
+	if _segment_label != null:
+		_segment_label.add_theme_font_override("font", Kit.font_mono)
+		_segment_label.add_theme_font_size_override("font_size", 11)
+		_segment_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+
+	if _wide_channel_button != null:
+		_style_small_text_button(_wide_channel_button, 112.0)
+		if not _wide_channel_button.pressed.is_connected(_on_wide_channel_pressed):
+			_wide_channel_button.pressed.connect(_on_wide_channel_pressed)
+	for i in range(_component_buttons.size()):
+		var chip := _component_buttons[i]
+		_style_small_text_button(chip, 44.0, 11)
+		var comp := str(COMPONENTS[i]) if i < COMPONENTS.size() else "all"
+		var cb := _on_component_chip_pressed.bind(comp)
+		if not chip.pressed.is_connected(cb):
+			chip.pressed.connect(cb)
+	if _key_button != null:
+		_style_small_text_button(_key_button, 44.0, 11)
+		if not _key_button.pressed.is_connected(_request_key_info):
+			_key_button.pressed.connect(_request_key_info)
+	if _presets_button != null:
+		Kit.style_icon_button(_presets_button, "sliders-horizontal", 44, 16)
+		_presets_button.set_meta("action_id", "presets")
+		if not _presets_button.pressed.is_connected(_on_wide_presets_pressed):
+			_presets_button.pressed.connect(_on_wide_presets_pressed)
+
+	if _narrow_channel_button != null:
+		_style_small_text_button(_narrow_channel_button, 96.0)
+		if not _narrow_channel_button.pressed.is_connected(_on_narrow_channel_pressed):
+			_narrow_channel_button.pressed.connect(_on_narrow_channel_pressed)
+	if _narrow_key_button != null:
+		_style_small_text_button(_narrow_key_button, 44.0, 11)
+		if not _narrow_key_button.pressed.is_connected(_request_key_info):
+			_narrow_key_button.pressed.connect(_request_key_info)
+	if _narrow_presets_button != null:
+		Kit.style_icon_button(_narrow_presets_button, "sliders-horizontal", 44, 16)
+		if not _narrow_presets_button.pressed.is_connected(_on_narrow_presets_pressed):
+			_narrow_presets_button.pressed.connect(_on_narrow_presets_pressed)
+	if _component_menu_button != null:
+		_style_small_text_button(_component_menu_button, 64.0, 11, "chevron-down")
+		if not _component_menu_button.pressed.is_connected(_open_component_menu):
+			_component_menu_button.pressed.connect(_open_component_menu)
+
+	_merged_tab_group = ButtonGroup.new()
+	if _merged_dope_tab != null:
+		_style_mode_tab(_merged_dope_tab, _merged_tab_group)
+		if not _merged_dope_tab.pressed.is_connected(_on_dope_tab_pressed):
+			_merged_dope_tab.pressed.connect(_on_dope_tab_pressed)
+	if _merged_graph_tab != null:
+		_style_mode_tab(_merged_graph_tab, _merged_tab_group)
+		if not _merged_graph_tab.pressed.is_connected(_on_graph_tab_pressed):
+			_merged_graph_tab.pressed.connect(_on_graph_tab_pressed)
+	if _merged_channel_button != null:
+		_style_small_text_button(_merged_channel_button, 96.0)
+		if not _merged_channel_button.pressed.is_connected(_on_merged_channel_pressed):
+			_merged_channel_button.pressed.connect(_on_merged_channel_pressed)
+	if _merged_key_button != null:
+		_style_small_text_button(_merged_key_button, 44.0, 11)
+		if not _merged_key_button.pressed.is_connected(_request_key_info):
+			_merged_key_button.pressed.connect(_request_key_info)
+	if _more_button != null:
+		Kit.style_icon_button(_more_button, "ellipsis-vertical", 44, 16)
+		_more_button.set_meta("action_id", "more")
+		_more_button.set_meta("action_icon", "ellipsis-vertical")
+		if not _more_button.pressed.is_connected(_open_more_menu):
+			_more_button.pressed.connect(_open_more_menu)
+
+	_ensure_header_menus()
+
+
+func _ensure_header_menus() -> void:
+	if _component_menu == null:
+		_component_menu = PopupMenu.new()
+		for i in range(COMPONENTS.size()):
+			_component_menu.add_check_item(str(COMPONENT_LABELS.get(COMPONENTS[i], COMPONENTS[i])), i)
+		if not _component_menu.id_pressed.is_connected(_on_component_menu_id):
+			_component_menu.id_pressed.connect(_on_component_menu_id)
+		add_child(_component_menu)
+	if _more_menu == null:
+		_more_menu = PopupMenu.new()
+		if not _more_menu.id_pressed.is_connected(_on_more_menu_id):
+			_more_menu.id_pressed.connect(_on_more_menu_id)
+		add_child(_more_menu)
+
+
+func _on_clip_selector_pressed() -> void:
+	_open_clip_menu()
+
+
+func _on_dope_tab_pressed() -> void:
+	set_mode("dope")
+
+
+func _on_graph_tab_pressed() -> void:
+	set_mode("graph")
+
+
+func _on_prev_segment_pressed() -> void:
+	_step_segment(-1)
+
+
+func _on_next_segment_pressed() -> void:
+	_step_segment(1)
+
+
+func _on_wide_channel_pressed() -> void:
+	_open_channel_menu(_wide_channel_button)
+
+
+func _on_narrow_channel_pressed() -> void:
+	_open_channel_menu(_narrow_channel_button)
+
+
+func _on_merged_channel_pressed() -> void:
+	_open_channel_menu(_merged_channel_button)
+
+
+func _on_wide_presets_pressed() -> void:
+	_open_presets_menu(_presets_button)
+
+
+func _on_narrow_presets_pressed() -> void:
+	_open_presets_menu(_narrow_presets_button)
+
+
+func _on_component_chip_pressed(component: String) -> void:
+	_set_component(component)
+
+
+func _on_component_menu_id(index: int) -> void:
+	if index >= 0 and index < COMPONENTS.size():
+		_set_component(str(COMPONENTS[index]))
+
+
+func _style_header_panel(panel: PanelContainer) -> void:
+	panel.custom_minimum_size.y = HEADER_H
+	var style := Kit.flat_style(Kit.SURFACE_2, Kit.R_PANEL, Color(0, 0, 0, 0), 0)
+	style.content_margin_left = 4
+	style.content_margin_right = 4
+	style.content_margin_top = 0
+	style.content_margin_bottom = 0
+	panel.add_theme_stylebox_override("panel", style)
+
+
+func _style_small_text_button(button: Button, min_w: float, font_size: int = -1, icon_name: String = "") -> void:
+	button.focus_mode = Control.FOCUS_NONE
+	button.custom_minimum_size = Vector2(min_w, HEADER_H)
+	button.theme_type_variation = "SmallButton"
+	button.add_theme_constant_override("h_separation", 6)
+	if font_size > 0:
+		button.add_theme_font_size_override("font_size", font_size)
+	if icon_name != "":
+		button.icon = Kit.icon_texture(icon_name)
+		button.add_theme_constant_override("icon_max_width", 15)
+
+
+func _style_mode_tab(button: Button, group: ButtonGroup) -> void:
+	button.toggle_mode = true
+	button.button_group = group
+	button.focus_mode = Control.FOCUS_NONE
+	button.custom_minimum_size = Vector2(60, HEADER_H)
+	button.add_theme_font_size_override("font_size", 11)
+	var normal := Kit.flat_style(Kit.SURFACE_2, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	var hover := Kit.flat_style(Kit.SURFACE_HOVER, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	var active := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+	active.set_border_width_all(0)
+	active.border_width_bottom = 2
+	active.border_color = Kit.FOCUS_BRIGHT
+	var hover_active := active.duplicate() as StyleBoxFlat
+	button.add_theme_stylebox_override("normal", normal)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", active)
+	button.add_theme_stylebox_override("hover_pressed", hover_active)
+	for state in ["font_color", "font_hover_color", "font_pressed_color",
+			"font_hover_pressed_color"]:
+		button.add_theme_color_override(state, Kit.TEXT)
 
 func setup(document: Node3D) -> void:
 	doc = document
@@ -1741,6 +1999,10 @@ func _refresh_layout() -> void:
 	if _graph_header_panel != null:
 		_graph_header_panel.visible = not compacted and _mode == "graph" \
 			and not _dope_only and not _strip_mode
+	if _timeline_header != null:
+		_timeline_header.visible = (_pane_header_panel != null and _pane_header_panel.visible) \
+			or (_graph_header_panel != null and _graph_header_panel.visible) \
+			or (_merged_header_panel != null and _merged_header_panel.visible)
 	var narrow := measured < 600.0
 	if _graph_header_wide != null:
 		_graph_header_wide.visible = not narrow

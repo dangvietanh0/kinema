@@ -22,6 +22,10 @@ const EditorViewScript = preload("res://src/viewport/editor_view.gd")
 const OutlinerPanelScene = preload("res://src/ui/scenes/outliner_panel.tscn")
 const InspectorPanelScene = preload("res://src/ui/scenes/inspector_panel.tscn")
 const SavedGraphsPanelScene = preload("res://src/ui/scenes/saved_graphs_panel.tscn")
+const RigPanelScene = preload("res://src/ui/scenes/rig_panel.tscn")
+const RenderPanelScene = preload("res://src/ui/scenes/render_panel.tscn")
+const MenuPanelScene = preload("res://src/ui/scenes/menu_panel.tscn")
+const TimelineHeaderScene = preload("res://src/ui/scenes/timeline_header.tscn")
 const TimelineScript = preload("res://src/ui/timeline.gd")
 const OverlayScript = preload("res://src/ui/overlay.gd")
 const WorkspaceBarScript = preload("res://src/ui/components/workspace_bar.gd")
@@ -248,6 +252,10 @@ func _ready() -> void:
 		_context_bar.set_touch_mode(touch)
 	if _workspace_bar != null:
 		_workspace_bar.set_touch_mode(touch)
+	if _rig_float != null and _rig_float.has_method("set_touch_mode"):
+		_rig_float.set_touch_mode(touch)
+	if _render_float != null and _render_float.has_method("set_touch_mode"):
+		_render_float.set_touch_mode(touch)
 	_build_body()
 	_build_transport_bar()
 	_build_instrumentation()
@@ -263,27 +271,33 @@ func _ready() -> void:
 	# The shell menus are persistent nodes so their rows and scrim do not have
 	# to be rebuilt on every open. They paint above the workbench and below the
 	# modal overlay (z 100).
-	_project_menu = MenuPanelScript.new()
+	_project_menu = MenuPanelScene.instantiate()
 	_project_menu.name = "ProjectMenu"
 	_project_menu.row_selected.connect(_on_project_menu_row)
 	_menus.add_child(_project_menu)
 
-	_view_menu = MenuPanelScript.new()
+	_view_menu = MenuPanelScene.instantiate()
 	_view_menu.name = "ViewMenu"
 	_view_menu.row_selected.connect(_on_view_menu_row)
 	_menus.add_child(_view_menu)
-	_rig_axis_menu = MenuPanelScript.new()
+	_rig_axis_menu = MenuPanelScene.instantiate()
 	_rig_axis_menu.name = "RigAxisMenu"
 	_rig_axis_menu.row_selected.connect(_on_rig_axis_menu_row)
 	_menus.add_child(_rig_axis_menu)
-	_light_menu = MenuPanelScript.new()
+	_light_menu = MenuPanelScene.instantiate()
 	_light_menu.name = "LightMenu"
 	_light_menu.row_selected.connect(_on_light_menu_row)
 	_menus.add_child(_light_menu)
-	_camera_menu = MenuPanelScript.new()
+	_camera_menu = MenuPanelScene.instantiate()
 	_camera_menu.name = "CameraMenu"
 	_camera_menu.row_selected.connect(_on_camera_menu_row)
 	_menus.add_child(_camera_menu)
+
+	if _floating_layer != null and not _floating_layer.resized.is_connected(_sync_float_safe_rects):
+		_floating_layer.resized.connect(_sync_float_safe_rects)
+	if _scene_workspace != null and _scene_workspace.body() != null \
+			and not _scene_workspace.body().resized.is_connected(_sync_float_safe_rects):
+		_scene_workspace.body().resized.connect(_sync_float_safe_rects)
 
 	_autosave = Timer.new()
 	_autosave.wait_time = _autosave_seconds()
@@ -464,6 +478,9 @@ func _build_body() -> void:
 func _build_timeline() -> void:
 	_timeline = TimelineScript.new()
 	_timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var authored_header := TimelineHeaderScene.instantiate()
+	authored_header.name = "TimelineHeader"
+	_timeline.add_child(authored_header)
 	_timeline.notice.connect(_on_timeline_notice)
 	_timeline.duration_confirmation_requested.connect(_on_timeline_duration_confirmation)
 	_timeline.time_entry_requested.connect(_open_time_entry_sheet)
@@ -559,7 +576,7 @@ func _build_panel_content() -> void:
 	_rig_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_rig_frame.add_theme_stylebox_override("panel", Kit.flat_style(Kit.SURFACE, 0, Color(0, 0, 0, 0), 0))
 
-	_rig_panel = RigPanelScript.new()
+	_rig_panel = RigPanelScene.instantiate()
 	_rig_panel.rig_mode_changed.connect(_on_rig_mode_changed)
 	_rig_panel.import_model_requested.connect(_pick_model)
 	_rig_frame.add_child(_rig_panel)
@@ -592,7 +609,7 @@ func _build_panel_content() -> void:
 			and not _shading_panel.is_connected("library_expanded_changed", _on_material_library_expanded_changed):
 		_shading_panel.connect("library_expanded_changed", _on_material_library_expanded_changed)
 
-	_render_panel = RenderPanelScript.new()
+	_render_panel = RenderPanelScene.instantiate()
 	_render_panel.setup(doc, _view)
 	_render_panel.export_requested.connect(_export_glb)
 	_render_panel.tab_changed.connect(func(_tab: String) -> void:
@@ -766,6 +783,31 @@ func _set_timeline_expanded(expanded: bool) -> void:
 	call_deferred("_apply_shell")
 
 
+func _float_safe_rect() -> Rect2:
+	var layer_size := _floating_layer.size if _floating_layer != null else size
+	if layer_size.x <= 0.0 or layer_size.y <= 0.0:
+		layer_size = size
+	var top := 0.0
+	if _workspace_bar != null and _workspace_bar.visible:
+		top = maxf(44.0, _workspace_bar.size.y) + float(Kit.GUTTER)
+	var bottom := layer_size.y
+	if _scene_workspace != null and _scene_workspace.timeline_band() != null \
+			and _scene_workspace.timeline_band().visible:
+		var band_h := maxf(44.0, _scene_workspace.timeline_band().custom_minimum_size.y)
+		if _scene_workspace.timeline_band().size.y > 0.0:
+			band_h = _scene_workspace.timeline_band().size.y
+		bottom = maxf(top + 44.0, layer_size.y - band_h - float(Kit.GUTTER))
+	return Rect2(0.0, top, layer_size.x, maxf(44.0, bottom - top))
+
+
+func _sync_float_safe_rects() -> void:
+	var safe := _float_safe_rect()
+	if _rig_float != null and _rig_float.has_method("set_safe_rect"):
+		_rig_float.set_safe_rect(safe)
+	if _render_float != null and _render_float.has_method("set_safe_rect"):
+		_render_float.set_safe_rect(safe)
+
+
 func open_rig_float() -> void:
 	if _rig_float == null:
 		return
@@ -773,6 +815,7 @@ func open_rig_float() -> void:
 	close_render_float()
 	if _rig_panel != null:
 		_rig_float.set_content(_rig_panel)
+	_sync_float_safe_rects()
 	_update_rig_badge()
 	_rig_float.open()
 	_context_workspace = ""
@@ -792,6 +835,7 @@ func open_render_float() -> void:
 	if _render_panel != null:
 		_render_float.set_content(_render_panel)
 		_render_float.set_badge(_render_panel.current_output())
+	_sync_float_safe_rects()
 	_render_float.open()
 	_context_workspace = ""
 	_sync_context_actions(true)
@@ -800,6 +844,15 @@ func open_render_float() -> void:
 func close_render_float() -> void:
 	if _render_float != null and _render_float.is_open():
 		_render_float.close()
+
+
+func _has_open_menu() -> bool:
+	if _menus == null:
+		return false
+	for child in _menus.get_children():
+		if child.has_method("is_open") and bool(child.call("is_open")):
+			return true
+	return false
 
 
 ## Floats use a higher z-index than menus, so a menu left open would paint
@@ -1034,6 +1087,7 @@ func _sync_context_state() -> void:
 
 	var rig_id := ""
 	var imported := false
+	var has_skeleton := false
 	var mode := "pose"
 	var transform_mode := "rotate"
 	var axis := "free"
@@ -1041,6 +1095,7 @@ func _sync_context_state() -> void:
 		rig_id = doc.rig_system.active_rig_id()
 		if rig_id != "":
 			imported = bool(doc.rig_system.get_rig(rig_id).get("imported", false))
+			has_skeleton = doc.rig_system.skeleton_for_object(rig_id) != null
 	if _rig_overlay != null:
 		mode = _rig_overlay.mode()
 		transform_mode = _rig_overlay.transform_mode()
@@ -1049,8 +1104,10 @@ func _sync_context_state() -> void:
 	_context_bar.set_action_active("edit", mode == "edit")
 	_context_bar.set_action_active("rig_rotate", transform_mode == "rotate")
 	_context_bar.set_action_active("rig_move", transform_mode == "move")
-	_context_bar.set_action_enabled("edit", not imported,
-		"Imported skeleton: rest editing is locked.")
+	var edit_enabled := rig_id != "" and not imported and has_skeleton
+	var edit_reason := "Imported skeleton: rest editing is locked." if imported \
+		else "There is no rig in this project."
+	_context_bar.set_action_enabled("edit", edit_enabled, edit_reason)
 	for id in ["rig_rotate", "rig_move", "rig_axis", "rig_add", "rig_reset", "rig_done"]:
 		_context_bar.set_action_enabled(id, rig_id != "", "There is no rig in this project.")
 	if imported:
@@ -1316,6 +1373,7 @@ func _on_rig_context_action(id: String) -> void:
 			_confirm_reset_pose()
 		"rig_done":
 			_on_rig_done()
+			close_rig_float()
 			set_workspace("scene")
 
 
@@ -2457,6 +2515,10 @@ func _leave(save_first: bool = false) -> void:
 	if save_first and doc != null and doc.is_dirty():
 		if not _save_project(false):
 			return
+	if _rig_float != null and _rig_float.has_method("save_geometry"):
+		_rig_float.save_geometry()
+	if _render_float != null and _render_float.has_method("save_geometry"):
+		_render_float.save_geometry()
 	_closing = true
 	exit_requested.emit()
 
@@ -2469,6 +2531,9 @@ func handle_back() -> bool:
 		return true
 	if _overlay != null and _overlay.has_modal():
 		_overlay.close_modal()
+		return true
+	if _has_open_menu():
+		_close_menus()
 		return true
 	if _graph_picker_open:
 		_close_workspace_panel()
@@ -3146,6 +3211,11 @@ func _apply_shell() -> void:
 	if _overlay != null:
 		_overlay.set_layout_mode(layout_mode())
 	_timeline.set_chrome_mode(layout_mode())
+	var float_touch := DisplayServer.is_touchscreen_available() or layout_mode() != "desktop"
+	if _rig_float != null and _rig_float.has_method("set_touch_mode"):
+		_rig_float.set_touch_mode(float_touch)
+	if _render_float != null and _render_float.has_method("set_touch_mode"):
+		_render_float.set_touch_mode(float_touch)
 	_timeline.set_dope_only(scene)
 	# SceneWorkspace already starts below the top bar; the overlay never
 	# insets itself a second time.
@@ -3200,6 +3270,7 @@ func _apply_shell() -> void:
 	_sync_transport_state()
 	# The Scene right column takes real width from the stage; floats sit above
 	# the stage and never reserve layout width.
+	_sync_float_safe_rects()
 	if _rig_float != null:
 		_rig_float.visible = _rig_float.is_open() and scene
 	if _render_float != null:
@@ -4733,6 +4804,7 @@ func _open_project_menu(anchor: Control) -> void:
 	var instrumentation: Button = _project_menu.add_action(
 		"instrumentation", "Instrumentation strip", "rows-3")
 	instrumentation.visible = layout_mode() == "desktop"
+	_project_menu.add_action("reset_layout", "Reset layout", "rotate-ccw")
 	_project_menu.add_separator()
 	_project_menu.add_action("shortcuts", "Gesture guide and shortcuts", "keyboard")
 	_project_menu.add_action("about", "About Kinema", "info")
@@ -4758,12 +4830,70 @@ func _on_project_menu_row(id: String) -> void:
 			_open_performance_overlay()
 		"instrumentation":
 			_toggle_instrumentation()
+		"reset_layout":
+			_reset_layout()
 		"shortcuts":
 			_open_shortcuts_sheet()
 		"about":
 			_show_about()
 		"close":
 			request_close()
+
+
+## Clears every panel geometry and expanded preference back to its default
+## without touching the document or recording undo history.
+func _reset_layout() -> void:
+	var keys_to_clear := [
+		"ui.rig_float.rect",
+		"ui.render_float.rect",
+		"ui.rig_float.expanded",
+		"ui.render_float.expanded",
+		"ui.graph_tracks_expanded",
+		"ui.graph_library_expanded",
+		"ui.graph_strip_expanded",
+		"ui.material_library_expanded",
+		"ui.graph.canvas_height",
+		"ui.timeline.band_height",
+		"ui.scene.outliner_expanded",
+		"ui.scene.inspector_expanded",
+		"ui.scene.outliner_hidden",
+		"ui.scene.inspector_hidden",
+		"ui.scene.column_width",
+		"editor.collapsed_sections",
+		"editor.scene_panel_expanded",
+	]
+	for key in keys_to_clear:
+		Prefs.clear_value(key, false)
+	Prefs.save_settings()
+
+	if _rig_float != null and _rig_float.has_method("reset_layout"):
+		_rig_float.reset_layout()
+	if _render_float != null and _render_float.has_method("reset_layout"):
+		_render_float.reset_layout()
+	if _scene_workspace != null:
+		if _scene_workspace.has_method("set_column_width"):
+			_scene_workspace.set_column_width(240.0, false)
+		_scene_workspace._band_desired = 120.0
+		_apply_collapsed_sections()
+		_apply_hidden_sections()
+		if _scene_workspace.has_method("_apply_geometry"):
+			_scene_workspace._apply_geometry()
+	if _timeline != null and _timeline.has_method("set_strip_expanded"):
+		_timeline.set_strip_expanded(false)
+	if _graph_workspace != null:
+		if _graph_workspace.has_method("_reset_canvas_height"):
+			_graph_workspace._reset_canvas_height()
+		var tracks: Control = _graph_workspace.call("tracks_panel")
+		if tracks != null and tracks.has_method("set_expanded"):
+			tracks.call("set_expanded", true)
+		var library: Control = _graph_workspace.call("saved_graphs_panel")
+		if library != null and library.has_method("set_expanded"):
+			library.call("set_expanded", true)
+	if _shading_panel != null and _shading_panel.has_method("set_library_expanded"):
+		_shading_panel.call("set_library_expanded", true, false)
+	_apply_shell()
+	if _overlay != null:
+		_overlay.toast("Layout reset", "rotate-ccw", Kit.SUCCESS)
 
 
 ## The interface sheet: arrangement, orientation and interface scale.

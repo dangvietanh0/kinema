@@ -30,6 +30,9 @@ var _empty_label: Label
 var _rows: Array[Button] = []
 var _row_map: Dictionary = {}
 var _empty_margin: MarginContainer
+var _built := false
+var _bound := false
+var _scene_authored := false
 
 
 func _ready() -> void:
@@ -37,29 +40,47 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = 14
 	visible = false
+	_ensure_built()
+	_bind()
+	if not resized.is_connected(_apply_geometry):
+		resized.connect(_apply_geometry)
+
+
+func _ensure_built() -> void:
+	if _built:
+		return
+	_built = true
+	if get_node_or_null("%Panel") != null:
+		_scene_authored = true
+		return
 	_build()
-	resized.connect(_apply_geometry)
 
 
 func _build() -> void:
 	_scrim = ColorRect.new()
+	_scrim.name = "Scrim"
+	_scrim.unique_name_in_owner = true
 	_scrim.color = Kit.SCRIM
 	_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scrim.visible = false
-	_scrim.gui_input.connect(_on_scrim_input)
 	add_child(_scrim)
 
 	_panel = PanelContainer.new()
-	_panel.add_theme_stylebox_override("panel", Kit.float_style(Kit.SURFACE_2, Kit.BORDER))
+	_panel.name = "Panel"
+	_panel.unique_name_in_owner = true
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_panel)
 
 	_column = VBoxContainer.new()
+	_column.name = "Column"
+	_column.unique_name_in_owner = true
 	_column.add_theme_constant_override("separation", 0)
 	_panel.add_child(_column)
 
 	_header = MarginContainer.new()
+	_header.name = "Header"
+	_header.unique_name_in_owner = true
 	_header.custom_minimum_size.y = HEADER_H
 	_header.add_theme_constant_override("margin_left", 12)
 	_header.add_theme_constant_override("margin_right", 12)
@@ -67,14 +88,19 @@ func _build() -> void:
 	_header.add_theme_constant_override("margin_bottom", 0)
 	_column.add_child(_header)
 	var header_box := HBoxContainer.new()
+	header_box.name = "HeaderBox"
 	header_box.add_theme_constant_override("separation", 6)
 	_header.add_child(header_box)
 	_eyebrow = Kit.mono_label("", 11, Kit.TEXT_DIM)
+	_eyebrow.name = "Eyebrow"
+	_eyebrow.unique_name_in_owner = true
 	_eyebrow.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_eyebrow.clip_text = true
 	_eyebrow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header_box.add_child(_eyebrow)
 	_subtitle = Kit.label("", 13, Kit.TEXT, 500)
+	_subtitle.name = "Subtitle"
+	_subtitle.unique_name_in_owner = true
 	_subtitle.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_subtitle.clip_text = true
 	_subtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -82,11 +108,15 @@ func _build() -> void:
 	header_box.add_child(_subtitle)
 
 	_rows_box = VBoxContainer.new()
+	_rows_box.name = "RowsBox"
+	_rows_box.unique_name_in_owner = true
 	_rows_box.add_theme_constant_override("separation", 0)
 	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# The header stays fixed; the rows own the scroll so a project menu taller
 	# than a short viewport never clips its last action.
 	_scroll = Kit.make_scroll("vertical")
+	_scroll.name = "Scroll"
+	_scroll.unique_name_in_owner = true
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var scroll_body := Kit.scroll_body(_scroll)
@@ -97,18 +127,60 @@ func _build() -> void:
 	_column.add_child(_scroll)
 
 	_empty_label = Kit.label("", 12, Kit.TEXT_MUTED)
+	_empty_label.name = "EmptyLabel"
+	_empty_label.unique_name_in_owner = true
 	_empty_label.custom_minimum_size = Vector2(0, 52)
 	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_label.add_theme_constant_override("line_spacing", 2)
 	_empty_label.visible = false
 	var empty_margin := MarginContainer.new()
+	empty_margin.name = "EmptyMargin"
+	empty_margin.unique_name_in_owner = true
 	empty_margin.add_theme_constant_override("margin_left", 12)
 	empty_margin.add_theme_constant_override("margin_right", 12)
 	empty_margin.add_child(_empty_label)
 	empty_margin.visible = false
 	_empty_margin = empty_margin
 	_rows_box.add_child(empty_margin)
+
+
+func _bind() -> void:
+	if _bound:
+		return
+	_bound = true
+	if _scene_authored:
+		_scrim = get_node_or_null("%Scrim") as ColorRect
+		_panel = get_node_or_null("%Panel") as PanelContainer
+		_column = get_node_or_null("%Column") as VBoxContainer
+		_header = get_node_or_null("%Header") as MarginContainer
+		_eyebrow = get_node_or_null("%Eyebrow") as Label
+		_subtitle = get_node_or_null("%Subtitle") as Label
+		_scroll = get_node_or_null("%Scroll") as ScrollContainer
+		_rows_box = get_node_or_null("%RowsBox") as VBoxContainer
+		_empty_margin = get_node_or_null("%EmptyMargin") as MarginContainer
+		_empty_label = get_node_or_null("%EmptyLabel") as Label
+		if _scroll != null:
+			Kit.configure_scroll(_scroll, "vertical")
+	if _scrim != null:
+		_scrim.color = Kit.SCRIM
+		if not _scrim.gui_input.is_connected(_on_scrim_input):
+			_scrim.gui_input.connect(_on_scrim_input)
+	if _panel != null:
+		_panel.add_theme_stylebox_override("panel", Kit.float_style(Kit.SURFACE_2, Kit.BORDER))
+	if _eyebrow != null:
+		_eyebrow.add_theme_font_override("font", Kit.font_mono)
+		_eyebrow.add_theme_font_size_override("font_size", Kit.TYPE_MONO)
+		_eyebrow.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	if _subtitle != null:
+		_subtitle.add_theme_font_override("font", Kit.font_for(500))
+		_subtitle.add_theme_font_size_override("font_size", Kit.TYPE_EMPHASIS)
+		_subtitle.add_theme_color_override("font_color", Kit.TEXT)
+	if _empty_label != null:
+		_empty_label.add_theme_font_override("font", Kit.font_regular)
+		_empty_label.add_theme_font_size_override("font_size", Kit.TYPE_BODY)
+		_empty_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
+		_empty_label.add_theme_constant_override("line_spacing", 2)
 
 
 func set_layout_mode(mode: String) -> void:
