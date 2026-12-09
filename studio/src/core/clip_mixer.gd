@@ -6,6 +6,7 @@ extends RefCounted
 ## top; strips inside one layer are weighted averages, so a 0.5 s crossfade is
 ## a real 50/50 blend at its midpoint.
 
+const SpeedCurveScript = preload("res://src/core/speed_curve.gd")
 const POSITION := Animation.TYPE_POSITION_3D
 const ROTATION := Animation.TYPE_ROTATION_3D
 const SCALE := Animation.TYPE_SCALE_3D
@@ -23,7 +24,9 @@ static func evaluate(
 	time: float,
 	object_ids: PackedStringArray,
 	base_poses: Dictionary,
-	bone_paths: Dictionary
+	bone_paths: Dictionary,
+	clip_curves: Dictionary = {},
+	node_to_id: Dictionary = {}
 ) -> Dictionary:
 	var objects: Dictionary = {}
 	for object_id in object_ids:
@@ -43,7 +46,7 @@ static func evaluate(
 				"weight": 0.0,
 			}
 	for layer in _active_layers(layers):
-		var contributions: Dictionary = _collect_layer(clips, layer, time, bone_paths)
+		var contributions: Dictionary = _collect_layer(clips, layer, time, bone_paths, clip_curves, node_to_id)
 		_apply_layer(objects, bones, contributions, layer, base_poses, bone_paths)
 	return {"objects": objects, "bones": bones}
 
@@ -246,7 +249,9 @@ static func _collect_layer(
 	clips: Dictionary,
 	layer: Dictionary,
 	time: float,
-	bone_paths: Dictionary
+	bone_paths: Dictionary,
+	clip_curves: Dictionary = {},
+	node_to_id: Dictionary = {}
 ) -> Dictionary:
 	var objects: Dictionary = {}
 	var bones: Dictionary = {}
@@ -255,7 +260,8 @@ static func _collect_layer(
 	for strip in layer.get("strips", []):
 		if not strip is Dictionary:
 			continue
-		var clip: Animation = clips.get(str(strip.get("clip", "")))
+		var clip_id := str(strip.get("clip", ""))
+		var clip: Animation = clips.get(clip_id)
 		if clip == null:
 			continue
 		var span: Dictionary = _span(strip, clip)
@@ -268,6 +274,7 @@ static func _collect_layer(
 		if raw <= 0.000001:
 			continue
 		covering.append({
+			"clip_id": clip_id,
 			"clip": clip,
 			"raw": raw,
 			"local": _local_time(strip, clip, time, span),
@@ -280,18 +287,29 @@ static func _collect_layer(
 		return float(a.get("start", 0.0)) < float(b.get("start", 0.0))
 	)
 	for item in covering:
+		var clip_id := str(item.get("clip_id", ""))
 		var clip: Animation = item.get("clip")
 		var raw := float(item.get("raw", 0.0))
 		var local := float(item.get("local", 0.0))
+		var curves: Array = clip_curves.get(clip_id, [])
 		for track_index in range(clip.get_track_count()):
 			var track_type := clip.track_get_type(track_index)
 			if track_type not in SUPPORTED:
 				continue
 			var path := str(clip.track_get_path(track_index))
-			var value: Variant = _sample(clip, path, track_type, local)
+			var target: Dictionary = _track_target(path)
+			var value: Variant = null
+			if str(target.get("kind", "")) != "bone" and not curves.is_empty():
+				var target_name := str(target.get("target", ""))
+				var obj_id := str(node_to_id.get(target_name, target_name))
+				var ch := str(target.get("channel", ""))
+				if ch != _channel_for(track_type):
+					ch = _channel_for(track_type)
+				value = _sample_curved_track(clip, track_index, track_type, local, obj_id, ch, curves)
+			if value == null:
+				value = _sample(clip, path, track_type, local)
 			if value == null:
 				continue
-			var target: Dictionary = _track_target(path)
 			if str(target.get("kind", "")) == "bone":
 				if track_type != ROTATION:
 					continue
@@ -305,6 +323,84 @@ static func _collect_layer(
 					channel = _channel_for(track_type)
 				_add_object_sample(objects, str(target.get("target", "")), channel, value, raw)
 	return {"objects": objects, "bones": bones, "total_raw": total_raw}
+
+
+static func _sample_curved_track(
+	clip: Animation,
+	track_index: int,
+	track_type: int,
+	local: float,
+	obj_id: String,
+	channel: String,
+	curves: Array
+) -> Variant:
+	var sample_time := clampf(local, 0.0, maxf(0.0, clip.length))
+	var matched: Dictionary = {}
+	for raw in curves:
+		if not (raw is Dictionary):
+			continue
+		var rec := raw as Dictionary
+		if str(rec.get("object", "")) != obj_id or str(rec.get("channel", "")) != channel:
+			continue
+		var family := str(rec.get("family", ""))
+		if family != "cubic" and family != "preset":
+			continue
+		var rstart := float(rec.get("start", 0.0))
+		var rend := float(rec.get("end", 0.0))
+		if sample_time >= rstart - 0.000001 and sample_time <= rend + 0.000001:
+			matched = rec
+			break
+	if matched.is_empty():
+		return null
+	var start := float(matched.get("start", 0.0))
+	var end := float(matched.get("end", 0.0))
+	if end <= start + 0.000001:
+		return null
+	var v0: Variant = _track_value_at(clip, track_index, start)
+	var v1: Variant = _track_value_at(clip, track_index, end)
+	if v0 == null or v1 == null:
+		return null
+	var u := clampf((sample_time - start) / (end - start), 0.0, 1.0)
+	var eased := u
+	if str(matched.get("family", "")) == "cubic":
+		eased = SpeedCurveScript.cubic_ease(
+			u,
+			float(matched.get("x1", 1.0 / 3.0)),
+			float(matched.get("y1", 1.0 / 3.0)),
+			float(matched.get("x2", 2.0 / 3.0)),
+			float(matched.get("y2", 2.0 / 3.0))
+		)
+	else:
+		eased = SpeedCurveScript.evaluate(
+			str(matched.get("preset", "")),
+			u,
+			matched.get("params", {})
+		)
+	if track_type == ROTATION:
+		var q0: Quaternion = _as_quat(v0)
+		var q1: Quaternion = _as_quat(v1)
+		var delta := (q1 * q0.inverse()).normalized()
+		var angle := 2.0 * acos(clampf(delta.w, -1.0, 1.0))
+		if angle > PI:
+			angle -= TAU
+		var axis := Vector3(delta.x, delta.y, delta.z)
+		if axis.length_squared() < 0.0000001:
+			return q0
+		return (Quaternion(axis.normalized(), angle * eased) * q0).normalized()
+	return _as_vec3(v0).lerp(_as_vec3(v1), eased)
+
+
+static func _track_value_at(clip: Animation, track_index: int, time: float) -> Variant:
+	var best_idx := -1
+	var best_dist := 0.002
+	for ki in range(clip.track_get_key_count(track_index)):
+		var dist := absf(clip.track_get_key_time(track_index, ki) - time)
+		if dist <= best_dist:
+			best_dist = dist
+			best_idx = ki
+	if best_idx >= 0:
+		return clip.track_get_key_value(track_index, best_idx)
+	return null
 
 
 static func _apply_layer(

@@ -18,6 +18,7 @@ const DEFAULT_ASSIGN_REASON := "Select a segment first"
 
 var _layout_mode := "studio"
 var _playing := false
+var _floating_pill := false
 
 var _row: HBoxContainer
 var _play_button: Button
@@ -154,6 +155,17 @@ func set_layout_mode(mode: String) -> void:
 	_apply_mode()
 
 
+func set_floating_pill(floating: bool) -> void:
+	if _floating_pill == floating:
+		return
+	_floating_pill = floating
+	_apply_mode()
+
+
+func is_floating_pill() -> bool:
+	return _floating_pill
+
+
 func set_playing(playing: bool) -> void:
 	_playing = playing
 	if _play_button == null:
@@ -236,9 +248,15 @@ func _apply_mode() -> void:
 	var height := float(HEIGHT_DESKTOP if desktop else HEIGHT_TOUCH)
 	var icon_side := 28.0 if desktop else 44.0
 	custom_minimum_size.y = height
-	var style := Kit.flat_style(Kit.SURFACE_2, 0, Color(0, 0, 0, 0), 0)
-	style.content_margin_left = 4
-	style.content_margin_right = 4
+	var style: StyleBoxFlat
+	if _floating_pill:
+		style = Kit.flat_style(Color(0.047, 0.047, 0.047, 0.94), Kit.R_FLOAT, Kit.BORDER_SOFT, 1)
+		style.content_margin_left = 6
+		style.content_margin_right = 6
+	else:
+		style = Kit.flat_style(Kit.SURFACE_2, 0, Color(0, 0, 0, 0), 0)
+		style.content_margin_left = 4
+		style.content_margin_right = 4
 	style.content_margin_top = 0
 	style.content_margin_bottom = 0
 	add_theme_stylebox_override("panel", style)
@@ -254,7 +272,8 @@ func _apply_mode() -> void:
 		# own transport keeps Add Keys reachable once the sheet is expanded.
 		_add_key_button.visible = _layout_mode != "compact"
 	if _time_button != null:
-		_time_button.custom_minimum_size = Vector2(96.0, height)
+		_time_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER if _floating_pill else Control.SIZE_EXPAND_FILL
+		_time_button.custom_minimum_size = Vector2(84.0 if _floating_pill else 96.0, height)
 		_time_button.add_theme_font_size_override("font_size", 11 if desktop else 12)
 		if desktop:
 			Kit.exempt_from_hit_floor(_time_button)

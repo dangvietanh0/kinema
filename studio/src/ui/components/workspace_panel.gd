@@ -8,6 +8,8 @@ extends Control
 ## spacer; overlay mode floats over the stage with a scrim.
 
 signal closed
+signal tab_requested(id: String)
+signal pin_toggled(pinned: bool)
 
 enum Mode { HIDDEN, RESERVED, OVERLAY }
 
@@ -21,12 +23,17 @@ var _requested_width := 300.0
 var _top_inset := 44.0
 var _title := ""
 var _badge := ""
+var _scrim_enabled := true
+var _pinned := false
 
 var _scrim: ColorRect
 var _panel: PanelContainer
 var _header: HBoxContainer
 var _title_label: Label
 var _badge_label: Label
+var _tabs_row: HBoxContainer
+var _tab_buttons: Dictionary = {}
+var _pin_button: Button
 var _close: Button
 var _content_host: VBoxContainer
 var _content: Control = null
@@ -176,7 +183,94 @@ func _bind() -> void:
 		_close.visible = false
 		if not _close.pressed.is_connected(_on_close_pressed):
 			_close.pressed.connect(_on_close_pressed)
+	if _header != null:
+		if _tabs_row == null:
+			_tabs_row = HBoxContainer.new()
+			_tabs_row.name = "HeaderTabs"
+			_tabs_row.add_theme_constant_override("separation", 2)
+			_tabs_row.visible = false
+			_header.add_child(_tabs_row)
+			if _badge_label != null and _badge_label.get_parent() == _header:
+				_header.move_child(_tabs_row, _badge_label.get_index())
+		if _pin_button == null:
+			_pin_button = Kit.icon_button("panel-right", "Pin panel beside viewport", 44, 18)
+			_pin_button.name = "Pin"
+			_pin_button.toggle_mode = true
+			_pin_button.focus_mode = Control.FOCUS_NONE
+			_pin_button.visible = false
+			_pin_button.toggled.connect(func(on: bool) -> void:
+				_pinned = on
+				_refresh_pin_style()
+				pin_toggled.emit(on)
+			)
+			_header.add_child(_pin_button)
+			if _close != null and _close.get_parent() == _header:
+				_header.move_child(_pin_button, _close.get_index())
 	_apply_geometry()
+
+
+func set_scrim_enabled(enabled: bool) -> void:
+	_scrim_enabled = enabled
+	if _scrim != null:
+		_scrim.visible = _mode == Mode.OVERLAY and _scrim_enabled
+
+
+func set_pin_visible(is_visible: bool, pinned := false) -> void:
+	_pinned = pinned
+	if _pin_button != null:
+		_pin_button.visible = is_visible
+		_pin_button.set_pressed_no_signal(pinned)
+		_refresh_pin_style()
+
+
+func pin_button() -> Button:
+	return _pin_button
+
+
+func _refresh_pin_style() -> void:
+	if _pin_button == null:
+		return
+	_pin_button.remove_theme_stylebox_override("normal")
+	_pin_button.remove_theme_stylebox_override("pressed")
+	if _pinned:
+		var style := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+		style.border_width_bottom = 2
+		style.border_color = Kit.FOCUS_BRIGHT
+		_pin_button.add_theme_stylebox_override("normal", style)
+		_pin_button.add_theme_stylebox_override("pressed", style.duplicate())
+
+
+func set_tabs(tabs: Array, active_id := "") -> void:
+	if _tabs_row == null:
+		return
+	for c in _tabs_row.get_children():
+		_tabs_row.remove_child(c)
+		c.queue_free()
+	_tab_buttons.clear()
+	_tabs_row.visible = not tabs.is_empty()
+	if _title_label != null:
+		_title_label.visible = tabs.is_empty()
+	for raw in tabs:
+		if not (raw is Dictionary):
+			continue
+		var d := raw as Dictionary
+		var tid := str(d.get("id", ""))
+		var label := str(d.get("label", tid))
+		var btn := Kit.text_toggle(label)
+		btn.custom_minimum_size = Vector2(56, 44)
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.focus_mode = Control.FOCUS_NONE
+		var is_active := tid == active_id
+		btn.set_pressed_no_signal(is_active)
+		if is_active:
+			var st := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+			st.border_width_bottom = 2
+			st.border_color = Kit.FOCUS_BRIGHT
+			btn.add_theme_stylebox_override("normal", st)
+			btn.add_theme_stylebox_override("pressed", st.duplicate())
+		btn.pressed.connect(func() -> void: tab_requested.emit(tid))
+		_tabs_row.add_child(btn)
+		_tab_buttons[tid] = btn
 
 
 ## The panel starts at the top bar's bottom edge and never covers it.
@@ -203,7 +297,7 @@ func set_mode(mode: int) -> void:
 			_close.visible = false
 		Mode.OVERLAY:
 			_panel.visible = true
-			_scrim.visible = true
+			_scrim.visible = _scrim_enabled
 			_close.visible = true
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_apply_geometry()

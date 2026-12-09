@@ -312,10 +312,34 @@ func _bone_world_segment(bones: Array, index: int, skeleton: Skeleton3D, use_res
 			length = float(override.get("length", length))
 		head = rest.origin
 		tail = head + rest.basis.y.normalized() * length
+		if override.is_empty() and rig_system != null and _rig_id != "" and bool(rig_system.get_rig(_rig_id).get("imported", false)):
+			var child_sum := Vector3.ZERO
+			var child_hits := 0
+			for c in range(skeleton.get_bone_count()):
+				if skeleton.get_bone_parent(c) == index:
+					var c_pos := skeleton.get_bone_global_rest(c).origin
+					if head.distance_to(c_pos) > 0.001:
+						child_sum += c_pos
+						child_hits += 1
+			if child_hits > 0:
+				tail = child_sum / float(child_hits)
+				length = maxf(head.distance_to(tail), 0.0001)
 	else:
 		var pose := skeleton.get_bone_global_pose(index)
 		head = pose.origin
 		tail = head + pose.basis.y.normalized() * length
+		if override.is_empty() and rig_system != null and _rig_id != "" and bool(rig_system.get_rig(_rig_id).get("imported", false)):
+			var child_sum := Vector3.ZERO
+			var child_hits := 0
+			for c in range(skeleton.get_bone_count()):
+				if skeleton.get_bone_parent(c) == index:
+					var c_pos := skeleton.get_bone_global_pose(c).origin
+					if head.distance_to(c_pos) > 0.001:
+						child_sum += c_pos
+						child_hits += 1
+			if child_hits > 0:
+				tail = child_sum / float(child_hits)
+				length = maxf(head.distance_to(tail), 0.0001)
 	return {"head": head, "tail": tail, "length": length}
 
 
@@ -540,14 +564,16 @@ func _draw() -> void:
 		var segment := _bone_world_segment(bones, index, skeleton, use_rest, override)
 		if segment.is_empty():
 			continue
-		var head: Vector2 = view.world_to_screen(skeleton.to_global(segment["head"]))
-		var tail: Vector2 = view.world_to_screen(skeleton.to_global(segment["tail"]))
+		var head_w := skeleton.to_global(segment["head"])
+		var tail_w := skeleton.to_global(segment["tail"])
+		var cam: Camera3D = view.get("_camera") as Camera3D if view != null and view.get("_camera") is Camera3D else null
+		if cam != null and (cam.is_position_behind(head_w) or cam.is_position_behind(tail_w)):
+			continue
+		var head: Vector2 = view.world_to_screen(head_w)
+		var tail: Vector2 = view.world_to_screen(tail_w)
 		var color := bone_color(name == active)
 		var polygon := bone_polygon(head, tail, bone_width(head.distance_to(tail)))
 		draw_colored_polygon(polygon, color)
-		var outline := polygon.duplicate()
-		outline.append(polygon[0])
-		draw_polyline(outline, Kit.BORDER_SOFT, 1.0, true)
 		draw_circle(head, ACTIVE_JOINT_RADIUS if name == active else JOINT_RADIUS, color)
 		draw_circle(tail, JOINT_RADIUS, Kit.TEXT_DIM)
 	if use_rest and active != "":

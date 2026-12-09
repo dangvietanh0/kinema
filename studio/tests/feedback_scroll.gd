@@ -191,6 +191,7 @@ func _run() -> void:
 
 	# A small fixture proves tap-vs-drag independently of any panel's buttons.
 	await _check_tap_and_drag()
+	await _check_scroll_hide_and_orthogonal()
 	_finish()
 
 
@@ -475,6 +476,76 @@ func _check_tap_and_drag() -> void:
 		"a drag over the deadzone scrolls the fixture")
 	_check(fired[0] == 2, "a drag over the deadzone never fires the child button")
 	fixture.queue_free()
+	await get_tree().process_frame
+
+
+func _check_scroll_hide_and_orthogonal() -> void:
+	# 1. Hiding a scroll mid-touch must release its claim so another scroll works.
+	var first := Kit.make_scroll("vertical")
+	first.position = Vector2(0, 0)
+	first.size = Vector2(180, 140)
+	first.z_index = 200
+	add_child(first)
+	var col1 := VBoxContainer.new()
+	first.add_child(col1)
+	for i in 8:
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(160, 44)
+		col1.add_child(b)
+
+	var second := Kit.make_scroll("vertical")
+	second.position = Vector2(0, 0)
+	second.size = Vector2(180, 140)
+	second.z_index = 199
+	add_child(second)
+	var col2 := VBoxContainer.new()
+	second.add_child(col2)
+	for i in 8:
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(160, 44)
+		col2.add_child(b)
+	await _frames(2)
+
+	var pt := first.get_global_rect().get_center()
+	_press(pt)
+	await get_tree().process_frame
+	first.visible = false
+	await get_tree().process_frame
+	_release(pt)
+	await get_tree().process_frame
+	await _drag(second, Vector2(0.0, -90.0), pt)
+	_check(second.scroll_vertical > 0,
+		"hiding an active scroll mid-touch releases its claim for other scrolls")
+	first.queue_free()
+	second.queue_free()
+	await get_tree().process_frame
+
+	# 2. Inner vertical scroll inside an outer horizontal scroll allows horizontal drag.
+	var outer := Kit.make_scroll("horizontal")
+	outer.position = Vector2(0, 0)
+	outer.size = Vector2(200, 160)
+	outer.z_index = 200
+	add_child(outer)
+	var hrow := HBoxContainer.new()
+	outer.add_child(hrow)
+	var inner := Kit.make_scroll("vertical")
+	inner.custom_minimum_size = Vector2(160, 150)
+	hrow.add_child(inner)
+	var vcol := VBoxContainer.new()
+	inner.add_child(vcol)
+	for i in 8:
+		var vb := Button.new()
+		vb.custom_minimum_size = Vector2(140, 44)
+		vcol.add_child(vb)
+	var extra := Control.new()
+	extra.custom_minimum_size = Vector2(220, 150)
+	hrow.add_child(extra)
+	await _frames(2)
+	var ipt := inner.get_global_rect().get_center()
+	await _drag(outer, Vector2(-120.0, 0.0), ipt)
+	_check(outer.scroll_horizontal > 0,
+		"an inner vertical scroll does not block an outer orthogonal horizontal scroll")
+	outer.queue_free()
 	await get_tree().process_frame
 
 

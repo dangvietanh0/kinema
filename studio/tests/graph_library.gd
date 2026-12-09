@@ -491,7 +491,7 @@ func _test_apply() -> void:
 
 	var applied = doc.apply_curve_graph(str(saved["id"]), obj, "position", 0.0, 1.0)
 	_check(applied["ok"], "apply rewrites a matching cubic span")
-	_check(int(applied.get("inserted", 0)) > 0, "apply reports the real bake key count")
+	_check(doc.get_channel_keys(obj, "position").size() == 2, "apply keeps only 2 endpoint keys")
 	_check(str(applied.get("id", "")) == str(saved["id"]), "apply returns the saved graph id")
 	_check(applied.has("reason") and applied.has("message"), "apply keeps the bake result shape")
 	_check(doc.last_error == "", "a successful apply clears the document error")
@@ -548,10 +548,17 @@ func _test_apply_refusals() -> void:
 		"a refused missing-id apply changes nothing")
 
 	var plain = doc.apply_curve_graph(str(saved["id"]), plain_obj, "position", 0.0, 1.0)
-	_check(not plain["ok"], "apply refuses a plain span")
-	_check(str(plain["reason"]) == PLAIN_APPLY_REASON, "the plain-span reason is exact")
+	_check(plain["ok"], "apply succeeds on a plain two-keyframe span")
+	_check(doc.get_channel_keys(plain_obj, "position").size() == 2,
+		"plain-span apply keeps only the 2 endpoint keys")
+	doc.undo()
+	_check(doc.curve_segments() == before, "undo restores the plain span cleanly")
+	depth = doc._undo_stack.size()
+
+	var bad_span = doc.apply_curve_graph(str(saved["id"]), plain_obj, "position", 0.0, 0.5)
+	_check(not bad_span["ok"], "apply refuses a non-existent endpoint span")
 	_check(doc.curve_segments() == before and doc._undo_stack.size() == depth,
-		"a refused plain-span apply changes nothing")
+		"a refused bad-span apply changes nothing")
 
 	var no_keys = doc.apply_curve_graph(str(saved["id"]), plain_obj, "scale", 0.0, 1.0)
 	_check(not no_keys["ok"], "apply refuses a channel with no keys")

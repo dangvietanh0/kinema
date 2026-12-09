@@ -54,6 +54,9 @@ func _ready() -> void:
 
 func _finish() -> void:
 	_rmrf(_tmp_dir)
+	# The suite deliberately stores an oversized band to prove the live clamp;
+	# restore the shared default so later suites do not inherit it.
+	Prefs.clear_value("ui.timeline.band_height")
 	if _failures.is_empty():
 		print("SUITE RESULT: PASS (%d checks)" % _checks)
 	else:
@@ -813,11 +816,16 @@ func _test_metrics_and_top_strip() -> void:
 	for action_id in removed:
 		_check(editor._context_bar.action_button(action_id) == null,
 			"the Scene top strip no longer carries %s" % action_id)
-	var kept := ["loop", "snap", "fit", "clip", "fps", "duration", "frame",
-		"grid", "view", "select", "move", "rotate", "scale", "add"]
-	for action_id in kept:
-		_check(editor._context_bar.action_button(action_id) != null,
-			"the Scene top strip keeps %s" % action_id)
+	var rail: Control = editor.call("tool_rail")
+	var strip: Control = editor.call("contextual_strip")
+	for action_id in ["select", "move", "rotate", "scale", "snap"]:
+		_check(rail != null and rail.call("action_button", action_id) != null,
+			"the Scene ToolRail keeps %s" % action_id)
+	for action_id in ["loop", "fit", "clip", "fps", "duration", "frame"]:
+		_check(strip != null and strip.call("action_button", action_id) != null,
+			"the expanded Scene ContextualStrip keeps %s" % action_id)
+	_check(editor._workspace_bar.call("scene_button", "add") != null,
+		"the compact top bar keeps add")
 
 	# 360/460/600/915/1280: all ten controls stay visible and reachable. The
 	# row pans instead of hiding anything; only the timecode compacts.

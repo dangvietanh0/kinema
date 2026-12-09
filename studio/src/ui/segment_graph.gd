@@ -27,6 +27,7 @@ const TAB_SPEED := "speed"
 
 const RULER_H := 44.0
 const RAIL_H := 56.0
+const PRESET_BAR_H := 52.0
 const RESET_LANE := 48.0
 const PAD_X := 16.0
 const BOTTOM_GUTTER := 28.0
@@ -54,9 +55,17 @@ var _component := "all"
 var _tab := TAB_EASE
 var _span: Dictionary = {}
 var _preview_handles: Dictionary = {}
+var _preview_preset: Dictionary = {}
 
 var _rail_scroll: ScrollContainer
 var _rail_row: HBoxContainer
+var _preset_scroll: ScrollContainer
+var _preset_row: HBoxContainer
+var _preset_bar_key := ""
+var _preset_dir_buttons: Dictionary = {}
+var _preset_fields: Dictionary = {}
+var _preset_save_default_button: Button
+var _preset_reset_button: Button
 var _preset_chips: Dictionary = {}
 var _tab_buttons: Dictionary = {}
 var _tab_holder: HBoxContainer
@@ -84,6 +93,8 @@ var _drag_handle_start := Vector2.ZERO
 var _selected_key := -1
 var _press_key := -1
 var _press_position := Vector2.ZERO
+var _drag_key_preview := Vector2.INF
+var _panning_mouse := false
 var _press_time := 0.0
 var _press_value := 0.0
 var _press_plot := Rect2()
@@ -231,13 +242,25 @@ func value_hint() -> String:
 
 
 func plot_rect() -> Rect2:
-	var top := RULER_H + (RAIL_H if rail_visible() else 0.0)
+	var top := RULER_H + (RAIL_H if rail_visible() else 0.0) + (PRESET_BAR_H if preset_bar_visible() else 0.0)
 	var height := maxf(0.0, size.y - top)
 	return Rect2(PAD_X, top, maxf(0.0, size.x - PAD_X * 2.0), height)
 
 
 func rail_visible() -> bool:
 	return size.y - RULER_H - RAIL_H >= MIN_PLOT_H
+
+
+func _is_preset_record_active() -> bool:
+	var record := _record_for_span(_active_span())
+	return not record.is_empty() and str(record.get("family", "")) == "preset"
+
+
+func preset_bar_visible() -> bool:
+	# The parameter bar is part of editing an active preset, not an optional
+	# extra: when the preset rail fits, the bar gets its 52 dp even if that
+	# leaves the compact plot below the normal 120 dp floor.
+	return _tab == TAB_EASE and rail_visible() and _is_preset_record_active()
 
 
 func time_to_point(t: float) -> Vector2:
@@ -458,8 +481,13 @@ func baked_label() -> String:
 	var record := _record_for_span(_active_span())
 	if record.is_empty():
 		return ""
-	if str(record.get("family", "")) in ["preset", "baked"]:
+	var family := str(record.get("family", ""))
+	if family == "baked":
 		return "Baked preset"
+	if family == "preset":
+		var preset := str(record.get("preset", ""))
+		var label := SpeedCurveScript.family_label(preset)
+		return "Preset · %s" % (label if label != "" else preset)
 	return ""
 
 
@@ -681,6 +709,16 @@ func _build_controls() -> void:
 	_rail_row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_rail_scroll.add_child(_rail_row)
 
+	_preset_scroll = Kit.make_scroll("horizontal")
+	_preset_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_preset_scroll.focus_mode = Control.FOCUS_NONE
+	_preset_scroll.visible = false
+	add_child(_preset_scroll)
+	_preset_row = HBoxContainer.new()
+	_preset_row.add_theme_constant_override("separation", 6)
+	_preset_row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_preset_scroll.add_child(_preset_row)
+
 	for def in PRESET_DEFS:
 		var chip := Kit.text_button(str(def["label"]), "", false, true)
 		chip.toggle_mode = true
@@ -766,6 +804,13 @@ func _layout_controls() -> void:
 	_rail_scroll.size = Vector2(maxf(0.0, size.x - RESET_LANE), RAIL_H)
 	_engine_field.visible = engine_ease_visible()
 	_rail_scroll.queue_sort()
+	if _preset_scroll != null:
+		var show_preset := preset_bar_visible()
+		_preset_scroll.visible = show_preset
+		_preset_scroll.position = Vector2(0.0, RULER_H + RAIL_H)
+		_preset_scroll.size = Vector2(maxf(0.0, size.x), PRESET_BAR_H)
+		if show_preset:
+			_preset_scroll.queue_sort()
 	if _reset_button != null:
 		_reset_button.visible = visible_rail
 		_reset_button.position = Vector2(maxf(0.0, size.x - RESET_LANE), RULER_H + 4.0)
@@ -798,6 +843,7 @@ func _sync_actions() -> void:
 	for id in _preset_chips.keys():
 		var chip: Button = _preset_chips[id]
 		chip.set_pressed_no_signal(id == checked)
+	_sync_preset_bar(record)
 	_layout_controls()
 
 
@@ -808,7 +854,11 @@ func _checked_preset(record: Dictionary, span: Dictionary) -> String:
 		if absf(_start_transition() - 1.0) <= 0.001:
 			return "linear"
 		return ""
-	if str(record.get("family", "")) != "cubic":
+	var family := str(record.get("family", ""))
+	if family == "preset":
+		var base := SpeedCurveScript.base_family(str(record.get("preset", "")))
+		return base if _preset_chips.has(base) else ""
+	if family != "cubic":
 		return ""
 	var x1 := float(record.get("x1", 0.0))
 	var y1 := float(record.get("y1", 0.0))
@@ -840,8 +890,247 @@ func _on_preset_pressed(preset_id: String) -> void:
 		result = doc.bake_cubic_segment(_object_id, _channel, start, end,
 			float(def["x1"]), float(def["y1"]), float(def["x2"]), float(def["y2"]), preset_id)
 	else:
-		result = doc.bake_curve_family_segment(_object_id, _channel, start, end, str(def["curve"]))
+		var default_curve := str(def["curve"])
+		var custom_pref: Variant = Prefs.get_value("curve_presets." + preset_id, {})
+		var chosen_curve := default_curve
+		var chosen_params: Dictionary = {}
+		if custom_pref is Dictionary and not (custom_pref as Dictionary).is_empty():
+			var cp := custom_pref as Dictionary
+			var pref_curve := str(cp.get("preset", default_curve))
+			if SpeedCurveScript.base_family(pref_curve) == SpeedCurveScript.base_family(default_curve):
+				chosen_curve = pref_curve
+			chosen_params = SpeedCurveScript.sanitize_params(chosen_curve, cp.get("params", {}))
+		result = doc.bake_curve_family_segment(_object_id, _channel, start, end, chosen_curve, chosen_params)
 	_after_bake(span, result, str(def["label"]))
+
+
+# -------------------------------------------------------------------------
+# Parametric preset editor
+# -------------------------------------------------------------------------
+
+func _sync_preset_bar(record: Dictionary) -> void:
+	if _preset_row == null:
+		return
+	if record.is_empty() or str(record.get("family", "")) != "preset":
+		_preset_bar_key = ""
+		_clear_preset_bar()
+		return
+	var preset := str(record.get("preset", ""))
+	var base := SpeedCurveScript.base_family(preset)
+	var bar_key := base if base != "" else preset
+	if bar_key != _preset_bar_key:
+		_rebuild_preset_bar(preset, bar_key)
+	var params := SpeedCurveScript.default_params(preset)
+	var stored: Variant = record.get("params", {})
+	if stored is Dictionary:
+		for k in (stored as Dictionary).keys():
+			if params.has(k):
+				params[k] = float((stored as Dictionary)[k])
+	var dir := SpeedCurveScript.direction_of(preset)
+	for d in _preset_dir_buttons.keys():
+		var btn: Button = _preset_dir_buttons[d]
+		if btn != null and is_instance_valid(btn):
+			btn.set_pressed_no_signal(str(d) == dir)
+	for key in _preset_fields.keys():
+		var field = _preset_fields[key]
+		if field != null and is_instance_valid(field):
+			field.set_value_silent(float(params.get(key, field.value)))
+
+
+func _clear_preset_bar() -> void:
+	_preset_dir_buttons.clear()
+	_preset_fields.clear()
+	_preset_save_default_button = null
+	_preset_reset_button = null
+	if _preset_row == null:
+		return
+	for child in _preset_row.get_children():
+		_preset_row.remove_child(child)
+		child.queue_free()
+
+
+func _rebuild_preset_bar(preset: String, bar_key: String) -> void:
+	_clear_preset_bar()
+	_preset_bar_key = bar_key
+	if SpeedCurveScript.supports_directions(preset):
+		for dir in SpeedCurveScript.DIRECTION_IDS:
+			var label := str(SpeedCurveScript.DIRECTION_LABELS.get(dir, dir))
+			var btn := Kit.text_button(label, "", false, true)
+			btn.toggle_mode = true
+			btn.focus_mode = Control.FOCUS_NONE
+			btn.custom_minimum_size = Vector2(maxf(44.0, btn.get_combined_minimum_size().x), 44.0)
+			btn.add_theme_font_size_override("font_size", Kit.TYPE_CAPTION)
+			btn.tooltip_text = "Easing direction: " + label
+			btn.pressed.connect(set_preset_direction.bind(dir))
+			_preset_row.add_child(btn)
+			_preset_dir_buttons[dir] = btn
+	for def in SpeedCurveScript.param_defs(preset):
+		var key := str(def["key"])
+		var field := NumberFieldScript.new()
+		field.axis = str(def.get("axis", key.substr(0, 1).to_upper()))
+		field.min_value = float(def.get("min", 0.0))
+		field.max_value = float(def.get("max", 10.0))
+		field.step = float(def.get("step", 0.1))
+		field.value = float(def.get("default", 0.0))
+		field.custom_minimum_size = Vector2(98.0, 44.0)
+		field.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		field.tooltip_text = str(def.get("label", key))
+		field.drag_started.connect(_on_preset_field_drag_started)
+		field.value_changed.connect(_on_preset_field_value_changed.bind(key))
+		field.drag_ended.connect(_on_preset_field_drag_ended)
+		field.text_committed.connect(_on_preset_field_committed.bind(key))
+		_preset_row.add_child(field)
+		_preset_fields[key] = field
+	_preset_save_default_button = Kit.text_button("Save default", "bookmark", false, false)
+	_preset_save_default_button.custom_minimum_size = Vector2(96.0, 44.0)
+	_preset_save_default_button.focus_mode = Control.FOCUS_NONE
+	_preset_save_default_button.tooltip_text = "Save these parameters as the default for this preset"
+	_preset_save_default_button.pressed.connect(save_preset_default)
+	_preset_row.add_child(_preset_save_default_button)
+	_preset_reset_button = Kit.text_button("Reset", "rotate-ccw", false, false)
+	_preset_reset_button.custom_minimum_size = Vector2(72.0, 44.0)
+	_preset_reset_button.focus_mode = Control.FOCUS_NONE
+	_preset_reset_button.tooltip_text = "Reset preset parameters to factory defaults"
+	_preset_reset_button.pressed.connect(reset_preset_defaults)
+	_preset_row.add_child(_preset_reset_button)
+
+
+func _current_preset_state() -> Dictionary:
+	var span := _active_span()
+	var record := _record_for_span(span)
+	if record.is_empty() or str(record.get("family", "")) != "preset":
+		return {}
+	var preset := str(record.get("preset", ""))
+	var params := SpeedCurveScript.default_params(preset)
+	var stored: Variant = record.get("params", {})
+	if stored is Dictionary:
+		for k in (stored as Dictionary).keys():
+			if params.has(k):
+				params[k] = float((stored as Dictionary)[k])
+	return {"span": span, "preset": preset, "params": params}
+
+
+func _on_preset_field_drag_started() -> void:
+	var state := _current_preset_state()
+	if state.is_empty():
+		_preview_preset = {}
+		return
+	_preview_preset = {
+		"preset": str(state["preset"]),
+		"params": (state["params"] as Dictionary).duplicate(true),
+	}
+
+
+func _on_preset_field_value_changed(val: float, key: String) -> void:
+	if _preview_preset.is_empty():
+		var state := _current_preset_state()
+		if state.is_empty():
+			return
+		_preview_preset = {
+			"preset": str(state["preset"]),
+			"params": (state["params"] as Dictionary).duplicate(true),
+		}
+	var params: Dictionary = _preview_preset.get("params", {})
+	params[key] = val
+	_preview_preset["params"] = SpeedCurveScript.sanitize_params(str(_preview_preset.get("preset", "")), params)
+	queue_redraw()
+
+
+func _on_preset_field_drag_ended() -> void:
+	if _preview_preset.is_empty():
+		return
+	var preset := str(_preview_preset.get("preset", ""))
+	var params: Dictionary = (_preview_preset.get("params", {}) as Dictionary).duplicate(true)
+	_preview_preset = {}
+	_apply_preset_edit(preset, params)
+
+
+func _on_preset_field_committed(val: float, key: String) -> void:
+	_preview_preset = {}
+	set_preset_param(key, val)
+
+
+func set_preset_param(key: String, value: float) -> bool:
+	var state := _current_preset_state()
+	if state.is_empty():
+		return false
+	var preset := str(state["preset"])
+	var params: Dictionary = (state["params"] as Dictionary).duplicate(true)
+	if not params.has(key):
+		return false
+	params[key] = value
+	return _apply_preset_edit(preset, params)
+
+
+func set_preset_direction(dir: String) -> bool:
+	var state := _current_preset_state()
+	if state.is_empty():
+		return false
+	var current_preset := str(state["preset"])
+	var base := SpeedCurveScript.base_family(current_preset)
+	if not SpeedCurveScript.supports_directions(current_preset):
+		return false
+	var next_preset := SpeedCurveScript.variant_id(base, dir)
+	if next_preset == current_preset:
+		return false
+	return _apply_preset_edit(next_preset, state["params"] as Dictionary)
+
+
+func save_preset_default() -> bool:
+	var state := _current_preset_state()
+	if state.is_empty():
+		return false
+	var preset := str(state["preset"])
+	var base := SpeedCurveScript.base_family(preset)
+	if base == "":
+		return false
+	var clean := SpeedCurveScript.sanitize_params(preset, state["params"])
+	Prefs.set_value("curve_presets." + base, {"preset": preset, "params": clean})
+	_notify("Saved default for %s." % SpeedCurveScript.family_label(preset))
+	return true
+
+
+func reset_preset_defaults() -> bool:
+	var state := _current_preset_state()
+	if state.is_empty():
+		return false
+	var preset := str(state["preset"])
+	var base := SpeedCurveScript.base_family(preset)
+	if base != "":
+		Prefs.clear_value("curve_presets." + base)
+	var default_variant := SpeedCurveScript.variant_id(base, "out") if SpeedCurveScript.supports_directions(preset) else preset
+	var defaults := SpeedCurveScript.default_params(default_variant)
+	return _apply_preset_edit(default_variant, defaults, "Preset reset")
+
+
+func _apply_preset_edit(preset: String, params: Dictionary, label := "") -> bool:
+	if doc == null:
+		return false
+	var span := _active_span()
+	if span.is_empty():
+		return false
+	var start := float(span.get("start", 0.0))
+	var end := float(span.get("end", 0.0))
+	var clean := SpeedCurveScript.sanitize_params(preset, params)
+	var result: Dictionary = doc.bake_curve_family_segment(_object_id, _channel, start, end, preset, clean)
+	if bool(result.get("ok", false)):
+		_span = doc.segment_span_at(_object_id, _channel, (start + end) * 0.5)
+		if label != "":
+			_notify(label)
+		refresh()
+		span_changed.emit()
+		return true
+	_notify(str(result.get("reason", "Curve data no longer matches these keys.")))
+	refresh()
+	return false
+
+
+func preset_param_field(key: String):
+	return _preset_fields.get(key, null)
+
+
+func preset_direction_button(dir: String) -> Button:
+	return _preset_dir_buttons.get(dir, null)
 
 
 func _on_bake_ease_pressed() -> void:
@@ -1003,6 +1292,26 @@ func _authored_handles() -> Dictionary:
 	return {}
 
 
+func _active_draw_handles(span: Dictionary) -> Dictionary:
+	if not _preview_handles.is_empty() and _preview_handles.has("out") and _preview_handles.has("in"):
+		var out_h := _point_to_handle(span, _preview_handles["out"] as Vector2)
+		var in_h := _point_to_handle(span, _preview_handles["in"] as Vector2)
+		return {
+			"x1": clampf(out_h.x, 0.0, 1.0),
+			"y1": clampf(out_h.y, -2.0, 3.0),
+			"x2": clampf(in_h.x, 0.0, 1.0),
+			"y2": clampf(in_h.y, -2.0, 3.0),
+		}
+	return _authored_handles()
+
+
+func _ease_segment_values(span: Dictionary) -> Vector2:
+	var values := _segment_values(span)
+	if absf(values.y - values.x) >= 0.0001:
+		return values
+	return Vector2(values.x - 0.5, values.x + 0.5)
+
+
 func _handle_points(span: Dictionary, handles: Dictionary) -> Array:
 	var plot := plot_rect()
 	var curve := _curve_rect()
@@ -1011,7 +1320,7 @@ func _handle_points(span: Dictionary, handles: Dictionary) -> Array:
 	var duration := maxf(0.000001, end - start)
 	var out_time := start + float(handles.get("x1", 1.0 / 3.0)) * duration
 	var in_time := start + float(handles.get("x2", 2.0 / 3.0)) * duration
-	var values := _segment_values(span)
+	var values := _ease_segment_values(span)
 	var out_value := lerpf(values.x, values.y, float(handles.get("y1", 1.0 / 3.0)))
 	var in_value := lerpf(values.x, values.y, float(handles.get("y2", 2.0 / 3.0)))
 	var out_point := Vector2(
@@ -1030,7 +1339,7 @@ func _point_to_handle(span: Dictionary, point: Vector2) -> Vector2:
 	var end := float(span.get("end", 0.0))
 	var time := point_to_time(point)
 	var x := (time - start) / maxf(0.000001, end - start)
-	var values := _segment_values(span)
+	var values := _ease_segment_values(span)
 	var curve := _curve_rect()
 	var y := 0.5
 	if absf(values.y - values.x) > 0.000001 and curve.size.y > 0.0:
@@ -1161,13 +1470,19 @@ func _draw_component_curve(component: String) -> void:
 		sampled.append(Vector2(plot.position.x + float(i), _value_to_y(scalar)))
 	if sampled.size() < 2:
 		return
-	var tint := Kit.TIME_BRIGHT * Color(1, 1, 1, 0.82)
+	var tint := _axis_color(component) * Color(1, 1, 1, 0.88)
+	draw_polyline(sampled, tint, 1.4, true)
+
+
+func _axis_color(component: String) -> Color:
 	match component:
+		"x":
+			return Kit.AXIS_X
 		"y":
-			tint = Kit.TEXT_MUTED * Color(1, 1, 1, 0.82)
+			return Kit.AXIS_Y
 		"z":
-			tint = Kit.TEXT_DIM * Color(1, 1, 1, 0.82)
-	draw_polyline(sampled, tint, 1.0, true)
+			return Kit.AXIS_Z
+	return Kit.ACCENT
 
 
 func _draw_empty(text: String) -> void:
@@ -1259,25 +1574,43 @@ func _draw_curve(keys: Array) -> void:
 			continue
 		sampled.append(Vector2(plot.position.x + float(i), _value_to_y(_scalar(value))))
 	if sampled.size() >= 2:
-		draw_polyline(sampled, Kit.ACCENT * Color(1, 1, 1, 0.82), 1.2, true)
-	var handles := _authored_handles()
+		var curve_col := _axis_color(_component) if _tab == TAB_VALUE and _component in ["x", "y", "z"] else Kit.ACCENT
+		draw_polyline(sampled, curve_col * Color(1, 1, 1, 0.88), 1.4, true)
 	var span := _active_span()
-	if handles.is_empty() or span.is_empty():
-		_draw_key_polyline(keys)
+	var handles := _active_draw_handles(span)
+	if not handles.is_empty() and not span.is_empty():
+		var start := float(span.get("start", 0.0))
+		var end := float(span.get("end", 0.0))
+		var values := _ease_segment_values(span)
+		var points := PackedVector2Array()
+		for i in range(64):
+			var u := float(i) / 63.0
+			var t := lerpf(start, end, u)
+			var eased := SpeedCurveScript.cubic_ease(u, float(handles["x1"]), float(handles["y1"]),
+				float(handles["x2"]), float(handles["y2"]))
+			var value := lerpf(values.x, values.y, eased)
+			points.append(Vector2(_time_to_x(t, plot), _value_to_y(value)))
+		if points.size() >= 2:
+			draw_polyline(points, Kit.TIME_BRIGHT, 2.2, true)
 		return
-	var start := float(span.get("start", 0.0))
-	var end := float(span.get("end", 0.0))
-	var values := _segment_values(span)
-	var points := PackedVector2Array()
-	for i in range(64):
-		var u := float(i) / 63.0
-		var t := lerpf(start, end, u)
-		var eased := SpeedCurveScript.cubic_ease(u, float(handles["x1"]), float(handles["y1"]),
-			float(handles["x2"]), float(handles["y2"]))
-		var value := lerpf(values.x, values.y, eased)
-		points.append(Vector2(_time_to_x(t, plot), _value_to_y(value)))
-	if points.size() >= 2:
-		draw_polyline(points, Kit.TIME_BRIGHT, 2.0, true)
+	var record := _record_for_span(span)
+	if not span.is_empty() and (not _preview_preset.is_empty() or (not record.is_empty() and str(record.get("family", "")) == "preset")):
+		var active_preset := str(_preview_preset.get("preset", record.get("preset", "")))
+		var active_params: Variant = _preview_preset.get("params", record.get("params", {}))
+		var start := float(span.get("start", 0.0))
+		var end := float(span.get("end", 0.0))
+		var values := _ease_segment_values(span)
+		var points := PackedVector2Array()
+		for i in range(96):
+			var u := float(i) / 95.0
+			var t := lerpf(start, end, u)
+			var eased := SpeedCurveScript.evaluate(active_preset, u, active_params)
+			var value := lerpf(values.x, values.y, eased)
+			points.append(Vector2(_time_to_x(t, plot), _value_to_y(value)))
+		if points.size() >= 2:
+			draw_polyline(points, Kit.TIME_BRIGHT, 2.2, true)
+		return
+	_draw_key_polyline(keys)
 
 
 func _draw_key_polyline(keys: Array) -> void:
@@ -1293,11 +1626,11 @@ func _draw_key_polyline(keys: Array) -> void:
 func _draw_keys(keys: Array) -> void:
 	if _tab == TAB_SPEED:
 		return
-	if _tab == TAB_VALUE and (_component == "all" or _channel == "rotation"):
-		return
 	var plot := plot_rect()
 	var curve := _curve_rect()
+	var overview := _tab == TAB_VALUE and (_component == "all" or _channel == "rotation")
 	for key in keys:
+		var idx := int(key["index"])
 		var time := float(key["time"])
 		var x := _time_to_x(time, plot)
 		if x < plot.position.x - 8.0 or x > plot.end.x + 8.0:
@@ -1306,8 +1639,24 @@ func _draw_keys(keys: Array) -> void:
 		var y := _value_to_y(_scalar(value))
 		if y < curve.position.y - 8.0 or y > curve.end.y + 8.0:
 			continue
-		draw_circle(Vector2(x, y), 6.0, Kit.ACCENT_BRIGHT)
-		draw_arc(Vector2(x, y), 6.0, 0.0, TAU, 18, Kit.TIME_DARK, 1.0, true)
+		var center := Vector2(x, y)
+		var fill := Kit.TEXT_MUTED if overview else Kit.ACCENT_BRIGHT
+		var rad := 4.0 if overview else 6.0
+		draw_circle(center, rad, fill)
+		draw_arc(center, rad, 0.0, TAU, 18, Kit.TIME_DARK, 1.0, true)
+		if idx == _selected_key:
+			draw_arc(center, rad + 3.0, 0.0, TAU, 20, Color.WHITE, 1.5, true)
+	if _press_key >= 0 and _drag_key_preview != Vector2.INF and _press_key < keys.size():
+		var g_x := clampf(_drag_key_preview.x, plot.position.x, plot.end.x)
+		var g_y := clampf(_drag_key_preview.y, curve.position.y, curve.end.y)
+		var ghost := Vector2(g_x, g_y)
+		draw_line(Vector2(g_x, curve.position.y), Vector2(g_x, curve.end.y), Color(1, 1, 1, 0.25), 1.0)
+		draw_line(Vector2(plot.position.x, g_y), Vector2(plot.end.x, g_y), Color(1, 1, 1, 0.25), 1.0)
+		draw_circle(ghost, 6.0, Color(1, 1, 1, 0.85))
+		var t_prev := float(keys[_press_key]["time"]) + (_time_at_point(_drag_key_preview, _press_plot, _press_window) - _press_time)
+		var v_prev := _scalar(keys[_press_key]["value"]) + (_value_at_y(_drag_key_preview.y, _press_curve, _press_range) - _press_value)
+		draw_string(Kit.font_mono, ghost + Vector2(10.0, -8.0), "%.2fs · %s" % [t_prev, _short_value(v_prev)],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 
 
 func _draw_handles() -> void:
@@ -1316,17 +1665,21 @@ func _draw_handles() -> void:
 		return
 	var span := _active_span()
 	if not span.is_empty():
-		var values := _segment_values(span)
+		var values := _ease_segment_values(span)
 		var start_x := _time_to_x(float(span.get("start", 0.0)), plot_rect())
 		var end_x := _time_to_x(float(span.get("end", 0.0)), plot_rect())
 		var start_point := Vector2(start_x, _value_to_y(values.x))
 		var end_point := Vector2(end_x, _value_to_y(values.y))
-		draw_line(start_point, positions["out"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.35), 1.0, true)
-		draw_line(end_point, positions["in"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.35), 1.0, true)
+		draw_line(start_point, positions["out"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.45), 1.2, true)
+		draw_line(end_point, positions["in"], Kit.TIME_BRIGHT * Color(1, 1, 1, 0.45), 1.2, true)
 	for side in ["out", "in"]:
 		var point: Vector2 = positions[side]
 		draw_circle(point, 8.0, Kit.SURFACE)
 		draw_arc(point, 8.0, 0.0, TAU, 20, Kit.TIME_BRIGHT, 2.0, true)
+		if _dragging_handle == side and not span.is_empty():
+			var h := _point_to_handle(span, point)
+			draw_string(Kit.font_mono, point + Vector2(12.0, -8.0), "%.2f, %.2f" % [clampf(h.x, 0.0, 1.0), clampf(h.y, -2.0, 3.0)],
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Kit.TIME_BRIGHT)
 
 
 func _draw_playhead() -> void:
@@ -1363,7 +1716,13 @@ func _draw_speed_tab() -> void:
 		var y := curve.end.y - (float(speeds[i]) / top) * curve.size.y
 		points.append(Vector2(plot.position.x + float(i), y))
 	if points.size() >= 2:
-		draw_polyline(points, Kit.TIME_BRIGHT, 1.4, true)
+		var fill_poly := PackedVector2Array()
+		fill_poly.append(Vector2(points[0].x, curve.end.y))
+		for pt in points:
+			fill_poly.append(pt)
+		fill_poly.append(Vector2(points[points.size() - 1].x, curve.end.y))
+		draw_colored_polygon(fill_poly, Kit.TIME_BRIGHT * Color(1, 1, 1, 0.14))
+		draw_polyline(points, Kit.TIME_BRIGHT, 1.6, true)
 	draw_line(Vector2(curve.position.x, curve.end.y), Vector2(curve.end.x, curve.end.y),
 		Kit.BORDER_SOFT, 1.0)
 
@@ -1383,11 +1742,13 @@ func _draw_speed_summary() -> void:
 
 
 func _speed_text(value: float) -> String:
-	if absf(value) >= 100.0:
-		return "%.0f/s" % value
-	if absf(value) >= 10.0:
-		return "%.1f/s" % value
-	return "%.2f/s" % value
+	var unit := "°/s" if _channel == "rotation" else ("m/s" if _channel == "position" else "/s")
+	var display := rad_to_deg(value) if _channel == "rotation" else value
+	if absf(display) >= 100.0:
+		return "%.0f %s" % [display, unit]
+	if absf(display) >= 10.0:
+		return "%.1f %s" % [display, unit]
+	return "%.2f %s" % [display, unit]
 
 
 # -------------------------------------------------------------------------
@@ -1503,7 +1864,16 @@ func _value_scalar(value: Variant, component: String) -> float:
 				return v.z
 		return v.length()
 	if value is Quaternion:
-		return (value as Quaternion).w
+		var q := (value as Quaternion).normalized()
+		var euler := q.get_euler() * (180.0 / PI)
+		match component:
+			"x":
+				return euler.x
+			"y":
+				return euler.y
+			"z":
+				return euler.z
+		return rad_to_deg(q.get_angle())
 	if value is float or value is int:
 		return float(value)
 	return 0.0
@@ -1559,6 +1929,10 @@ func _gui_input(event: InputEvent) -> void:
 						0.0))
 			accept_event()
 			return
+		if button.button_index in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
+			_panning_mouse = button.pressed
+			accept_event()
+			return
 		if button.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if button.pressed:
@@ -1566,10 +1940,19 @@ func _gui_input(event: InputEvent) -> void:
 		else:
 			_release(button.position)
 		accept_event()
-	elif event is InputEventMouseMotion and _dragging_handle != "":
-		_preview_handles = _preview_for_drag((event as InputEventMouseMotion).position)
-		queue_redraw()
-		accept_event()
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _panning_mouse:
+			pan_view(mm.relative)
+			accept_event()
+		elif _dragging_handle != "":
+			_preview_handles = _preview_for_drag(mm.position)
+			queue_redraw()
+			accept_event()
+		elif _press_key >= 0:
+			_drag_key_preview = mm.position
+			queue_redraw()
+			accept_event()
 	elif event is InputEventScreenTouch:
 		_touch_event(event as InputEventScreenTouch)
 	elif event is InputEventScreenDrag:
@@ -1614,6 +1997,7 @@ func _cancel_single_touch() -> void:
 	_touch_pending = false
 	_dragging_handle = ""
 	_press_key = -1
+	_drag_key_preview = Vector2.INF
 	_preview_handles = {}
 	# A pinch must not re-target the graph: the finger-down press may have
 	# selected another span, so put the edited span back before the gesture.
@@ -1642,6 +2026,9 @@ func _touch_drag(drag: InputEventScreenDrag) -> void:
 		# release commits once.
 		_preview_handles = _preview_for_drag(drag.position)
 		queue_redraw()
+	elif _press_key >= 0:
+		_drag_key_preview = drag.position
+		queue_redraw()
 	accept_event()
 
 
@@ -1666,6 +2053,7 @@ func _press(position: Vector2) -> void:
 	if not plot.has_point(position):
 		return
 	_press_key = -1
+	_drag_key_preview = Vector2.INF
 	_press_position = position
 	# Snapshot the view before selecting a span may zoom the plot. The release
 	# resolves its delta against this view, not the re-zoomed one.
@@ -1725,9 +2113,12 @@ func _release(position: Vector2) -> void:
 		return
 	var index := _press_key
 	_press_key = -1
+	_drag_key_preview = Vector2.INF
 	# A tap selects; only a deliberate 6 px drag edits the document.
 	if position.distance_to(_press_position) >= 6.0:
 		_drag_key_from_press(index, position)
+	else:
+		queue_redraw()
 
 
 func _drag_key_from_press(index: int, position: Vector2) -> bool:
@@ -1772,7 +2163,7 @@ func _handle_point_from_handle(span: Dictionary, handle: Vector2) -> Vector2:
 	var start := float(span.get("start", 0.0))
 	var end := float(span.get("end", 0.0))
 	var time := start + clampf(handle.x, 0.0, 1.0) * (end - start)
-	var values := _segment_values(span)
+	var values := _ease_segment_values(span)
 	var value := lerpf(values.x, values.y, clampf(handle.y, -2.0, 3.0))
 	return Vector2(_time_to_x(time, plot), _value_to_y(value))
 

@@ -10,6 +10,7 @@ const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd
 const NARROW_BREAK := 600.0
 const MEDIUM_BREAK := 768.0
 const WIDE_BREAK := 1024.0
+const DOCK_BREAK := 1024.0
 const OVERLAY_MARGIN := 16.0
 
 var _layout: VBoxContainer
@@ -88,11 +89,12 @@ func set_available_width(width: float) -> void:
 
 func toggle_library_panel() -> void:
 	_bind()
-	if size.x < NARROW_BREAK:
+	if size.x < DOCK_BREAK:
 		toggle_library_overlay()
 	elif _shading_panel != null and _shading_panel.has_method("set_library_expanded"):
 		var expanded := bool(_shading_panel.call("library_expanded"))
 		_shading_panel.call("set_library_expanded", not expanded, true)
+		panel_state_changed.emit()
 
 
 func toggle_library_overlay() -> void:
@@ -138,9 +140,10 @@ func _apply_responsive(width: float) -> void:
 		return
 	var lib_panel: Control = _shading_panel.library_panel() \
 		if (_shading_panel != null and _shading_panel.has_method("library_panel")) else null
-	var narrow := width < NARROW_BREAK
+	# Material toggle lives on ContextBar; hide the legacy 44 dp NarrowBar row.
 	if _narrow_bar != null:
-		_narrow_bar.visible = narrow
+		_narrow_bar.visible = false
+	var narrow := width < DOCK_BREAK
 	if narrow:
 		var overlay_showing: bool = _overlay != null \
 			and _overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY \
@@ -157,12 +160,7 @@ func _apply_responsive(width: float) -> void:
 	_restore_library_panel(lib_panel)
 	if lib_panel != null:
 		lib_panel.visible = true
-		var lib_w := 300.0
-		if width < MEDIUM_BREAK:
-			lib_w = 240.0
-		elif width < WIDE_BREAK:
-			lib_w = 280.0
-		lib_panel.custom_minimum_size.x = lib_w
+		lib_panel.custom_minimum_size.x = 300.0
 	if _shading_panel != null and _shading_panel.has_method("apply_library_layout"):
 		_shading_panel.call("apply_library_layout")
 

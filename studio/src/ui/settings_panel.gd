@@ -308,7 +308,7 @@ func _subtitle_for(category: String) -> String:
 		"graphics": return "Real engine features, with unsupported options disabled."
 		"performance": return "Preview policy and live engine monitors."
 		"render": return "Real PNG stills and PNG sequences. No video encoder."
-		"import": return "glTF, GLB and OBJ. Binary FBX is not supported."
+		"import": return "glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ."
 		"media": return "Video reference proxies. MP4 needs the Android encoder."
 		"rig": return "Skeleton overlay, bone handles and rig display."
 		"about": return "Build information and open-source licenses."
@@ -695,7 +695,7 @@ func _graphics(parent: Control) -> void:
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Lighting and surfaces"))
-	_gfx_choice(parent, "Ambient occlusion", "Screen-space", [
+	_gfx_choice(parent, "Ambient occlusion", "Vulkan (Mobile & Forward+)", [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.ssao, func(value: Variant) -> void: Gfx.set_option("ssao", value), not bool(running_caps.get("ssao", false)))
@@ -705,6 +705,20 @@ func _graphics(parent: Control) -> void:
 		{"label": "High", "value": 2},
 		{"label": "Ultra", "value": 3},
 	], Gfx.ssao_quality, func(value: Variant) -> void: Gfx.set_option("ssao_quality", value))
+	_gfx_choice(parent, "Global illumination", "SDFGI / VoxelGI", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.gi_enabled, func(value: Variant) -> void: Gfx.set_option("gi_enabled", value))
+	_gfx_choice(parent, "GI mode", "Auto uses SDFGI (Fwd+) / VoxelGI (Mobile)", [
+		{"label": "Auto", "value": "auto"},
+		{"label": "SDFGI", "value": "sdfgi"},
+		{"label": "VoxelGI", "value": "voxel"},
+	], Gfx.gi_mode, func(value: Variant) -> void: Gfx.set_option("gi_mode", value))
+	_gfx_choice(parent, "GI bounce", "indirect strength", [
+		{"label": "Low", "value": 0.35},
+		{"label": "Med", "value": 0.55},
+		{"label": "Rich", "value": 0.90},
+	], Gfx.gi_bounce, func(value: Variant) -> void: Gfx.set_option("gi_bounce", value))
 	_gfx_choice(parent, "Indirect lighting", effects_hint, [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
@@ -713,14 +727,63 @@ func _graphics(parent: Control) -> void:
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.ssr, func(value: Variant) -> void: Gfx.set_option("ssr", value), not ssr_available)
+	_gfx_choice(parent, "SSR quality", effects_hint, [
+		{"label": "Low", "value": 0},
+		{"label": "Med", "value": 1},
+		{"label": "High", "value": 2},
+	], Gfx.ssr_quality, func(value: Variant) -> void: Gfx.set_option("ssr_quality", value), not ssr_available)
+	_gfx_choice(parent, "Reflection probe", "Sky & scene reflections", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.reflection_probe, func(value: Variant) -> void: Gfx.set_option("reflection_probe", value))
 	_gfx_choice(parent, "Glow", "", [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.glow, func(value: Variant) -> void: Gfx.set_option("glow", value))
+	_choice_row(parent, "Tone map", "Color response", [
+		{"label": "Linear", "value": 0},
+		{"label": "Reinhard", "value": 1},
+		{"label": "Filmic", "value": 2},
+		{"label": "ACES", "value": 3},
+		{"label": "AgX", "value": 4},
+	], Gfx.tonemap, func(value: Variant) -> void: Gfx.set_option("tonemap", value))
 	_gfx_choice(parent, "Volumetric fog", effects_hint, [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.volumetric_fog, func(value: Variant) -> void: Gfx.set_option("volumetric_fog", value), not fog_available)
+	_gfx_choice(parent, "Fog density", effects_hint, [
+		{"label": "Light", "value": 0.008},
+		{"label": "Med", "value": 0.015},
+		{"label": "Dense", "value": 0.035},
+		{"label": "Heavy", "value": 0.06},
+	], Gfx.volumetric_fog_density, func(value: Variant) -> void: Gfx.set_option("volumetric_fog_density", value), not fog_available)
+	_gfx_choice(parent, "Volumetric light shafts", effects_hint, [
+		{"label": "Soft", "value": 0.35},
+		{"label": "Beam", "value": 0.68},
+		{"label": "Strong", "value": 0.88},
+	], Gfx.volumetric_fog_anisotropy, func(value: Variant) -> void: Gfx.set_option("volumetric_fog_anisotropy", value), not fog_available)
+	_gfx_choice(parent, "Depth fog", "All renderers", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.depth_fog, func(value: Variant) -> void: Gfx.set_option("depth_fog", value))
+
+	parent.add_child(Kit.vsep())
+	parent.add_child(Kit.section_label("Sky & Atmosphere"))
+	_gfx_choice(parent, "Volumetric clouds", "Sky shader", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.clouds_enabled, func(value: Variant) -> void: Gfx.set_option("clouds_enabled", value))
+	_gfx_choice(parent, "Cloud coverage", "", [
+		{"label": "Few", "value": 0.25},
+		{"label": "Partly", "value": 0.48},
+		{"label": "Overcast", "value": 0.72},
+	], Gfx.cloud_coverage, func(value: Variant) -> void: Gfx.set_option("cloud_coverage", value))
+	_gfx_choice(parent, "Cloud density", "", [
+		{"label": "Wispy", "value": 0.40},
+		{"label": "Normal", "value": 0.72},
+		{"label": "Thick", "value": 1.15},
+	], Gfx.cloud_density, func(value: Variant) -> void: Gfx.set_option("cloud_density", value))
+	_build_sky_hdri_controls(parent)
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Shadows"))
@@ -768,6 +831,54 @@ func _update_renderer_restart() -> void:
 	var pending := _renderer_choice != Gfx.actual_method()
 	_renderer_restart.disabled = not pending
 	_renderer_restart.text = "Restart with %s" % Gfx.renderer_label(_renderer_choice) if pending else "Already using %s" % Gfx.renderer_label(_renderer_choice)
+
+
+func _build_sky_hdri_controls(parent: Control) -> void:
+	var doc_ref = editor.get("doc") if editor != null else null
+	var hdri_name := "Studio sky (procedural)"
+	var has_hdri := false
+	if doc_ref != null and str(doc_ref.sky_mode) == "hdri" and str(doc_ref.sky_hdri_path) != "":
+		hdri_name = str(doc_ref.sky_hdri_path).get_file()
+		has_hdri = true
+	_info_line(parent, "Sky HDRI", hdri_name)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	parent.add_child(row)
+	var import_btn := Kit.text_button("Import HDRI", "sun", false, true)
+	import_btn.custom_minimum_size = Vector2(96.0, 44.0)
+	import_btn.disabled = editor == null or not editor.has_method("_pick_sky_hdri")
+	import_btn.pressed.connect(func() -> void:
+		if editor != null and editor.has_method("_pick_sky_hdri"):
+			editor.call("_pick_sky_hdri")
+	)
+	row.add_child(import_btn)
+	var clear_btn := Kit.text_button("Clear", "x", false, true)
+	clear_btn.custom_minimum_size = Vector2(80.0, 44.0)
+	clear_btn.disabled = not has_hdri or doc_ref == null
+	clear_btn.pressed.connect(func() -> void:
+		if doc_ref != null and doc_ref.has_method("clear_sky_hdri"):
+			doc_ref.clear_sky_hdri()
+			_rebuild()
+	)
+	row.add_child(clear_btn)
+	if has_hdri and doc_ref != null:
+		_number_row(parent, "HDRI exposure", "EV", 0.05, 8.0, 0.05, float(doc_ref.sky_hdri_exposure), func(v: float) -> void:
+			doc_ref.set_sky_properties(v, float(doc_ref.sky_hdri_rotation))
+		)
+		_number_row(parent, "HDRI rotation", "deg", -360.0, 360.0, 5.0, float(doc_ref.sky_hdri_rotation), func(v: float) -> void:
+			doc_ref.set_sky_properties(float(doc_ref.sky_hdri_exposure), v)
+		)
+	var bake_btn := Kit.text_button("Bake VoxelGI", "sun", false, true)
+	bake_btn.custom_minimum_size = Vector2(120.0, 44.0)
+	bake_btn.tooltip_text = "Bake multi-bounce indirect lighting for Mobile & VoxelGI mode."
+	bake_btn.disabled = editor == null or editor.get("_view") == null
+	bake_btn.pressed.connect(func() -> void:
+		if editor != null:
+			var view_ref = editor.get("_view")
+			if view_ref != null and view_ref.has_method("bake_voxel_gi"):
+				view_ref.call("bake_voxel_gi")
+	)
+	parent.add_child(bake_btn)
 
 
 func _gfx_choice(parent: Control, title: String, hint: String, options: Array, current: Variant, on_change: Callable, disabled: bool = false) -> void:
@@ -979,8 +1090,9 @@ func _estimate_size(frames: int) -> String:
 func _import(parent: Control) -> void:
 	parent.add_child(Kit.section_label("Supported"))
 	_info_line(parent, "glTF / GLB", "Supported")
+	_info_line(parent, "FBX (ufbx)", "Supported (binary & ASCII runtime import)")
+	_info_line(parent, "Godot Scene (.tscn)", "Supported (import & export)")
 	_info_line(parent, "Wavefront OBJ", "Supported with MTL and textures")
-	_info_line(parent, "Binary FBX", "Not supported in this build")
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Options"))
@@ -1009,7 +1121,7 @@ func _import(parent: Control) -> void:
 	)
 	parent.add_child(open)
 
-	var fbx := Kit.label("FBX needs an editor-side importer that Godot does not ship in an exported build. Export the model as GLB or OBJ first. Kinema never fakes a successful FBX import.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	var fbx := Kit.label("FBX models are imported directly at runtime via Godot 4.7 ufbx. Godot .tscn scenes support both import and 3D export with embedded meshes, materials and animations.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	fbx.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(fbx)
 	var saf := Kit.label("On Android, the system file picker may not grant access to an OBJ's sibling .mtl and texture files. Copy the whole model folder into app storage or select a GLB with embedded materials.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)

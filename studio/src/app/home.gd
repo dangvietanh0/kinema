@@ -34,7 +34,7 @@ func _ready() -> void:
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 	_build_top()
-	_scroll = Kit.make_scroll("vertical", false)
+	_scroll = Kit.make_scroll("vertical")
 	_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_scroll.offset_top = 48
 	add_child(_scroll)
@@ -118,7 +118,9 @@ func _rebuild_content() -> void:
 	if _scroll == null or not is_inside_tree():
 		return
 	var scroll_pos := _scroll.scroll_vertical
-	var content_root: Node = _scroll
+	var content_root: Node = Kit.scroll_body(_scroll)
+	if content_root == null:
+		content_root = _scroll
 	for child in content_root.get_children():
 		if child is Control:
 			content_root.remove_child(child)
@@ -132,8 +134,8 @@ func _rebuild_content() -> void:
 	var side := _page_side_inset()
 	outer.add_theme_constant_override("margin_left", side)
 	outer.add_theme_constant_override("margin_right", side)
-	outer.add_theme_constant_override("margin_top", 24)
-	outer.add_theme_constant_override("margin_bottom", 32)
+	outer.add_theme_constant_override("margin_top", 24 if _wide else 14)
+	outer.add_theme_constant_override("margin_bottom", 28 if _wide else 20)
 	content_root.add_child(outer)
 
 	var column := VBoxContainer.new()
@@ -487,7 +489,7 @@ func _show_about() -> void:
 	body.add_child(_info_row("Renderer", Gfx.display_name()))
 	body.add_child(_info_row("Storage", "On-device app storage only"))
 	body.add_child(Kit.vsep())
-	var limits := Kit.label("Import: glTF and OBJ. Binary FBX needs conversion to GLB or OBJ because Godot's FBX importer is editor-only. On Android, an OBJ may not resolve sibling MTL/texture files through SAF. Export: PNG stills and ZIP frame sequences; MP4 encoding is not included.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	var limits := Kit.label("Import: glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ. On Android, an OBJ may not resolve sibling MTL/texture files through SAF. Export: PNG, GIF, MP4, Camera, GLB, glTF and Godot Scene (.tscn).", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	limits.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(limits)
 	var note := Kit.label("Fonts: IBM Plex Sans and IBM Plex Mono (SIL OFL). Icons: Lucide (ISC). Both are bundled with their licenses.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)

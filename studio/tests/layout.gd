@@ -151,8 +151,12 @@ func _ready() -> void:
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	await get_tree().process_frame
+	_check(not scene.right_column_visible(),
+		"1280x800 starts with the right column unpinned for maximum viewport")
+	editor.set_drawer_pinned(true)
+	await get_tree().process_frame
 	_check(scene.right_column_docked(),
-		"1280x800 docks the Scene right column")
+		"pinning at 1280x800 docks the Scene right column")
 	_check(scene.right_column().size.x >= 239.5 and
 		scene.right_column().size.x <= 240.5,
 		"the docked column reserves 240 dp")
@@ -164,6 +168,7 @@ func _ready() -> void:
 	_check(editor._outliner_panel.get_parent() == scene.right_column() and
 		editor._inspector_panel.get_parent() == scene.right_column(),
 		"docking reparents the same wrappers into the column")
+	editor.set_drawer_pinned(false)
 	editor._set_timeline_expanded(false)
 	await get_tree().process_frame
 
@@ -214,12 +219,27 @@ func _ready() -> void:
 			_check(editor._workspace_panel.mode() ==
 				editor._workspace_panel.Mode.HIDDEN,
 				label + ": scene has no reserved panel")
-			var docked: bool = editor.size.x >= PANEL_DOCK_BREAK
-			_check(editor._scene_workspace.right_column_docked() == docked,
-				label + ": the Scene right column follows the 1024 dp break")
-			if docked:
-				_check(editor._stage_host.size.x >= STAGE_FLOOR,
-					label + ": stage keeps 480 dp beside the right column")
+			_check(not editor._scene_workspace.right_column_visible(),
+				label + ": unpinned Scene right column reserves zero width on boot")
+			var rail: Control = editor.call("tool_rail")
+			var cstrip: Control = editor.call("contextual_strip")
+			var nav: Control = editor._view.call("nav_gizmo") if editor._view != null and editor._view.has_method("nav_gizmo") else null
+			if rail != null and rail.visible and cstrip != null and cstrip.visible:
+				_check(not rail.get_global_rect().intersects(cstrip.get_global_rect(), false),
+					label + ": ToolRail and ContextualStrip do not overlap")
+			if cstrip != null and cstrip.visible and nav != null and nav.visible:
+				_check(not cstrip.get_global_rect().intersects(nav.get_global_rect(), false),
+					label + ": ContextualStrip and NavGizmo do not overlap")
+			if rail != null and rail.visible and editor._transport_bar.visible:
+				_check(not rail.get_global_rect().intersects(editor._transport_bar.get_global_rect(), false),
+					label + ": ToolRail and TransportBar do not overlap")
+			var npill: Control = editor._scene_workspace.get("_narrow_pill")
+			if npill != null and npill.visible and nav != null and nav.visible:
+				_check(not npill.get_global_rect().intersects(nav.get_global_rect(), false),
+					label + ": NarrowCornerPill and NavGizmo do not overlap")
+			if npill != null and npill.visible and rail != null and rail.visible:
+				_check(not npill.get_global_rect().intersects(rail.get_global_rect(), false),
+					label + ": NarrowCornerPill and ToolRail do not overlap")
 
 			# Timeline budget. On a short window the band is a drawer over the
 			# stage; on a tall one it docks below the stage. Either way the
@@ -487,6 +507,7 @@ func _inside_window(node: Control, root: Control) -> bool:
 
 
 func _finish() -> void:
+	Prefs.clear_value("display.layout")
 	if _failures.is_empty():
 		print("LAYOUT RESULT: PASS")
 		print("SUITE RESULT: PASS")

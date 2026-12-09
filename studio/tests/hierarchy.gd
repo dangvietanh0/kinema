@@ -9,6 +9,7 @@ extends Node
 const DocumentScript = preload("res://src/core/document.gd")
 const OutlinerScript = preload("res://src/ui/outliner.gd")
 const EditorViewScript = preload("res://src/viewport/editor_view.gd")
+const InspectorScript = preload("res://src/ui/inspector.gd")
 
 const EPS := 0.01
 const ROW_HEIGHT := 44.0
@@ -25,6 +26,7 @@ var _failures: Array[String] = []
 var _checks := 0
 var _tmp_dir := ""
 var _fixture := ""
+var _flat_fixture := ""
 var _part_signal_count := 0
 var _part_signal_log: Array = []
 
@@ -46,7 +48,9 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var exported: bool = await _export_fixture()
 	_check(exported, "the hierarchy fixture GLB is written to user://")
-	if not exported:
+	var flat_exported: bool = await _export_flat_fixture()
+	_check(flat_exported, "the flat hierarchy fixture GLB is written to user://")
+	if not exported or not flat_exported:
 		_finish()
 		return
 	await _test_parts()
@@ -63,6 +67,9 @@ func _ready() -> void:
 	await _test_outliner_identity()
 	await _test_outliner_targets()
 	await _test_stage_feedback()
+	await _test_empty_part_gizmo()
+	await _test_flat_part_gizmo()
+	await _test_part_transform_inspector()
 	_finish()
 
 
@@ -135,6 +142,34 @@ func _export_fixture() -> bool:
 	var err := gltf.append_from_scene(root, state)
 	if err == OK:
 		err = gltf.write_to_filesystem(state, _fixture)
+	root.queue_free()
+	await get_tree().process_frame
+	return err == OK
+
+
+## A flat glTF hierarchy: two depth-1 Node3D children. The empty is a plain
+## transform node, not a joint-proxy bone, so it exercises the direct part
+## transform path instead of the imported-rig path.
+func _export_flat_fixture() -> bool:
+	var root := Node3D.new()
+	root.name = "FlatModel"
+	var body := MeshInstance3D.new()
+	body.name = "Body"
+	body.mesh = BoxMesh.new()
+	body.position = Vector3(0.5, 0.5, 0.0)
+	root.add_child(body)
+	var empty := Node3D.new()
+	empty.name = "Empty"
+	empty.position = Vector3(1.5, 0.0, 0.0)
+	root.add_child(empty)
+	add_child(root)
+	await get_tree().process_frame
+	_flat_fixture = _tmp_dir.path_join("flat_fixture.glb")
+	var gltf := GLTFDocument.new()
+	var state := GLTFState.new()
+	var err := gltf.append_from_scene(root, state)
+	if err == OK:
+		err = gltf.write_to_filesystem(state, _flat_fixture)
 	root.queue_free()
 	await get_tree().process_frame
 	return err == OK
@@ -490,6 +525,10 @@ func _new_view(doc: Variant) -> Variant:
 	view.name = "HierarchyView"
 	host.add_child(view)
 	view.size = host.size
+	# set_document re-parents the document into the stage viewport; detach it
+	# from the suite first so the override is a real move, not a failed add.
+	if doc.get_parent() != null:
+		doc.get_parent().remove_child(doc)
 	view.set_document(doc)
 	for _i in 3:
 		await get_tree().process_frame
@@ -745,7 +784,7 @@ func _test_outliner_selection() -> void:
 	await get_tree().process_frame
 	_check(doc.selected_part_path == BODY and doc.selected_part_object_id == id,
 		"tapping a part row selects it in the document")
-	_check(doc.selected_id == id, "the inspector keeps editing the import root")
+	_check(doc.selected_id == id, "selecting a part keeps the import root as the document selection")
 	body_row = _part_row(outliner, id, BODY)
 	root_row = _root_row(outliner, id)
 	_check(_style_bg(body_row).is_equal_approx(Kit.SURFACE_ACTIVE),
@@ -1022,3 +1061,354 @@ func _test_stage_feedback() -> void:
 		"a selected mesh root keeps its AABB box")
 	view.get_parent().queue_free()
 	await get_tree().process_frame
+
+
+# -------------------------------------------------------------------------
+# Imported empty transform nodes
+# -------------------------------------------------------------------------
+
+func _settle() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+
+func _import_flat(doc: Variant) -> String:
+	var imported: Dictionary = Store.import_model(_flat_fixture, str(doc.project_dir), "Flat")
+	_check(bool(imported.get("ok", false)),
+		"ProjectStore imports the flat hierarchy fixture (%s)" % str(imported.get("error", "")))
+	if not bool(imported.get("ok", false)):
+		return ""
+	var id: String = doc.add_imported(str(imported.get("rel_path", "")), "Flat")
+	await get_tree().process_frame
+	return id
+
+
+## The fixture has an articulated empty hierarchy, so the import is adopted as
+## a joint-proxy rig. Dragging must move the empty's bone pose, survive the
+## per-frame proxy sync, and undo/save through the rig pose.
+func _test_empty_part_gizmo() -> void:
+	print("HIERARCHY STEP: imported empty part gizmo (joint proxy)")
+	var doc: Variant = await _new_doc("EmptyGizmo")
+	var id: String = await _import(doc)
+	if id == "":
+		await _free_doc(doc)
+		return
+	var view: Variant = await _new_view(doc)
+	view.set_tool("move")
+	doc.set_selected_part(id, EMPTY)
+	await _settle()
+	var empty: Node3D = doc.get_import_part_node(id, EMPTY)
+	var root: Node3D = doc.nodes.get(id)
+	_check(empty != null, "the fixture empty part resolves")
+	if empty == null:
+		view.get_parent().queue_free()
+		await _free_doc(doc)
+		return
+	var gizmo: Node3D = view.get("_gizmo")
+	_check(view._gizmo_target_origin().distance_to(empty.global_position) < EPS,
+		"the gizmo targets the selected empty, not the import root")
+	_check(gizmo != null and gizmo.global_position.distance_to(empty.global_position) < EPS,
+		"the 3D gizmo sits on the empty part")
+	var rig: Dictionary = doc.rig_system.get_rig(id)
+	_check(bool(rig.get("joint_proxy", false)),
+		"the fixture empty is a joint-proxy bone")
+	var before := empty.position
+	var root_before: Vector3 = root.position
+	var history_before: int = doc.history_size()
+	var snap_was: bool = doc.snap
+	doc.snap = false
+	view._start_gizmo("x", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(30, 0))
+	var moved := empty.position
+	view._finish_gizmo()
+	doc.snap = snap_was
+	_check(absf(moved.x - before.x) > 0.0001, "an X drag moves the empty part")
+	_check(absf(moved.y - before.y) < 0.0001 and absf(moved.z - before.z) < 0.0001,
+		"an X drag leaves the empty's other axes untouched")
+	_check(empty.position.distance_to(moved) < 0.0001,
+		"the drag updates the empty immediately")
+	await _settle()
+	_check(empty.position.distance_to(moved) < 0.0001,
+		"the moved empty survives the rig proxy frame sync")
+	_check(doc.nodes[id].position.distance_to(root_before) < 0.0001,
+		"the import root does not move when the empty is dragged")
+	_check(doc.history_size() == history_before + 1,
+		"one empty gizmo drag is one undo entry")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.position.distance_to(before) < 0.0001,
+		"undo restores the empty's local transform")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.position.distance_to(moved) < 0.0001,
+		"redo reapplies the empty's local transform")
+	# Rotate around the free ring, then scale on X; each must survive a proxy
+	# sync and undo back to the pose before that gesture.
+	view.set_tool("rotate")
+	doc.set_selected_part(id, EMPTY)
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	var before_rot := empty.quaternion
+	view._start_gizmo("free", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(80, 0))
+	var moved_rot := empty.quaternion
+	view._finish_gizmo()
+	_check(before_rot.angle_to(moved_rot) > 0.001, "the rotate gizmo turns the empty part")
+	await _settle()
+	_check(empty.quaternion.angle_to(moved_rot) < 0.001,
+		"the empty rotation survives the rig proxy frame sync")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.quaternion.angle_to(before_rot) < 0.001,
+		"undo restores the empty's rotation")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.quaternion.angle_to(moved_rot) < 0.001,
+		"redo reapplies the empty's rotation")
+	view.set_tool("scale")
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	var before_scale := empty.scale
+	view._start_gizmo("x", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(60, 0))
+	var moved_scale := empty.scale
+	view._finish_gizmo()
+	_check(absf(moved_scale.x - before_scale.x) > 0.0001, "an X scale drag scales the empty part")
+	_check(absf(moved_scale.y - before_scale.y) < 0.0001
+			and absf(moved_scale.z - before_scale.z) < 0.0001,
+		"an X scale drag leaves the empty's other axes untouched")
+	await _settle()
+	_check(empty.scale.distance_to(moved_scale) < 0.0001,
+		"the empty scale survives the rig proxy frame sync")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.scale.distance_to(before_scale) < 0.0001,
+		"undo restores the empty's scale")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.scale.distance_to(moved_scale) < 0.0001,
+		"redo reapplies the empty's scale")
+	# Save/load carries the complete empty pose.
+	var final_pos := empty.position
+	var final_rot := empty.quaternion
+	var final_scale := empty.scale
+	var data: Dictionary = doc.to_data()
+	var fresh: Variant = await _new_doc("EmptyGizmoLoad")
+	fresh.load_project(data, str(doc.project_dir))
+	await _settle()
+	var fresh_empty: Node3D = fresh.get_import_part_node(id, EMPTY)
+	_check(fresh_empty != null, "the empty part resolves after load")
+	if fresh_empty != null:
+		_check(fresh_empty.position.distance_to(final_pos) < EPS,
+			"a saved empty position reapplies on load")
+		_check(fresh_empty.quaternion.angle_to(final_rot) < 0.001,
+			"a saved empty rotation reapplies on load")
+		_check(fresh_empty.scale.distance_to(final_scale) < 0.01,
+			"a saved empty scale reapplies on load")
+	# Non-empty part rows keep no part gizmo, so a tap on a mesh row can never
+	# silently drag the whole import root.
+	view.set_tool("move")
+	doc.set_selected_part(id, HEAD)
+	await _settle()
+	var head: Node3D = doc.get_import_part_node(id, HEAD)
+	_check(gizmo != null and not gizmo.visible,
+		"the gizmo stays hidden for a non-empty imported part")
+	if head != null:
+		_check(view._hit_gizmo(view.world_to_screen(head.global_position)) == "",
+			"a non-empty imported part exposes no gizmo handle")
+	view.get_parent().queue_free()
+	await _free_doc(doc)
+	await _free_doc(fresh)
+
+
+## The inspector follows the part selection so exact empty transforms can be
+## typed, and its fields edit the part rather than the import root.
+func _test_part_transform_inspector() -> void:
+	print("HIERARCHY STEP: inspector part transform")
+	var doc: Variant = await _new_doc("PartInspector")
+	var id: String = await _import(doc)
+	if id == "":
+		await _free_doc(doc)
+		return
+	var inspector: Variant = InspectorScript.new()
+	add_child(inspector)
+	inspector.setup(doc)
+	await _settle()
+	doc.set_selected_part(id, EMPTY)
+	await _settle()
+	var empty: Node3D = doc.get_import_part_node(id, EMPTY)
+	var root: Node3D = doc.nodes.get(id)
+	_check(empty != null, "the inspector test empty resolves")
+	if empty == null:
+		inspector.queue_free()
+		await _free_doc(doc)
+		return
+	var fields: Array = inspector._fields.get("position", [])
+	_check(fields.size() == 3, "the inspector builds three position fields")
+	if fields.size() == 3:
+		_check(absf(float(fields[0].value) - empty.position.x) < EPS
+				and absf(float(fields[1].value) - empty.position.y) < EPS
+				and absf(float(fields[2].value) - empty.position.z) < EPS,
+			"the inspector fields read the empty part's local position")
+	_check(inspector._key_buttons.is_empty(),
+		"empty part transforms expose no keyframe buttons")
+	_check(str(inspector._badge.text) == "EMPTY PART",
+		"the inspector badges the selected empty part")
+	# The import root stays selected across part taps, so switching rows only
+	# emits part_selection_changed. The inspector must rebuild from that signal.
+	doc.set_selected_part(id, BODY)
+	await _settle()
+	_check(inspector._selected_transform_part() == null,
+		"a mesh part row leaves the inspector on the import root")
+	var root_fields: Array = inspector._fields.get("position", [])
+	_check(root_fields.size() == 3
+			and absf(float(root_fields[1].value) - root.position.y) < EPS,
+		"a mesh part row shows the import root transform")
+	_check(str(inspector._badge.text) == "GLTF",
+		"a mesh part row keeps the import badge")
+	doc.set_selected_part(id, EMPTY)
+	await _settle()
+	fields = inspector._fields.get("position", [])
+	_check(fields.size() == 3
+			and absf(float(fields[1].value) - empty.position.y) < EPS,
+		"re-selecting the empty part restores its transform fields")
+	var before_y := empty.position.y
+	var root_before: Vector3 = root.position
+	var history_before: int = doc.history_size()
+	if fields.size() == 3:
+		inspector._on_field_drag_started("position")
+		fields[1].value_changed.emit(before_y + 0.5)
+		inspector._on_field_drag_ended()
+		empty = doc.get_import_part_node(id, EMPTY)
+		_check(empty != null and absf(empty.position.y - before_y - 0.5) < 0.01,
+			"typing a Y value moves the empty part")
+		_check(doc.nodes[id].position.distance_to(root_before) < EPS,
+			"the inspector never moves the import root from a part field")
+		_check(doc.history_size() == history_before + 1,
+			"one part field edit is one undo entry")
+		doc.undo()
+		await _settle()
+		empty = doc.get_import_part_node(id, EMPTY)
+		_check(empty != null and absf(empty.position.y - before_y) < EPS,
+			"undo restores the inspector-edited empty transform")
+	inspector.queue_free()
+	await get_tree().process_frame
+	await _free_doc(doc)
+
+
+## A flat import is not auto-adopted as a rig, so the empty transform is stored
+## directly on the import object and reapplied on load/undo.
+func _test_flat_part_gizmo() -> void:
+	print("HIERARCHY STEP: imported empty part gizmo (direct transform)")
+	var doc: Variant = await _new_doc("FlatGizmo")
+	var id: String = await _import_flat(doc)
+	if id == "":
+		await _free_doc(doc)
+		return
+	_check(doc.rig_system.get_rig(id).is_empty(),
+		"the flat import is not adopted as a rig")
+	var view: Variant = await _new_view(doc)
+	view.set_tool("move")
+	doc.set_selected_part(id, EMPTY)
+	await _settle()
+	var empty: Node3D = doc.get_import_part_node(id, EMPTY)
+	var root: Node3D = doc.nodes.get(id)
+	_check(empty != null, "the flat fixture empty part resolves")
+	if empty == null:
+		view.get_parent().queue_free()
+		await _free_doc(doc)
+		return
+	_check(view._gizmo_target_origin().distance_to(empty.global_position) < EPS,
+		"the gizmo targets the flat import's empty")
+	var before := empty.position
+	var root_before: Vector3 = root.position
+	var snap_was: bool = doc.snap
+	doc.snap = false
+	view._start_gizmo("x", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(30, 0))
+	var moved := empty.position
+	view._finish_gizmo()
+	doc.snap = snap_was
+	_check(absf(moved.x - before.x) > 0.0001, "an X drag moves the direct empty part")
+	await _settle()
+	_check(empty.position.distance_to(moved) < 0.0001,
+		"the direct empty transform persists across frames")
+	_check(doc.nodes[id].position.distance_to(root_before) < 0.0001,
+		"the flat import root stays put")
+	var obj: Dictionary = doc.get_object(id)
+	var overrides: Dictionary = obj.get("part_transforms", {})
+	_check(overrides is Dictionary and overrides.has(EMPTY),
+		"the direct empty transform is stored on the import object")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.position.distance_to(before) < 0.0001,
+		"undo restores the direct empty transform")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.position.distance_to(moved) < 0.0001,
+		"redo reapplies the direct empty transform")
+	# Rotation and scale ride the same per-part override record, so they must
+	# survive the runtime <-> JSON array conversion too.
+	view.set_tool("rotate")
+	var before_rot: Quaternion = empty.quaternion
+	view._start_gizmo("free", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(70, 0))
+	var moved_rot: Quaternion = empty.quaternion
+	view._finish_gizmo()
+	_check(before_rot.angle_to(moved_rot) > 0.001,
+		"the rotate gizmo turns the direct empty part")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.quaternion.angle_to(before_rot) < 0.001,
+		"undo restores the direct empty rotation")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.quaternion.angle_to(moved_rot) < 0.001,
+		"redo reapplies the direct empty rotation")
+	view.set_tool("scale")
+	var before_scale: Vector3 = empty.scale
+	view._start_gizmo("x", view.world_to_screen(empty.global_position))
+	view._apply_gizmo_drag(Vector2(60, 0))
+	var moved_scale: Vector3 = empty.scale
+	view._finish_gizmo()
+	_check(absf(moved_scale.x - before_scale.x) > 0.0001,
+		"an X scale drag scales the direct empty part")
+	doc.undo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.scale.distance_to(before_scale) < 0.0001,
+		"undo restores the direct empty scale")
+	doc.redo()
+	await _settle()
+	empty = doc.get_import_part_node(id, EMPTY)
+	_check(empty != null and empty.scale.distance_to(moved_scale) < 0.0001,
+		"redo reapplies the direct empty scale")
+	var final_pos := empty.position
+	var final_rot := empty.quaternion
+	var final_scale := empty.scale
+	var data: Dictionary = doc.to_data()
+	var fresh: Variant = await _new_doc("FlatGizmoLoad")
+	fresh.load_project(data, str(doc.project_dir))
+	await _settle()
+	var fresh_empty: Node3D = fresh.get_import_part_node(id, EMPTY)
+	_check(fresh_empty != null, "the flat empty part resolves after load")
+	if fresh_empty != null:
+		_check(fresh_empty.position.distance_to(final_pos) < EPS,
+			"the saved direct empty position reapplies on load")
+		_check(fresh_empty.quaternion.angle_to(final_rot) < 0.001,
+			"the saved direct empty rotation reapplies on load")
+		_check(fresh_empty.scale.distance_to(final_scale) < 0.01,
+			"the saved direct empty scale reapplies on load")
+	view.get_parent().queue_free()
+	await _free_doc(doc)
+	await _free_doc(fresh)

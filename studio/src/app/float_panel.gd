@@ -39,6 +39,7 @@ var _title_label: Label
 var _badge_label: Label
 var _chevron: Button
 var _close: Button
+var _header_actions: Dictionary = {}
 var _body: Container
 var _content_clip: Control
 var _grip_overlay: Control
@@ -217,6 +218,44 @@ func _on_close_pressed() -> void:
 
 func header() -> HBoxContainer:
 	return _header
+
+
+func add_header_action(id: String, icon_name: String, tooltip: String, toggle := false) -> Button:
+	if _header == null:
+		return null
+	if _header_actions.has(id):
+		var existing: Button = _header_actions[id] as Button
+		if existing != null and is_instance_valid(existing):
+			return existing
+	var button := Kit.icon_button(icon_name, tooltip, 44, 18)
+	button.name = "Action_" + id
+	button.toggle_mode = toggle
+	button.focus_mode = Control.FOCUS_NONE
+	_header.add_child(button)
+	if _chevron != null and _chevron.get_parent() == _header:
+		_header.move_child(button, _chevron.get_index())
+	_header_actions[id] = button
+	return button
+
+
+func header_action(id: String) -> Button:
+	return _header_actions.get(id, null) as Button
+
+
+func set_header_action_active(id: String, active: bool) -> void:
+	var button := header_action(id)
+	if button == null:
+		return
+	if button.toggle_mode:
+		button.set_pressed_no_signal(active)
+	button.remove_theme_stylebox_override("normal")
+	button.remove_theme_stylebox_override("pressed")
+	if active:
+		var style := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+		style.border_width_bottom = 2
+		style.border_color = Kit.FOCUS_BRIGHT
+		button.add_theme_stylebox_override("normal", style)
+		button.add_theme_stylebox_override("pressed", style.duplicate())
 
 
 func resize_grip() -> Control:

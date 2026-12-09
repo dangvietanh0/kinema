@@ -31,7 +31,12 @@ func _check(condition: bool, message: String) -> void:
 
 func _ready() -> void:
 	await get_tree().process_frame
-	Prefs.clear_value("ui.graph.canvas_height", false)
+	# The editor restores the last Graph tab from Preferences. This suite
+	# exercises the Ease splitter and its preset rail, so pin both shared UI
+	# preferences to their defaults instead of inheriting a previous run.
+	Prefs.clear_value("editor.graph_tab")
+	Prefs.clear_value("ui.graph.canvas_height")
+	Prefs.clear_value("ui.graph_strip_expanded")
 	await _test_splitter_and_persistence()
 	await _test_narrow_canvas_fit()
 	await _test_zoom_pan_and_reset()
@@ -46,7 +51,9 @@ func _ready() -> void:
 
 
 func _finish() -> void:
-	Prefs.clear_value("ui.graph.canvas_height", false)
+	Prefs.clear_value("editor.graph_tab")
+	Prefs.clear_value("ui.graph.canvas_height")
+	Prefs.clear_value("ui.graph_strip_expanded")
 	if _failures.is_empty():
 		print("SUITE RESULT: PASS (%d checks)" % _checks)
 		get_tree().quit(0)
@@ -332,12 +339,12 @@ func _test_narrow_canvas_fit() -> void:
 	await _frames(2)
 	var narrow_canvas: float = float(graph.call("canvas_height"))
 	var stored: float = float(Prefs.get_value("ui.graph.canvas_height", 0.0))
-	_check(stored <= layout_h - bar_h - splitter_h - strip_h + 0.5,
-		"the stored canvas height leaves room for the 44 dp narrow bar")
+	_check(stored <= layout_h - splitter_h - strip_h + 0.5,
+		"the stored canvas height leaves room for the splitter and strip without a redundant NarrowBar")
 	_check(is_equal_approx(stored, narrow_canvas),
 		"the clamped canvas height is the height the canvas actually gets")
-	_check(narrow != null and narrow.visible,
-		"the narrow bar is visible at 600 dp")
+	_check(narrow != null and not narrow.visible,
+		"the redundant narrow bar stays hidden while Graph toggles live in ContextBar")
 	_check(strip != null and strip.size.y >= 43.5,
 		"the strip keeps its 44 dp floor at 600x960")
 	var layout_rect: Rect2 = layout.get_global_rect()
@@ -562,8 +569,8 @@ func _test_handles_and_keys() -> void:
 	graph.call("_gui_input", _touch(touch_start, false, 0))
 	_check((doc._undo_stack as Array).size() == touch_undo,
 		"a drag released back at its origin writes nothing")
-	_check(graph.key_points().size() > 2,
-		"the Value tab exposes the record's real baked keys")
+	_check(graph.key_points().size() == 2,
+		"the Value tab keeps only the 2 authored endpoint keys")
 	# Handles are a property of the cubic record, not of the active tab. Ease,
 	# Value and Speed all draw the same two authored points.
 	for tab_id in ["ease", "speed", "value"]:
@@ -622,23 +629,24 @@ func _test_handles_and_keys() -> void:
 	doc.redo()
 	graph.set_selection(handle_span)
 
-	# A value-tab tap selects a key; a drag retimes and changes its value.
+	# A value-tab tap selects an endpoint key; a drag retimes and changes its value.
 	var keys: Array = doc.get_channel_keys(id, "position")
-	var key_point: Vector2 = graph.time_to_point(float(keys[5]["time"]))
+	var end_idx := keys.size() - 1
+	var key_point: Vector2 = graph.time_to_point(float(keys[end_idx]["time"]))
 	graph.call("_press", key_point)
 	graph.call("_release", key_point)
 	var info: Dictionary = graph.selected_key_info()
-	_check(int(info.get("index", -1)) == 5,
+	_check(int(info.get("index", -1)) == end_idx,
 		"tapping a real key selects it")
-	var key_value_before: float = float((keys[5]["value"] as Vector3).x)
+	var key_value_before: float = float((keys[end_idx]["value"] as Vector3).x)
 	undo_before = (doc._undo_stack as Array).size()
 	var drag_target := key_point + Vector2(24, -30)
 	graph.call("_press", key_point)
 	graph.call("_release", drag_target)
 	var edited: Array = doc.get_channel_keys(id, "position")
-	_check(absf(float(edited[5]["time"]) - float(keys[5]["time"])) > 0.0001,
+	_check(absf(float(edited[end_idx]["time"]) - float(keys[end_idx]["time"])) > 0.0001,
 		"a key drag retimes horizontally")
-	_check(float((edited[5]["value"] as Vector3).x) > key_value_before,
+	_check(float((edited[end_idx]["value"] as Vector3).x) > key_value_before,
 		"a key drag changes the value vertically")
 	_check((doc._undo_stack as Array).size() == undo_before + 1,
 		"one key drag release is one undo entry")
@@ -680,10 +688,12 @@ func _test_preset_rail() -> void:
 	_check(rail != null and rail.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_SHOW_ALWAYS,
 		"the preset rail exposes a real horizontal scrollbar")
 	_check(_all_chips_enabled(graph), "every preset chip is present and enabled")
-	_check(rail != null and rail.get_h_scroll_bar().visible,
-		"the rail scrollbar is drawn when the presets overflow")
-	_check(rail != null and rail.get_h_scroll_bar().max_value > rail.size.x,
-		"the rail content is wider than the visible graph")
+	# At 915x412 without side columns, the full-width graph fits all presets cleanly.
+	var fits_wide: bool = rail != null and rail.get_h_scroll_bar().max_value <= rail.size.x + 1.0
+	_check(rail != null and (fits_wide or rail.get_h_scroll_bar().visible),
+		"the rail fits cleanly or draws a scrollbar when overflowing")
+	_check(rail != null and rail.size.x >= 800.0,
+		"collapsing Graph side columns below 1024 dp gives the canvas >= 800 dp at 915x412")
 	if rail != null:
 		rail.scroll_horizontal = int(rail.get_h_scroll_bar().max_value)
 		await _frames(1)
@@ -730,10 +740,11 @@ func _test_preset_rail() -> void:
 			"every chip stays enabled after %s" % label)
 		graph.set_tab("value")
 		graph.set_component("x")
-		_check(graph.key_points().size() > 2,
-			"%s exposes its baked keys in Value" % label)
+		_check(graph.key_points().size() == 2,
+			"%s keeps only 2 endpoint keys in Value" % label)
 		_check(graph.value_editable(),
 			"%s keeps its Value keys editable" % label)
+		graph.set_tab("ease")
 	_check(doc.animation_system.graphs().size() == library_before,
 		"applying presets never creates synthetic graph records")
 	main.queue_free()
@@ -1046,41 +1057,56 @@ func _test_generated_family_refusal() -> void:
 		return
 	editor.edit_saved_graph(graph_id)
 	await _frames(1)
-	# Re-bake the same target as Bounce; this is the generated family now.
-	doc.bake_curve_family_segment(id, "position", 0.0, 1.0, "bounce_out")
+	# Re-apply the same target as Bounce and customize its parameters.
+	doc.bake_curve_family_segment(id, "position", 0.0, 1.0, "bounce_out", {"bounces": 6.0, "bounciness": 0.6})
 	await _frames(1)
 	var family: Dictionary = doc.curve_segments()[0]
 	_check(str(family.get("family", "")) == "preset",
-		"the fixture is a real generated preset family")
+		"the fixture is a real editable preset family")
+	_check(graph.preset_bar_visible(), "the preset parameter bar is visible for Bounce")
+	var updated: Dictionary = editor.update_saved_graph()
+	_check(bool(updated.get("ok", false)),
+		"Update saves an edited preset graph with its parameters")
+	var copied: Dictionary = editor.save_saved_graph_as("Bounce custom")
+	_check(bool(copied.get("ok", false)),
+		"Save As creates a copy of an edited preset graph")
+	var copied_record: Dictionary = doc.animation_system.graph(str(copied.get("id", "")))
+	_check(str(copied_record.get("family", "")) == "preset"
+			and absf(float((copied_record.get("params", {}) as Dictionary).get("bounces", 0.0)) - 6.0) < 0.01,
+		"the saved preset copy preserves its customized parameters")
+
+	# Engine-baked records (not parametric presets) still refuse Update/Save As.
+	doc.bake_engine_ease(id, "position", 0)
+	await _frames(1)
 	var library_before: int = doc.animation_system.graphs().size()
 	var record_before: Dictionary = doc.animation_system.graph(graph_id)
 	var undo_before: int = (doc._undo_stack as Array).size()
-	var updated: Dictionary = editor.update_saved_graph()
-	_check(not bool(updated.get("ok", false)) and str(updated.get("reason", "")) == BAKED_SAVE_REASON,
-		"Update refuses a generated family with the baked-save reason")
-	var copied: Dictionary = editor.save_saved_graph_as("Generated copy")
-	_check(not bool(copied.get("ok", false)) and str(copied.get("reason", "")) == BAKED_SAVE_REASON,
-		"Save As refuses a generated family with the baked-save reason")
+	var baked_upd: Dictionary = editor.update_saved_graph()
+	_check(not bool(baked_upd.get("ok", false)) and str(baked_upd.get("reason", "")) == BAKED_SAVE_REASON,
+		"Update refuses an engine-baked segment with the baked-save reason")
+	var baked_copy: Dictionary = editor.save_saved_graph_as("Generated copy")
+	_check(not bool(baked_copy.get("ok", false)) and str(baked_copy.get("reason", "")) == BAKED_SAVE_REASON,
+		"Save As refuses an engine-baked segment with the baked-save reason")
 	_check(doc.animation_system.graphs().size() == library_before,
-		"a generated-family refusal creates no record")
+		"a baked refusal creates no record")
 	_check(doc.animation_system.graph(graph_id) == record_before,
-		"a generated-family refusal changes no saved record")
+		"a baked refusal changes no saved record")
 	_check((doc._undo_stack as Array).size() == undo_before,
-		"a generated-family refusal writes no history")
+		"a baked refusal writes no history")
 	graph.set_tab("value")
 	graph.set_component("x")
 	_check(graph.key_points().size() > 2,
-		"the refused generated family still shows its baked keys")
+		"the refused engine-baked segment still shows its baked keys")
 	_check(graph.value_editable(),
-		"the refused generated family still allows Value key editing")
-	# Editing an interior key invalidates the generated record rather than
-	# silently rebuilding the preset over the user's change.
+		"the refused engine-baked segment still allows Value key editing")
+	# Editing an interior key invalidates the engine-baked record rather than
+	# silently rebuilding over the user's change.
 	var keys: Array = doc.get_channel_keys(id, "position")
 	var interior_point: Vector2 = graph.time_to_point(float(keys[5]["time"]))
 	graph.call("_press", interior_point)
 	graph.call("_release", interior_point + Vector2(0, -30))
 	_check(doc.curve_segments().is_empty(),
-		"a generated family key edit invalidates instead of silently rebaking")
+		"an engine-baked key edit invalidates instead of silently rebaking")
 	main.queue_free()
 	await _frames(1)
 

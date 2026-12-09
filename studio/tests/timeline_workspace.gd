@@ -38,6 +38,9 @@ func _ready() -> void:
 
 func _finish() -> void:
 	_rmrf(_tmp_dir)
+	# Leave the shared Graph strip at its collapsed default after the expansion
+	# assertions; the next process should not inherit a 132 dp strip.
+	Prefs.clear_value("ui.graph_strip_expanded")
 	if _failures.is_empty():
 		print("SUITE RESULT: PASS (%d checks)" % _checks)
 	else:
@@ -85,12 +88,13 @@ func _vec_close(a: Vector3, b: Vector3, epsilon: float = 0.0001) -> bool:
 func _test_speed_curves() -> void:
 	var expected := [
 		"bounce_out", "bounce_in", "bounce_in_out",
-		"elastic_out", "elastic_in", "back_out", "back_in", "spring",
+		"elastic_out", "elastic_in", "elastic_in_out",
+		"back_out", "back_in", "back_in_out", "spring",
 		"sine_in", "sine_out", "sine_in_out",
 		"expo_in", "expo_out", "expo_in_out",
 	]
 	var ids := SpeedCurveScript.family_ids()
-	_check(ids.size() == 14, "SpeedCurve exposes exactly 14 families")
+	_check(ids.size() == 16, "SpeedCurve exposes exactly 16 families")
 	for id in expected:
 		_check(ids.has(id), "SpeedCurve contains the %s family" % id)
 	for id in ids:
@@ -219,27 +223,24 @@ func _test_bake_curve_segment() -> void:
 	var original := _keys(doc, channel).duplicate(true)
 	var stack_before: int = doc._undo_stack.size()
 	var bake: Dictionary = doc.bake_curve_segment(doc.selected_id, channel, 0, "bounce_out")
-	var expected_inserted := clampi(int(round(2.0 * 24.0)), 8, 48) - 1
-	_check(bool(bake["ok"]), "bake_curve_segment bakes a segment")
-	_check(int(bake["inserted"]) == expected_inserted,
-		"the bake inserts clamp(round(span*fps), 8, 48) - 1 keys")
+	_check(bool(bake["ok"]), "bake_curve_segment applies a preset segment")
+	_check(int(bake["inserted"]) == 0,
+		"applying a curve preset inserts 0 interior keys")
 	var baked := _keys(doc, channel)
-	_check(baked.size() == original.size() + expected_inserted,
-		"the inserted keys really land on the track")
-	_check(_vec_close(baked[0]["value"], Vector3(0, 0, 0)) and _vec_close(baked[baked.size() - 1]["value"], Vector3(10, 0, 0)),
+	_check(baked.size() == original.size(),
+		"applying a curve preset keeps only the 2 endpoint keys")
+	_check(_vec_close(baked[0]["value"], Vector3(0, 0, 0)) and _vec_close(baked[1]["value"], Vector3(10, 0, 0)),
 		"the segment endpoints keep their values")
-	var transitions_ok := true
-	for i in range(1, baked.size() - 1):
-		if not _approx(float(doc.get_key_transition(doc.selected_id, channel, i)), 1.0):
-			transitions_ok = false
-	_check(transitions_ok, "inserted keys use transition 1.0")
-	_check(doc._undo_stack.size() == stack_before + 1, "the bake is exactly one undo entry")
+	var mid_sample: Vector3 = doc.sample_channel(doc.selected_id, channel, 0.5)
+	_check(mid_sample.x > 0.1 and mid_sample.x < 10.0,
+		"sample_channel evaluates the bounce curve between the 2 endpoints")
+	_check(doc._undo_stack.size() == stack_before + 1, "the apply is exactly one undo entry")
 	doc.undo()
 	_check(_keys(doc, channel).size() == original.size(), "undo restores the original key count")
 	_check(_vec_close(_keys(doc, channel)[1]["value"], Vector3(10, 0, 0)),
 		"undo restores the original endpoint value")
 
-	# Rotation baking produces real normalized quaternions, overshoot included.
+	# Rotation curves produce real normalized quaternions when sampled.
 	var rot_doc := _new_doc()
 	rot_doc.fps = 24
 	rot_doc.apply_key_edits(rot_doc.selected_id, "rotation", [
@@ -247,13 +248,10 @@ func _test_bake_curve_segment() -> void:
 		{"index": -1, "time": 1.0, "value": Quaternion(Vector3.UP, deg_to_rad(90.0))},
 	])
 	var rot_bake: Dictionary = rot_doc.bake_curve_segment(rot_doc.selected_id, "rotation", 0, "elastic_out")
-	_check(bool(rot_bake["ok"]), "a rotation segment bakes")
-	var normalized := true
-	for key in _keys(rot_doc, "rotation"):
-		var q: Quaternion = key["value"]
-		if not _approx(q.length(), 1.0, 0.001):
-			normalized = false
-	_check(normalized, "rotation bake keeps every quaternion normalized")
+	_check(bool(rot_bake["ok"]), "a rotation segment accepts a preset curve")
+	_check(_keys(rot_doc, "rotation").size() == 2, "a rotation curve keeps 2 endpoint keys")
+	var q_sample: Quaternion = rot_doc.sample_channel(rot_doc.selected_id, "rotation", 0.35)
+	_check(_approx(q_sample.length(), 1.0, 0.001), "rotation curve sampling keeps quaternions normalized")
 
 	# A segment shorter than three frames is refused: there is no honest
 	# interior sample to bake and writing one would fake a curve.
@@ -499,23 +497,28 @@ func _test_timeline_workspace() -> void:
 
 	# The Scene top strip keeps the document-level controls and drops the six
 	# actions the timeline transport now owns.
-	var top_strip_ids := ["loop", "snap", "fit", "clip", "fps", "duration"]
-	for id in top_strip_ids:
-		var action: Button = editor._context_bar.action_button(id)
-		_check(action != null, "the Scene tool strip exposes %s" % id)
-		if id != "fps" and id != "duration":
+	var rail: Control = editor.call("tool_rail")
+	var strip: Control = editor.call("contextual_strip")
+	var strip_ids := ["loop", "fit", "clip", "fps", "duration"]
+	for id in strip_ids:
+		var action: Button = strip.call("action_button", id) if strip != null else null
+		_check(action != null, "the expanded Scene ContextualStrip exposes %s" % id)
+		if id == "loop" or id == "fit":
 			_check(action != null and action.text.is_empty(),
 				"%s is icon-only" % id)
+	var snap_btn: Button = rail.call("action_button", "snap") if rail != null else null
+	_check(snap_btn != null and snap_btn.text.is_empty(), "ToolRail exposes icon-only snap")
 	var transport_only := ["channel_position", "channel_rotation", "channel_scale",
 		"delete_key", "prev_segment", "next_segment"]
 	for id in transport_only:
-		_check(editor._context_bar.action_button(id) == null,
+		_check(editor._context_bar.action_button(id) == null
+				and (strip == null or strip.call("action_button", id) == null),
 			"the Scene tool strip leaves %s to the timeline transport" % id)
 	timeline.set_visible_channel("position")
 	timeline.set_time_view(0.0, 0.25)
-	editor._context_bar.action_button("fit").pressed.emit()
+	strip.call("action_button", "fit").pressed.emit()
 	_check(absf(timeline.viewport_end() - doc.duration) < 0.01,
-		"the top-strip fit restores the whole clip view")
+		"the contextual fit restores the whole clip view")
 
 	timeline.select_span_at_time(0.5)
 	await get_tree().process_frame
@@ -532,31 +535,31 @@ func _test_timeline_workspace() -> void:
 	_check(absf(float(timeline.selected_span().get("start", -1.0))) <= 0.001,
 		"the transport previous segment steps back")
 
-	var clip_action: Button = editor._context_bar.action_button("clip")
+	var clip_action: Button = strip.call("action_button", "clip")
 	clip_action.pressed.emit()
 	await get_tree().process_frame
 	var clip_menu: PopupMenu = _popup_child(clip_action)
 	_check(clip_menu != null and clip_menu.item_count > 0,
-		"the top-strip clip action opens the clip/layer menu")
+		"the contextual clip action opens the clip/layer menu")
 	if clip_menu != null:
 		clip_menu.queue_free()
 
-	var fps_action: Button = editor._context_bar.action_button("fps")
+	var fps_action: Button = strip.call("action_button", "fps")
 	fps_action.pressed.emit()
 	await get_tree().process_frame
 	var fps_menu: PopupMenu = _popup_child(fps_action)
 	_check(fps_menu != null and fps_menu.item_count == 4,
-		"the top-strip FPS action opens the rate menu")
+		"the contextual FPS action opens the rate menu")
 	if fps_menu != null:
 		fps_menu.id_pressed.emit(30)
 		await get_tree().process_frame
 	_check(doc.fps == 30 and timeline.fps_text() == "30 fps",
-		"the top-strip FPS action updates the real document rate")
+		"the contextual FPS action updates the real document rate")
 	_check(fps_action.text == "30 fps",
 		"the FPS action shows the live rate text")
 
-	var loop_action: Button = editor._context_bar.action_button("loop")
-	var snap_action: Button = editor._context_bar.action_button("snap")
+	var loop_action: Button = strip.call("action_button", "loop")
+	var snap_action: Button = rail.call("action_button", "snap")
 	var loop_before: bool = doc.loop
 	var snap_before: bool = doc.snap
 	loop_action.pressed.emit()
@@ -623,14 +626,14 @@ func _test_timeline_workspace() -> void:
 	# Duration expands a collapsed band before it opens its real row.
 	editor._set_timeline_expanded(false)
 	await get_tree().process_frame
-	editor._context_bar.action_button("duration").pressed.emit()
+	editor._on_context_action("duration")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(editor._timeline_expanded, "the duration action expands the band")
 	_check(timeline.duration_row_visible(), "the duration action opens its row")
 	_check(timeline.duration_text().contains("s"),
 		"the duration action names the clip length in seconds")
-	_check(editor._context_bar.action_button("duration").text
+	_check(strip.call("action_button", "duration").text
 		== timeline.duration_text(),
 		"the duration action shows the live clip text")
 	timeline.close_duration_row()

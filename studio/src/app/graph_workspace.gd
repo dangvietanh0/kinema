@@ -7,6 +7,7 @@ extends Control
 ## document through their own guarded signals.
 
 signal context_requested(object_id: String, channel: String)
+signal panel_state_changed
 
 const CANVAS_MIN := 160.0
 const STRIP_MIN := 44.0
@@ -21,6 +22,7 @@ const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd
 const NARROW_BREAK := 600.0
 const MEDIUM_BREAK := 768.0
 const WIDE_BREAK := 1024.0
+const DOCK_BREAK := 1024.0
 const OVERLAY_MARGIN := 16.0
 
 var _layout: VBoxContainer
@@ -37,6 +39,8 @@ var _timeline_mount: Control
 var _overlay: Control
 
 var _bound := false
+var _tracks_open := true
+var _graphs_open := true
 var _timeline: Control
 var _context_object := ""
 var _context_channel := ""
@@ -200,13 +204,37 @@ func _bind() -> void:
 		if _splitter.has_signal("drag_reset") \
 				and not _splitter.is_connected("drag_reset", _reset_canvas_height):
 			_splitter.connect("drag_reset", _reset_canvas_height)
-	if _tracks_button != null and not _tracks_button.pressed.is_connected(_open_tracks):
-		_tracks_button.pressed.connect(_open_tracks)
-	if _graphs_button != null and not _graphs_button.pressed.is_connected(_open_graphs):
-		_graphs_button.pressed.connect(_open_graphs)
+	if _tracks_button != null and not _tracks_button.pressed.is_connected(toggle_tracks_panel):
+		_tracks_button.pressed.connect(toggle_tracks_panel)
+	if _graphs_button != null and not _graphs_button.pressed.is_connected(toggle_graphs_panel):
+		_graphs_button.pressed.connect(toggle_graphs_panel)
+	if _overlay != null and _overlay.has_signal("closed") and not _overlay.is_connected("closed", _on_overlay_closed):
+		_overlay.connect("closed", _on_overlay_closed)
 	if _tracks_panel != null and _tracks_panel.has_signal("context_requested") \
 			and not _tracks_panel.is_connected("context_requested", _on_context_requested):
 		_tracks_panel.connect("context_requested", _on_context_requested)
+
+
+func _on_overlay_closed() -> void:
+	panel_state_changed.emit()
+
+
+func toggle_tracks_panel() -> void:
+	if size.x < DOCK_BREAK:
+		_open_tracks()
+	else:
+		_tracks_open = not _tracks_open
+		_apply_responsive(size.x)
+	panel_state_changed.emit()
+
+
+func toggle_graphs_panel() -> void:
+	if size.x < DOCK_BREAK:
+		_open_graphs()
+	else:
+		_graphs_open = not _graphs_open
+		_apply_responsive(size.x)
+	panel_state_changed.emit()
 
 
 func setup(document: Node3D) -> void:
@@ -421,15 +449,19 @@ func set_available_width(width: float) -> void:
 func _apply_responsive(width: float) -> void:
 	if _layout == null:
 		return
-	var narrow := width < NARROW_BREAK
+	# Graph panel toggles live on ContextBar; hide the legacy 44 dp NarrowBar row
+	# so the curve canvas owns that vertical height.
 	if _narrow_bar != null:
-		_narrow_bar.visible = narrow
+		_narrow_bar.visible = false
+	var narrow := width < DOCK_BREAK
 	if narrow:
-		if _tracks_panel != null:
+		var ov_mode: int = _overlay.call("mode") if _overlay != null else WorkspacePanelScript.Mode.HIDDEN
+		var ov_content: Control = _overlay.call("content") if _overlay != null else null
+		if _tracks_panel != null and not (ov_mode == WorkspacePanelScript.Mode.OVERLAY and ov_content == _tracks_panel):
 			_tracks_panel.visible = false
-		if _library_panel != null:
+		if _library_panel != null and not (ov_mode == WorkspacePanelScript.Mode.OVERLAY and ov_content == _library_panel):
 			_library_panel.visible = false
-		if _overlay != null and _overlay.call("mode") != WorkspacePanelScript.Mode.OVERLAY:
+		if _overlay != null and ov_mode == WorkspacePanelScript.Mode.OVERLAY:
 			_overlay.call("set_panel_width", maxf(0.0, width - OVERLAY_MARGIN))
 		return
 
@@ -439,17 +471,11 @@ func _apply_responsive(width: float) -> void:
 	_restore_panel(_tracks_panel, 0)
 	_restore_panel(_library_panel, 2)
 	if _tracks_panel != null:
-		_tracks_panel.visible = true
+		_tracks_panel.visible = _tracks_open
 	if _library_panel != null:
-		_library_panel.visible = true
+		_library_panel.visible = _graphs_open
 	var tracks_w := 220.0
 	var library_w := 280.0
-	if width < MEDIUM_BREAK:
-		tracks_w = 200.0
-		library_w = 240.0
-	elif width < WIDE_BREAK:
-		tracks_w = 220.0
-		library_w = 260.0
 	_size_panel(_tracks_panel, tracks_w)
 	_size_panel(_library_panel, library_w)
 

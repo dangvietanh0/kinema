@@ -28,6 +28,7 @@ func _ready() -> void:
 	await _test_animation_export()
 	await _test_selection_only_export()
 	await _test_rigged_export()
+	await _test_gltf_export()
 	await _test_export_failure()
 	await _test_render_panel()
 	await _test_shading_panel()
@@ -326,6 +327,33 @@ func _test_rigged_export() -> void:
 		_check(skinned != null, "the re-imported rigged mesh keeps its skin")
 		if imported != null:
 			imported.free()
+	doc.set_selection(mesh_id)
+	var sel_path := _tmp_dir.path_join("rigged_selection.glb")
+	var sel_result: Dictionary = exporter.export_scene(doc, sel_path, {"selection_only": true, "animations": false})
+	_check(bool(sel_result.get("ok", false)), "selection-only export on a skinned mesh succeeds")
+	var sel_json := _glb_json(sel_path)
+	_check(not Array(sel_json.get("skins", [])).is_empty(), "selection-only export brings along the bound rig skin")
+	doc.queue_free()
+
+
+func _test_gltf_export() -> void:
+	print("EXPORT STEP: glTF bundle")
+	var doc := _new_doc("glTF Bundle")
+	doc.add_primitive("box", Vector3(0.0, 0.5, 0.0))
+	doc.add_primitive("sphere", Vector3(1.5, 0.5, 0.0))
+	var exporter = GlbExportScript.new()
+	var path := _tmp_dir.path_join("scene_bundle.gltf")
+	var result: Dictionary = exporter.export_scene(doc, path, {"format": "gltf", "animations": false})
+	_check(bool(result.get("ok", false)), "export_scene produces a valid .gltf bundle")
+	_check(FileAccess.file_exists(path), "the .gltf file exists")
+	_check(FileAccess.file_exists(_tmp_dir.path_join("scene_bundle.bin")), "the companion .bin buffer exists")
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	_check(parsed is Dictionary and str((parsed as Dictionary).get("asset", {}).get("version", "")) == "2.0",
+		"the exported .gltf asset header is version 2.0")
+	var import_state := GLTFState.new()
+	var gltf := GLTFDocument.new()
+	var err := gltf.append_from_file(path, import_state)
+	_check(err == OK, "the exported .gltf bundle re-imports through GLTFDocument")
 	doc.queue_free()
 
 
@@ -376,6 +404,13 @@ func _test_render_panel() -> void:
 	panel.export_button().pressed.emit()
 	_check(requests.size() == 1 and bool(requests[0].get("animations", false)),
 		"Export GLB requests the real options")
+	_check(str(requests[0].get("format", "")) == "glb" and panel.current_output() == "GLB",
+		"GLB is the default 3D export format")
+	panel.set_export_format("gltf")
+	_check(panel.current_output() == "GLTF", "switching to glTF updates current_output()")
+	panel.export_button().pressed.emit()
+	_check(requests.size() == 2 and str(requests[1].get("format", "")) == "gltf",
+		"Export glTF emits format = gltf")
 	panel.queue_free()
 	doc.queue_free()
 

@@ -8,8 +8,10 @@ signal close_requested
 signal tab_changed(tab: String)
 
 const MediaExportSheetScript = preload("res://src/ui/media_export_sheet.gd")
+const CompositorPanelScript = preload("res://src/ui/compositor_panel.gd")
 const TAB_RENDER := "render"
 const TAB_EXPORT := "3d"
+const TAB_COMPOSITOR := "comp"
 const SELECT_REASON := "Select one object to export."
 
 var _doc = null
@@ -21,9 +23,12 @@ var _scene_authored := false
 var _tabs: HBoxContainer
 var _render_tab: Button
 var _export_tab: Button
+var _comp_tab: Button
 var _render_page: ScrollContainer
 var _render_box: VBoxContainer
 var _export_page: ScrollContainer
+var _comp_page: MarginContainer
+var _comp_panel: Control
 var _scene_export_title: Label
 var _media_sheet: Control
 var _scope_label: Label
@@ -32,6 +37,10 @@ var _selection_toggle: Button
 var _export_button: Button
 var _status_label: Label
 var _result_label: Label
+var _format := "glb"
+var _format_glb_btn: Button
+var _format_gltf_btn: Button
+var _format_tscn_btn: Button
 var _exported_with_selection := false
 var _result_text := ""
 
@@ -47,6 +56,7 @@ func _ensure_built() -> void:
 	_built = true
 	if get_node_or_null("%Tabs") != null:
 		_scene_authored = true
+		_bind()
 		return
 	add_theme_constant_override("separation", 0)
 	_tabs = HBoxContainer.new()
@@ -172,6 +182,117 @@ func _bind() -> void:
 	if _doc != null and _media_sheet != null:
 		_media_sheet.setup(_doc, _view)
 		refresh()
+	_ensure_format_row()
+	_ensure_compositor_tab()
+
+
+func _ensure_compositor_tab() -> void:
+	if _tabs == null or _comp_tab != null:
+		return
+	_comp_tab = Kit.text_toggle("Comp")
+	_comp_tab.name = "CompTab"
+	_comp_tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_comp_tab.tooltip_text = "Video & Image Compositing"
+	if _render_tab != null and _render_tab.button_group != null:
+		_comp_tab.button_group = _render_tab.button_group
+	_comp_tab.toggled.connect(func(on: bool) -> void:
+		if on:
+			set_active_tab(TAB_COMPOSITOR)
+	)
+	_tabs.add_child(_comp_tab)
+
+	_comp_page = _make_margin()
+	_comp_page.name = "CompPage"
+	_comp_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_comp_page.visible = false
+	add_child(_comp_page)
+
+	_comp_panel = CompositorPanelScript.new()
+	_comp_panel.name = "CompositorPanel"
+	_comp_page.add_child(_comp_panel)
+	if _doc != null:
+		_comp_panel.call("setup", _doc)
+
+
+func _ensure_format_row() -> void:
+	if _export_button == null or _format_glb_btn != null:
+		return
+	var parent := _export_button.get_parent()
+	if parent == null:
+		return
+	var row := HBoxContainer.new()
+	row.name = "FormatRow"
+	row.add_theme_constant_override("separation", 2)
+	row.custom_minimum_size.y = 44
+	var group := ButtonGroup.new()
+	group.allow_unpress = false
+	_format_glb_btn = Kit.text_toggle("GLB", "", true)
+	_format_glb_btn.custom_minimum_size.x = 44.0
+	_format_glb_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_format_glb_btn.button_group = group
+	_format_glb_btn.button_pressed = _format == "glb"
+	_format_glb_btn.tooltip_text = "Single binary .glb file (recommended for most 3D apps)."
+	_format_glb_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			set_export_format("glb")
+	)
+	_format_gltf_btn = Kit.text_toggle("glTF", "", true)
+	_format_gltf_btn.custom_minimum_size.x = 44.0
+	_format_gltf_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_format_gltf_btn.button_group = group
+	_format_gltf_btn.button_pressed = _format == "gltf"
+	_format_gltf_btn.tooltip_text = "JSON .gltf + external .bin buffer bundle."
+	_format_gltf_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			set_export_format("gltf")
+	)
+	_format_tscn_btn = Kit.text_toggle("TSCN", "", true)
+	_format_tscn_btn.custom_minimum_size.x = 44.0
+	_format_tscn_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_format_tscn_btn.button_group = group
+	_format_tscn_btn.button_pressed = _format == "tscn"
+	_format_tscn_btn.tooltip_text = "Godot native .tscn scene (with embedded meshes, materials and animations)."
+	_format_tscn_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			set_export_format("tscn")
+	)
+	row.add_child(_format_glb_btn)
+	row.add_child(_format_gltf_btn)
+	row.add_child(_format_tscn_btn)
+	var btn_idx := _export_button.get_index()
+	parent.add_child(row)
+	parent.move_child(row, btn_idx)
+	_sync_format_ui()
+
+
+func set_export_format(fmt: String) -> void:
+	var clean := fmt.to_lower()
+	if clean not in ["glb", "gltf", "tscn"]:
+		return
+	_format = clean
+	_sync_format_ui()
+	if _tab == TAB_EXPORT:
+		tab_changed.emit(_tab)
+
+
+func export_format() -> String:
+	return _format
+
+
+func _sync_format_ui() -> void:
+	if _format_glb_btn != null:
+		_format_glb_btn.set_pressed_no_signal(_format == "glb")
+	if _format_gltf_btn != null:
+		_format_gltf_btn.set_pressed_no_signal(_format == "gltf")
+	if _format_tscn_btn != null:
+		_format_tscn_btn.set_pressed_no_signal(_format == "tscn")
+	if _export_button != null:
+		if _format == "gltf":
+			_export_button.text = "Export glTF"
+		elif _format == "tscn":
+			_export_button.text = "Export TSCN"
+		else:
+			_export_button.text = "Export GLB"
 
 
 func _apply_authored_styles() -> void:
@@ -250,22 +371,32 @@ func setup(doc, view = null) -> void:
 	_view = view
 	if _media_sheet != null:
 		_media_sheet.setup(doc, view)
+	if _comp_panel != null:
+		_comp_panel.call("setup", doc)
 	refresh()
 
 
 func set_active_tab(tab: String) -> void:
 	_ensure_built()
 	_bind()
-	var next := TAB_EXPORT if tab == TAB_EXPORT else TAB_RENDER
+	var next := TAB_RENDER
+	if tab == TAB_EXPORT:
+		next = TAB_EXPORT
+	elif tab == TAB_COMPOSITOR:
+		next = TAB_COMPOSITOR
 	_tab = next
 	if _render_tab != null:
 		_render_tab.set_pressed_no_signal(next == TAB_RENDER)
 	if _export_tab != null:
 		_export_tab.set_pressed_no_signal(next == TAB_EXPORT)
+	if _comp_tab != null:
+		_comp_tab.set_pressed_no_signal(next == TAB_COMPOSITOR)
 	if _render_page != null:
 		_render_page.visible = next == TAB_RENDER
 	if _export_page != null:
 		_export_page.visible = next == TAB_EXPORT
+	if _comp_page != null:
+		_comp_page.visible = next == TAB_COMPOSITOR
 	tab_changed.emit(_tab)
 
 
@@ -287,6 +418,12 @@ func media_sheet() -> Control:
 	_ensure_built()
 	_bind()
 	return _media_sheet
+
+
+func compositor_panel() -> Control:
+	_ensure_built()
+	_bind()
+	return _comp_panel
 
 
 func scope_text() -> String:
@@ -311,6 +448,10 @@ func animations_toggle() -> Button:
 
 func current_output() -> String:
 	if _tab == TAB_EXPORT:
+		if _format == "gltf":
+			return "GLTF"
+		if _format == "tscn":
+			return "TSCN"
 		return "GLB"
 	if _media_sheet != null:
 		var current: Variant = _media_sheet.get("_format")
@@ -384,6 +525,7 @@ func _on_export_pressed() -> void:
 	export_requested.emit({
 		"animations": _animations_toggle.button_pressed,
 		"selection_only": _exported_with_selection,
+		"format": _format,
 	})
 
 

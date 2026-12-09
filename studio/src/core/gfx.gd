@@ -20,11 +20,12 @@ const PRESETS := {
 		"ssil": false,
 		"ssr": false,
 		"glow": false,
+		"gi_enabled": false,
 		"volumetric_fog": false,
 		"shadow_quality": 1,
 		"shadow_distance": 28.0,
 		"shadow_splits": 1,
-		"scale_3d": 0.8,
+		"scale_3d": 0.85,
 	},
 	"balanced": {
 		"msaa": 1,
@@ -33,6 +34,7 @@ const PRESETS := {
 		"ssil": false,
 		"ssr": false,
 		"glow": true,
+		"gi_enabled": true,
 		"volumetric_fog": false,
 		"shadow_quality": 2,
 		"shadow_distance": 40.0,
@@ -44,8 +46,9 @@ const PRESETS := {
 		"taa": true,
 		"ssao": true,
 		"ssil": true,
-		"ssr": false,
+		"ssr": true,
 		"glow": true,
+		"gi_enabled": true,
 		"volumetric_fog": false,
 		"shadow_quality": 3,
 		"shadow_distance": 60.0,
@@ -62,12 +65,28 @@ var ssao_quality := 2
 var ssil := false
 var ssr := false
 var glow := true
-var tonemap := 3
+var tonemap := 4
 var exposure := 1.0
 var shadow_quality := 2
 var shadow_distance := 40.0
 var shadow_splits := 2
 var volumetric_fog := false
+var volumetric_fog_density := 0.015
+var volumetric_fog_anisotropy := 0.68
+var volumetric_fog_sky_affect := 0.35
+var depth_fog := false
+var depth_fog_density := 0.006
+var clouds_enabled := false
+var cloud_coverage := 0.48
+var cloud_density := 0.72
+var cloud_speed := 0.025
+var reflection_probe := true
+var ssr_quality := 1
+var gi_enabled := true
+var gi_mode := "auto" # "auto" | "sdfgi" | "voxel"
+var gi_energy := 1.0
+var gi_bounce := 0.55
+var gi_cascades := 4
 var scale_3d := 1.0
 var max_fps := 60
 # Draft quality keeps the editor responsive while the camera, gizmo or
@@ -108,6 +127,7 @@ const TONEMAPS := [
 	Environment.TONE_MAPPER_REINHARDT,
 	Environment.TONE_MAPPER_FILMIC,
 	Environment.TONE_MAPPER_ACES,
+	Environment.TONE_MAPPER_AGX,
 ]
 
 func _ready() -> void:
@@ -620,30 +640,81 @@ func apply_viewport(viewport: Viewport) -> void:
 	if viewport == null:
 		return
 	var profile := safe_forward_plus_profile()
-	viewport.msaa_3d = MSAA_MODES[clampi(int(profile["msaa"]), 0, 3)]
-	viewport.scaling_3d_scale = clampf(float(profile["scale_3d"]), 0.5, 1.0)
+	var quality := clampi(int(profile["shadow_quality"]), 0, 3)
+	var scale := clampf(float(profile["scale_3d"]), 0.5, 1.0)
+	var msaa_idx := clampi(int(profile["msaa"]), 0, 3)
+	viewport.use_occlusion_culling = true
+	viewport.use_debanding = true
+	viewport.msaa_3d = MSAA_MODES[msaa_idx]
+	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (msaa_idx == 0 and preset != "performance") else Viewport.SCREEN_SPACE_AA_DISABLED
+	viewport.scaling_3d_scale = scale
+	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and is_forward()) else Viewport.SCALING_3D_MODE_BILINEAR
 	viewport.use_taa = bool(profile["taa"]) and is_forward()
+	viewport.positional_shadow_atlas_size = SHADOW_ATLAS[quality]
+	viewport.mesh_lod_threshold = 1.4 if quality <= 1 else (0.85 if quality == 2 else 0.4)
 
 func apply_environment(env: Environment) -> void:
 	if env == null:
 		return
-	var forward := is_forward()
+	var method := renderer_name()
+	var forward := method == "forward_plus"
+	var vulkan := forward or method == "mobile"
+	var mobile_platform := OS.get_name() == "Android" or OS.get_name() == "iOS"
 	var profile := safe_forward_plus_profile()
-	env.tonemap_mode = TONEMAPS[clampi(tonemap, 0, 3)]
+	env.tonemap_mode = TONEMAPS[clampi(tonemap, 0, TONEMAPS.size() - 1)]
 	env.tonemap_exposure = exposure
-	env.ssao_enabled = bool(profile["ssao"]) and forward
+	# Keep ambient sky energy disciplined so shadow sides hold real contrast and
+	# distance-attenuated lights remain visually distinct instead of fullbright.
+	var sdfgi_active := gi_enabled and forward and gi_mode != "voxel"
+	var voxel_active := gi_enabled and vulkan and (not forward or gi_mode == "voxel")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.58 if (sdfgi_active or voxel_active) else 0.65
+	env.ambient_light_energy = 0.30 if (sdfgi_active or voxel_active) else 0.38
+	env.ssao_enabled = bool(profile["ssao"]) and vulkan
 	# SSAO quality is not an Environment property: in Godot 4.7 it lives on
 	# RenderingServer as a global quality override (very low..ultra).
-	if forward:
+	if vulkan:
 		# adaptive_target is a 0..1 rate: 1.0 asks for the highest quality the
 		# selected preset can sustain, rather than a frame budget.
 		RenderingServer.environment_set_ssao_quality(
 			clampi(ssao_quality + 1, 1, 4), false, 1.0, 2, 0.0, 0.0
 		)
 	env.ssil_enabled = bool(profile["ssil"]) and forward
+	env.ssil_radius = 4.5
+	env.ssil_intensity = 1.15
+	env.sdfgi_enabled = sdfgi_active
+	env.sdfgi_use_occlusion = true
+	env.sdfgi_read_sky_light = true
+	env.sdfgi_bounce_feedback = clampf(gi_bounce, 0.0, 1.5)
+	env.sdfgi_cascades = mini(gi_cascades, 3) if mobile_platform else clampi(gi_cascades, 1, 6)
+	env.sdfgi_min_cell_size = 0.30 if mobile_platform else 0.22
+	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
+	env.sdfgi_energy = clampf(gi_energy, 0.0, 3.0)
+	env.sdfgi_normal_bias = 1.1
+	env.sdfgi_probe_bias = 1.1
 	env.ssr_enabled = bool(profile["ssr"]) and forward
+	env.ssr_max_steps = [32, 64, 96][clampi(ssr_quality, 0, 2)]
+	env.ssr_fade_in = 0.08
+	env.ssr_fade_out = 1.8
+	env.ssr_depth_tolerance = 0.25
 	env.glow_enabled = bool(profile["glow"])
 	env.volumetric_fog_enabled = bool(profile["volumetric_fog"]) and forward
+	env.volumetric_fog_density = clampf(volumetric_fog_density, 0.001, 0.15)
+	env.volumetric_fog_anisotropy = clampf(volumetric_fog_anisotropy, -0.9, 0.95)
+	env.volumetric_fog_sky_affect = clampf(volumetric_fog_sky_affect, 0.0, 1.0)
+	env.volumetric_fog_length = 64.0
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	env.volumetric_fog_detail_spread = 2.0
+	env.fog_enabled = depth_fog
+	env.fog_density = clampf(depth_fog_density, 0.0005, 0.08)
+	env.fog_aerial_perspective = 0.65
+	env.fog_sky_affect = 0.45
+	if env.sky != null and env.sky.sky_material is ShaderMaterial:
+		var mat := env.sky.sky_material as ShaderMaterial
+		mat.set_shader_parameter("clouds_enabled", clouds_enabled)
+		mat.set_shader_parameter("cloud_coverage", clampf(cloud_coverage, 0.0, 1.0))
+		mat.set_shader_parameter("cloud_density", clampf(cloud_density, 0.0, 2.0))
+		mat.set_shader_parameter("cloud_speed", clampf(cloud_speed, 0.0, 0.2))
 
 func apply_all() -> void:
 	apply_globals()
@@ -694,6 +765,22 @@ func to_dict() -> Dictionary:
 		"shadow_distance": shadow_distance,
 		"shadow_splits": shadow_splits,
 		"volumetric_fog": volumetric_fog,
+		"volumetric_fog_density": volumetric_fog_density,
+		"volumetric_fog_anisotropy": volumetric_fog_anisotropy,
+		"volumetric_fog_sky_affect": volumetric_fog_sky_affect,
+		"depth_fog": depth_fog,
+		"depth_fog_density": depth_fog_density,
+		"clouds_enabled": clouds_enabled,
+		"cloud_coverage": cloud_coverage,
+		"cloud_density": cloud_density,
+		"cloud_speed": cloud_speed,
+		"reflection_probe": reflection_probe,
+		"ssr_quality": ssr_quality,
+		"gi_enabled": gi_enabled,
+		"gi_mode": gi_mode,
+		"gi_energy": gi_energy,
+		"gi_bounce": gi_bounce,
+		"gi_cascades": gi_cascades,
 		"scale_3d": scale_3d,
 		"max_fps": max_fps,
 		"draft_editing": draft_editing,
@@ -787,7 +874,7 @@ func default_environment(env: Environment) -> void:
 	# backdrop all come from the same studio gradient. This is not a decorative
 	# colour card: changing the sky changes the scene's indirect light.
 	env.background_mode = Environment.BG_SKY
-	env.background_energy_multiplier = 1.1
+	env.background_energy_multiplier = 0.85
 
 	var sky_material := ShaderMaterial.new()
 	sky_material.shader = STUDIO_SKY
@@ -797,23 +884,23 @@ func default_environment(env: Environment) -> void:
 
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 1.0
-	env.ambient_light_energy = 1.45
+	env.ambient_light_sky_contribution = 0.62
+	env.ambient_light_energy = 0.36
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Exposure is owned by the persisted Gfx preference and applied by
 	# apply_environment() below, so do not set a second value here.
 	env.tonemap_white = 6.0
 
 	env.ssao_enabled = true
-	env.ssao_radius = 1.55
-	env.ssao_intensity = 1.25
-	env.ssao_power = 1.35
-	env.ssao_detail = 0.65
-	env.ssao_horizon = 0.06
+	env.ssao_radius = 1.25
+	env.ssao_intensity = 1.95
+	env.ssao_power = 1.65
+	env.ssao_detail = 0.78
+	env.ssao_horizon = 0.08
 	env.ssao_sharpness = 0.98
-	env.ssao_light_affect = 0.08
+	env.ssao_light_affect = 0.25
 	env.ssao_ao_channel_affect = 0.0
 
 	env.ssil_enabled = false
@@ -825,15 +912,15 @@ func default_environment(env: Environment) -> void:
 
 	env.glow_enabled = true
 	env.glow_intensity = 0.42
-	env.glow_strength = 1.0
-	env.glow_bloom = 0.04
+	env.glow_strength = 0.98
+	env.glow_bloom = 0.06
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-	env.glow_hdr_threshold = 1.15
+	env.glow_hdr_threshold = 1.05
 	env.glow_hdr_scale = 2.0
 
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.03
+	env.adjustment_contrast = 1.06
 	env.adjustment_saturation = 1.05
 
 	env.volumetric_fog_enabled = false

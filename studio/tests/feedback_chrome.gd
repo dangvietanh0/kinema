@@ -103,6 +103,13 @@ func _test_toolbar_scroller() -> void:
 	Prefs.clear_value("ui.scene.inspector_hidden")
 	var main = await _boot_main(915, 412)
 	var editor = main._editor
+	_check(not editor._context_bar.visible,
+		"Scene hides the legacy 21-item horizontal scrolling context bar")
+	# Switch to Graph (whose 10-action ContextBar scrolls cleanly inside ToolHost
+	# on 915 dp and 360 dp) to verify the shared WorkspaceBar scroller contract.
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var bar = editor._workspace_bar
 	var host: ScrollContainer = bar.tool_host()
 	_check(host != null, "the merged top row exposes a tool host")
@@ -141,7 +148,7 @@ func _test_toolbar_scroller() -> void:
 		"the edge arrows never take keyboard focus")
 
 	var max_scroll := maxf(0.0, h_bar.max_value - h_bar.page)
-	_check(max_scroll > 0.5, "the 915 dp Scene row has more actions than fit")
+	_check(max_scroll > 0.5, "the 915 dp Graph row has more actions than fit")
 	_check(bar.has_method("tool_scroll_track_rect"), "the toolbar exposes its track rect")
 	_check(bar.has_method("tool_scroll_hit_rect"), "the toolbar exposes its grab rect")
 	if bar.has_method("tool_scroll_track_rect"):
@@ -173,8 +180,8 @@ func _test_toolbar_scroller() -> void:
 	_check(bar.tool_scroll_at_end("right"), "the row reaches its right end")
 	_check(left.visible and not right.visible,
 		"only the left arrow shows at the end of the row")
-	var last: Button = editor._context_bar.action_button("view")
-	_check(last != null, "the lowest-priority Scene action exists")
+	var last: Button = editor._context_bar.action_button("graphs")
+	_check(last != null, "the lowest-priority Graph action exists")
 	if last != null:
 		_check(host.get_global_rect().grow(1.0).encloses(last.get_global_rect()),
 			"the last action is fully reachable at the right end")
@@ -185,9 +192,9 @@ func _test_toolbar_scroller() -> void:
 		"the merged row never surfaces More")
 	_check(not editor._context_bar.overflow_visible(),
 		"the merged row never opens an overflow popup")
-	for id in SCENE_TOOLS:
+	for id in ["channel", "component", "ease", "value", "speed", "add_key", "save_graph", "fit", "tracks", "graphs"]:
 		_check(editor._context_bar.action_button(id) != null,
-			"the Scene row still carries %s" % id)
+			"the Graph row carries %s" % id)
 
 	# A real touch drag pans the strip and never fires the tool under the finger.
 	bar.set_touch_mode(true)
@@ -231,8 +238,8 @@ func _test_toolbar_scroller() -> void:
 	# A clean tap still reaches the action.
 	bar.scroll_tools_by(-100000.0)
 	await get_tree().process_frame
-	var select_button: Button = editor._context_bar.action_button("select")
-	_check(select_button != null, "the select tool exists for the tap check")
+	var select_button: Button = editor._context_bar.action_button("ease")
+	_check(select_button != null, "the first tool exists for the tap check")
 	if select_button != null:
 		var tap_pos: Vector2 = select_button.get_global_rect().get_center() - origin
 		var tap_press := InputEventScreenTouch.new()
@@ -253,9 +260,9 @@ func _test_toolbar_scroller() -> void:
 	# the layer's filter and its z-order above the tool host are what runs.
 	bar.scroll_tools_by(-100000.0)
 	await get_tree().process_frame
-	var mouse_target: Button = editor._context_bar.action_button("select")
+	var mouse_target: Button = editor._context_bar.action_button("ease")
 	_check(mouse_target != null and mouse_target.is_visible_in_tree(),
-		"the select tool is on screen for the mouse check")
+		"the ease button is on screen for the mouse check")
 	if mouse_target != null and mouse_target.is_visible_in_tree():
 		var mouse_clicks := [0]
 		mouse_target.pressed.connect(func() -> void: mouse_clicks[0] += 1)
@@ -294,9 +301,9 @@ func _test_toolbar_scroller() -> void:
 	# require one action and a button that is not left held down. The tool is a
 	# toggle in the product; it is switched to a plain command here so the press
 	# attempt is readable as DRAW_PRESSED instead of the active-tool fill.
-	var tap_target: Button = editor._context_bar.action_button("select")
+	var tap_target: Button = editor._context_bar.action_button("ease")
 	_check(tap_target != null and tap_target.is_visible_in_tree(),
-		"the select tool is on screen for the finger-tap check")
+		"the ease button is on screen for the finger-tap check")
 	if tap_target != null and tap_target.is_visible_in_tree():
 		var was_toggle := tap_target.toggle_mode
 		tap_target.toggle_mode = false
@@ -352,7 +359,7 @@ func _test_toolbar_scroller() -> void:
 
 	# A lost touch release must not latch the capture layer. Latch it with a
 	# press that never releases, then require the pointer to work again.
-	var latch_target: Button = editor._context_bar.action_button("select")
+	var latch_target: Button = editor._context_bar.action_button("ease")
 	var latch_point: Vector2 = latch_target.get_global_rect().get_center() \
 		if latch_target != null else host.get_global_rect().get_center()
 	var lost := InputEventScreenTouch.new()
@@ -452,6 +459,9 @@ func _test_active_styles() -> void:
 	Prefs.clear_value("ui.scene.inspector_hidden")
 	var main = await _boot_main(915, 412)
 	var editor = main._editor
+	editor.set_workspace("graph")
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var bar = editor._workspace_bar
 	var context = editor._context_bar
 	var segments = bar.segments()
@@ -474,18 +484,18 @@ func _test_active_styles() -> void:
 		"the context bar exposes its state contract")
 	if not context.has_method("button_style"):
 		return
-	context.set_action_active("loop", true)
-	var normal: StyleBoxFlat = context.button_style("loop", "normal")
+	context.set_action_active("tracks", true)
+	var normal: StyleBoxFlat = context.button_style("tracks", "normal")
 	_check(normal != null and normal.bg_color == Kit.SURFACE_ACTIVE,
 		"an active tool fills with SURFACE_ACTIVE")
 	_check(normal != null and normal.border_width_bottom == 2,
 		"an active tool carries a 2 dp bottom underline")
 	_check(normal != null and normal.border_color == Kit.FOCUS_BRIGHT,
 		"the underline uses FOCUS_BRIGHT")
-	var hover_pressed: StyleBoxFlat = context.button_style("loop", "hover_pressed")
+	var hover_pressed: StyleBoxFlat = context.button_style("tracks", "hover_pressed")
 	_check(hover_pressed != null and hover_pressed.bg_color == Kit.SURFACE_ACTIVE,
 		"hover_pressed equals the active fill")
-	var loop_button: Button = context.action_button("loop")
+	var loop_button: Button = context.action_button("tracks")
 	var black_override := false
 	for key in ["font_color", "font_hover_color", "font_pressed_color",
 			"icon_normal_color", "icon_hover_color", "icon_pressed_color"]:
@@ -493,7 +503,7 @@ func _test_active_styles() -> void:
 		if color == Color(0, 0, 0):
 			black_override = true
 	_check(not black_override, "an active tool never paints black glyphs or labels")
-	context.set_action_active("loop", false)
+	context.set_action_active("tracks", false)
 	_check(not loop_button.has_theme_stylebox_override("normal"),
 		"deactivating a tool removes the active fill")
 	_check(not loop_button.has_theme_color_override("font_color"),
@@ -518,23 +528,23 @@ func _test_active_styles() -> void:
 	context.set_touch_mode(true)
 	_check(not bar.segments().hover_enabled,
 		"touch workspace segments do not keep hover")
-	var touch_normal: StyleBoxFlat = context.button_style("loop", "normal")
-	var touch_hover: StyleBoxFlat = context.button_style("loop", "hover")
+	var touch_normal: StyleBoxFlat = context.button_style("tracks", "normal")
+	var touch_hover: StyleBoxFlat = context.button_style("tracks", "hover")
 	_check(touch_hover != null and touch_normal != null
 		and touch_hover.bg_color == touch_normal.bg_color,
 		"touch hover equals the resting fill")
 	_check(touch_hover != null and touch_hover.bg_color != Kit.SURFACE_HOVER,
 		"touch hover never paints the gray hover cell")
-	context.set_action_active("loop", true)
-	context.set_action_active("loop", false)
-	var released_hover: StyleBoxFlat = context.button_style("loop", "hover")
+	context.set_action_active("tracks", true)
+	context.set_action_active("tracks", false)
+	var released_hover: StyleBoxFlat = context.button_style("tracks", "hover")
 	_check(released_hover != null and released_hover.bg_color != Kit.SURFACE_HOVER,
 		"toggling a tool off leaves no gray cell")
 
 	# Desktop keeps a real hover.
 	context.set_touch_mode(false)
 	bar.set_touch_mode(false)
-	var desktop_hover: StyleBoxFlat = context.button_style("loop", "hover")
+	var desktop_hover: StyleBoxFlat = context.button_style("tracks", "hover")
 	_check(desktop_hover != null and desktop_hover.bg_color == Kit.SURFACE_HOVER,
 		"desktop hover still uses SURFACE_HOVER")
 	var desktop_segments = bar.segments()
@@ -558,8 +568,11 @@ func _test_render_and_fps() -> void:
 	_check(not view.has_signal("performance_requested"),
 		"the performance HUD signal is gone")
 	_check(editor.workspace() == "scene", "the shell starts in Scene")
-	_check(editor._context_bar.action_button("render_preview") != null,
-		"the Scene toolbar carries the realtime-render toggle")
+	editor.open_render_float()
+	await get_tree().process_frame
+	var action: Button = editor._render_float.call("header_action", "render_preview")
+	_check(action != null,
+		"the Render float header carries the realtime-render toggle")
 	_check(editor.has_method("set_render_preview") and editor.has_method("render_preview_active"),
 		"the editor exposes the render-preview contract")
 	if not editor.has_method("render_preview_active"):
@@ -591,10 +604,10 @@ func _test_render_and_fps() -> void:
 	var label_rect := label.get_global_rect()
 	_check(view_rect.grow(0.5).encloses(label_rect),
 		"the FPS readout sits inside the viewport")
-	_check(absf(view_rect.end.x - label_rect.end.x - 8.0) <= 1.0,
-		"the FPS readout keeps the 8 dp right margin")
-	_check(absf(label_rect.position.y - view_rect.position.y - 8.0) <= 1.0,
-		"the FPS readout keeps the 8 dp top margin")
+	_check(view_rect.end.x - label_rect.end.x >= 8.0,
+		"the FPS readout stays left of the top-right navigation gizmo")
+	_check(absf(label_rect.position.y - view_rect.position.y - 10.0) <= 1.5,
+		"the FPS readout keeps the 10 dp top margin")
 	_check(view.FPS_SAMPLE_INTERVAL == 0.25,
 		"the FPS readout samples at 4 Hz")
 	view.set_fps_value(60.0, 16.6, true)
@@ -616,12 +629,11 @@ func _test_render_and_fps() -> void:
 	view.set_fps_visible(true)
 	_check(label.visible, "leaving look-through restores the FPS readout")
 
-	# The toolbar toggle owns render mode.
+	# The Render float header toggle owns render mode.
 	editor.set_render_preview(true)
 	await get_tree().process_frame
 	_check(editor.render_preview_active() and editor._render_mode,
 		"the toolbar toggle enters render mode")
-	var action: Button = editor._context_bar.action_button("render_preview")
 	_check(action != null and action.button_pressed,
 		"the render toggle reads active while rendering")
 	_check(not label.visible, "render mode hides the FPS readout")
@@ -642,6 +654,7 @@ func _test_render_and_fps() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(not editor._render_mode, "the same toolbar button exits render mode")
+	editor.close_render_float()
 
 	# The detailed overlay still lives in the project menu.
 	editor._open_project_menu(editor._workspace_bar.action_button("menu"))
@@ -674,7 +687,10 @@ func _test_tree_column() -> void:
 	_check(scene.has_method("column_splitter"), "the Scene workspace exposes its splitter")
 	if not scene.has_method("column_width"):
 		return
-	_check(scene.right_column_docked(), "1280 dp docks the Scene right column")
+	_check(not scene.right_column_visible(), "1280 dp starts unpinned with zero right column")
+	editor.set_drawer_pinned(true)
+	await get_tree().process_frame
+	_check(scene.right_column_docked(), "pinning at 1280 dp docks the Scene right column")
 	_check(absf(scene.column_width() - 240.0) <= 0.5,
 		"the Scene tree column defaults to 240 dp")
 	_check(absf(scene.right_column().custom_minimum_size.x - 240.0) <= 0.5,
@@ -738,6 +754,7 @@ func _test_tree_column() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	fresh.set_right_column_docked(true)
+	fresh.set_panel_hidden("outliner", false, false)
 	await get_tree().process_frame
 	_check(absf(fresh.column_width() - stored) <= 1.0,
 		"a fresh Scene workspace restores the stored column width")
@@ -792,6 +809,11 @@ func _test_tree_column() -> void:
 
 
 func _finish() -> void:
+	# The splitter tests persist live column widths and hidden-panel flags on
+	# purpose; put the shared Scene defaults back before the next suite boots.
+	Prefs.clear_value("ui.scene.column_width")
+	Prefs.clear_value("ui.scene.outliner_hidden")
+	Prefs.clear_value("ui.scene.inspector_hidden")
 	print("CHROME CHECKS: %d" % _checks)
 	if _failures.is_empty():
 		print("CHROME PASS")

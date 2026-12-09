@@ -52,6 +52,7 @@ func _ready() -> void:
 	await _test_desktop_shell()
 	await _test_right_column_hide()
 	await _test_version_strings()
+	await _test_viewport_first_context_wiring()
 	_finish()
 
 
@@ -227,9 +228,10 @@ func _test_workspace_bar_and_floats() -> void:
 	bar.action_button("menu").pressed.emit()
 	await get_tree().process_frame
 	var project = editor._project_menu
-	var expected := ["settings", "import", "graphics", "interface", "performance",
+	var expected := ["physics", "rig", "render_preview", "grid", "frame", "media",
+		"settings", "import", "graphics", "interface", "performance",
 		"instrumentation", "reset_layout", "shortcuts", "about", "close"]
-	_check(project.row_count() == expected.size(), "the project menu has ten rows")
+	_check(project.row_count() == expected.size(), "the project menu has all expected rows")
 	for id in expected:
 		_check(project.row_button(id) != null, "project menu row %s exists" % id)
 	_check(not project.row_button("instrumentation").visible,
@@ -301,8 +303,10 @@ func _test_task4_regressions() -> void:
 	_check(fresh_editor._workspace_panel.content() == fresh_editor._outliner_panel,
 		"915 dp opens the Scene tree overlay")
 	await _resize_main(fresh, Vector2i(1280, 800))
+	fresh_editor.set_drawer_pinned(true)
+	await get_tree().process_frame
 	_check(fresh_editor._scene_workspace.right_column_docked(),
-		"1280 dp docks the Scene right column")
+		"1280 dp docks the Scene right column when pinned")
 	await _resize_main(fresh, Vector2i(915, 412))
 	_check(not fresh_editor._scene_workspace.right_column_docked(),
 		"915 dp releases the right column")
@@ -437,37 +441,28 @@ func _test_one_row_chrome() -> void:
 	var host: ScrollContainer = row.tool_host()
 	_check(host != null, "the tool strip host exists")
 	_check(editor._context_bar.get_parent() == host,
-		"the tool strip lives inside the top bar")
-	_check(host != null and host.horizontal_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED,
-		"the tool strip scrolls horizontally")
+		"the context bar lives inside the top bar")
+	_check(not editor._context_bar.visible,
+		"Scene hides the legacy 21-item scrolling ContextBar")
 	_check(row.has_method("divider"), "the top bar exposes its divider")
 	var divider: Control = row.divider() if row.has_method("divider") else null
-	_check(divider != null and divider.visible and divider.size.x <= 1.5,
-		"a 1 px divider separates workspaces from tools")
+	_check(divider != null and not divider.visible,
+		"Scene omits the unused ContextBar divider")
 	_check(row.has_method("workspace_switch_width"),
 		"the top bar exposes its switch width")
 	if row.has_method("workspace_switch_width"):
 		_check(row.workspace_switch_width() <= 260.0,
 			"the workspace selector stays narrow")
-	_check(not editor._context_bar.visible_action_ids().has("graph"),
-		"the Scene tool strip does not duplicate the Graph workspace")
-	_check(not editor._context_bar.visible_action_ids().has("stage_toggle"),
-		"the Scene tool strip does not duplicate the timeline chevron")
-	_check(editor._context_bar.action_button("add").text.is_empty(),
-		"the Add tool is icon-only like the rest")
-	_check(editor._context_bar.action_button("add").tooltip_text != "",
-		"the icon-only Add tool keeps an accessible name")
-	for id in SCENE_TOOLS:
-		var button: Button = editor._context_bar.action_button(id)
-		_check(button != null and button.tooltip_text != "",
-			"scene tool %s keeps an accessible name" % id)
-	# Channel choice, delete and segment stepping are the timeline transport's
-	# job; duplicating them in the Scene top strip is the regression this
-	# contract locks out.
-	for removed_id in ["channel_position", "channel_rotation", "channel_scale",
-			"delete_key", "prev_segment", "next_segment"]:
-		_check(editor._context_bar.action_button(removed_id) == null,
-			"scene tool strip leaves %s to the transport" % removed_id)
+	var rail: Control = editor.call("tool_rail")
+	_check(rail != null and rail.visible, "Scene mounts the left floating ToolRail")
+	for tid in ["select", "move", "rotate", "scale", "snap"]:
+		var btn: Button = rail.call("action_button", tid)
+		_check(btn != null and btn.tooltip_text != "",
+			"ToolRail tool %s keeps an accessible name" % tid)
+	_check(row.call("scene_button", "add") != null and row.call("scene_button", "add").text.is_empty(),
+		"the top-bar Add button is icon-only")
+	_check(row.call("scene_button", "add").tooltip_text != "",
+		"the icon-only Add button keeps an accessible name")
 
 	# Removing the second 44 dp band gives the body that height back. The
 	# pre-merge shell left 322 dp at 915x412; one row must leave at least 366.
@@ -479,21 +474,29 @@ func _test_one_row_chrome() -> void:
 	_check(editor._workspace_host.size.y >= 366.0,
 		"the merged top row returns one 44 dp band to the viewport")
 
-	# On a phone the tools scroll instead of collapsing into More.
+	# On a 360 dp phone the top bar stays compact with zero overflow while Graph
+	# still scrolls its ContextBar without collapsing into More.
 	await _resize_main(main, Vector2i(360, 640))
 	_check(Array(row.segments().items) == ["Scene", "Graph", "Mat"],
 		"the 360 dp switch is Scene/Graph/Mat")
+	_check(row.get_combined_minimum_size().x <= 360.5,
+		"the 360 dp Scene top bar never overflows")
+	_check(editor._scene_workspace.call("narrow_button", "add").is_visible_in_tree(),
+		"the 360 dp stage corner pill shows Add")
+	_check(editor._scene_workspace.call("narrow_button", "panel").is_visible_in_tree(),
+		"the 360 dp stage corner pill shows Panel")
+	editor.set_workspace("graph")
+	await get_tree().process_frame
 	_check(host != null and editor._context_bar.size.x > host.size.x,
-		"the 360 dp tool strip is wider than its viewport")
+		"the 360 dp Graph tool strip scrolls horizontally")
 	_check(host != null and host.get_h_scroll_bar().max_value > host.size.x,
-		"the 360 dp tool strip has a positive scroll width")
+		"the 360 dp Graph tool strip has a positive scroll width")
 	_check(not editor._context_bar.overflow_visible(),
-		"the merged strip scrolls instead of collapsing into More")
+		"the Graph strip scrolls instead of collapsing into More")
 	_check(not editor._context_bar.visible_action_ids().has("more"),
 		"the merged strip never surfaces the More action")
-	for id in SCENE_TOOLS:
-		_check(editor._context_bar.visible_action_ids().has(id),
-			"the 360 dp strip keeps %s reachable by scrolling" % id)
+	editor.set_workspace("scene")
+	await get_tree().process_frame
 	Prefs.clear_value("ui.scene.outliner_hidden")
 	Prefs.clear_value("ui.scene.inspector_hidden")
 
@@ -515,7 +518,10 @@ func _test_right_column_hide() -> void:
 		"the Scene workspace exposes the full-hide contract")
 	if not scene.has_method("set_panel_hidden"):
 		return
-	_check(scene.right_column_visible(), "the docked column starts visible")
+	_check(not scene.right_column_visible(), "the docked column starts hidden on boot")
+	editor.set_drawer_pinned(true)
+	await get_tree().process_frame
+	_check(scene.right_column_visible(), "pinning enables the docked column")
 	var before: float = editor._stage_host.size.x
 	_check(before >= 480.0, "the docked stage starts with its real width")
 	scene.set_panel_hidden("outliner", true)
@@ -530,10 +536,10 @@ func _test_right_column_hide() -> void:
 		"hiding both Scene panels releases the dock")
 	_check(editor._stage_host.size.x > before,
 		"the viewport reclaims the dock width")
-	_check(not editor._context_bar.action_button("scene_tree").button_pressed,
-		"the top tool strip reflects the hidden outliner")
-	_check(not editor._context_bar.action_button("inspector").button_pressed,
-		"the top tool strip reflects the hidden inspector")
+	_check(not editor._workspace_bar.call("scene_button", "scene_tree").button_pressed,
+		"the top bar reflects the hidden outliner")
+	_check(not editor._workspace_bar.call("scene_button", "inspector").button_pressed,
+		"the top bar reflects the hidden inspector")
 	_check(Prefs.get_value("ui.scene.outliner_hidden", false) == true
 		and Prefs.get_value("ui.scene.inspector_hidden", false) == true,
 		"the hidden panels persist their state")
@@ -544,8 +550,9 @@ func _test_right_column_hide() -> void:
 		"the restored dock takes the width back")
 	scene.set_panel_hidden("inspector", false)
 	await get_tree().process_frame
-	_check(editor._context_bar.action_button("scene_tree").button_pressed,
-		"the restored outliner reads as active in the tool strip")
+	_check(editor._workspace_bar.call("scene_button", "scene_tree").button_pressed,
+		"the restored outliner reads as active in the top bar")
+	editor.set_drawer_pinned(false)
 	Prefs.clear_value("ui.scene.outliner_hidden")
 	Prefs.clear_value("ui.scene.inspector_hidden")
 
@@ -562,49 +569,41 @@ func _test_context_bar_overflow_and_icons() -> void:
 	var main = await _boot_main(360, 640)
 	var editor = main._editor
 	var bar = editor._context_bar
+	var rail: Control = editor.call("tool_rail")
+	var strip: Control = editor.call("contextual_strip")
 	_check(bar.size.y >= 43.5 and bar.size.y <= 44.5, "touch context row is 44 dp")
 
 	editor.set_workspace("scene")
 	await get_tree().process_frame
-	var visible: PackedStringArray = bar.visible_action_ids()
-	for id in ["select", "move", "rotate", "scale", "add", "camera_view",
-			"scene_tree", "inspector", "frame", "grid", "view"]:
-		_check(visible.has(id), "scene 360 dp keeps %s in the scrolling strip" % id)
-	_check(not visible.has("more"),
-		"scene 360 dp does not collapse tools into more")
-	_check(not bar.overflow_visible(),
-		"the merged strip owns overflow through horizontal scrolling")
+	var transforms := ["select", "move", "rotate", "scale"]
+	for id in transforms + ["snap"]:
+		var button: Button = rail.call("action_button", id)
+		_check(button != null and rail.call("visible_action_ids").has(id),
+			"scene 360 dp keeps %s on the left ToolRail" % id)
+		if button != null:
+			_check(button.custom_minimum_size.x >= 43.5 and button.custom_minimum_size.y >= 43.5,
+				"ToolRail %s keeps the 44 dp target" % id)
+			_check(button.get_theme_constant("icon_max_width") == 18,
+				"ToolRail %s uses an 18 px glyph" % id)
+			if id in transforms:
+				_check(button.get_meta("action_icon", "") == "tool-" + id,
+					"ToolRail %s uses the tool icon" % id)
+			_check(button.toggle_mode, "ToolRail %s is a toggle" % id)
 
 	editor.set_workspace("rig")
 	await get_tree().process_frame
 	for id in ["pose", "edit", "rig_rotate", "rig_move"]:
-		_check(bar.visible_action_ids().has(id), "rig 360 dp keeps %s visible" % id)
+		_check(strip.call("visible_action_ids").has(id), "rig 360 dp keeps %s in ContextualStrip" % id)
+	editor.close_rig_float()
+	await get_tree().process_frame
 
 	editor.set_workspace("render")
 	await get_tree().process_frame
-	_check(bar.visible_action_ids().has("render"), "render keeps its primary action")
-
-	# The transform group is real in every transform workspace, 44 dp each,
-	# and keeps all four controls visible on the 360 dp context row.
-	var transforms := ["select", "move", "rotate", "scale"]
-	for workspace_id in ["scene", "render"]:
-		editor.set_workspace(workspace_id)
-		await get_tree().process_frame
-		var row: PackedStringArray = bar.visible_action_ids()
-		for id in transforms:
-			_check(row.has(id), "%s 360 dp keeps %s visible" % [workspace_id, id])
-			var button: Button = bar.action_button(id)
-			_check(button != null, "%s exposes %s" % [workspace_id, id])
-			if button == null:
-				continue
-			_check(button.custom_minimum_size.x >= 43.5 and
-				button.custom_minimum_size.y >= 43.5,
-				"%s %s keeps the 44 dp target" % [workspace_id, id])
-			_check(button.get_theme_constant("icon_max_width") == 18,
-				"%s %s uses an 18 px glyph" % [workspace_id, id])
-			_check(button.get_meta("action_icon", "") == "tool-" + id,
-				"%s %s uses the tool icon" % [workspace_id, id])
-			_check(button.toggle_mode, "%s %s is a toggle" % [workspace_id, id])
+	_check(editor._render_float.visible, "render opens the Render float")
+	_check(editor._render_float.call("header_action", "render_preview") != null,
+		"render float header exposes live render preview")
+	editor.close_render_float()
+	await get_tree().process_frame
 
 	# Material has no viewport, so it omits viewport-only tools and leads with Assign.
 	editor.set_workspace("material")
@@ -615,45 +614,35 @@ func _test_context_bar_overflow_and_icons() -> void:
 	for viewport_tool in ["select", "move", "rotate", "scale", "light_add", "frame", "grid", "view", "camera_view"]:
 		_check(not order.has(viewport_tool),
 			"Material omits viewport-only tool %s" % viewport_tool)
-	editor.set_workspace("scene")
-	await get_tree().process_frame
-	order = bar.visible_action_ids()
-	_check(order.size() > 0 and order[0] == "select",
-		"Scene puts the transform group first")
-	editor.set_workspace("render")
-	await get_tree().process_frame
-	order = bar.visible_action_ids()
-	_check(order.find("render") >= 0 and order.find("select") > order.find("render"),
-		"Render puts the transform group after Render")
 
 	# The current tool survives a workspace switch and shows the active fill.
 	editor.set_workspace("scene")
 	await get_tree().process_frame
-	bar.action_button("move").pressed.emit()
+	rail.call("action_button", "move").pressed.emit()
 	await get_tree().process_frame
 	_check(editor._tool == "move", "Move becomes the current tool")
-	_check(_is_filled(bar.action_button("move")), "the active tool uses the fill")
+	_check(_is_filled(rail.call("action_button", "move")), "the active tool uses the fill")
 	editor.set_workspace("material")
 	await get_tree().process_frame
 	_check(editor._tool == "move", "the current tool survives switching to Material")
-	editor.set_workspace("render")
-	await get_tree().process_frame
-	_check(bar.action_button("move").button_pressed,
-		"Render restores the active tool without a reset")
-
-	# No editable selection disables the four tools with a real reason.
 	editor.set_workspace("scene")
 	await get_tree().process_frame
+	_check(rail.call("action_button", "move").button_pressed,
+		"returning to Scene restores the active tool without a reset")
+
+	# No editable selection disables the four tools with a real reason.
 	editor.doc.set_selection("")
+	await get_tree().process_frame
 	for id in transforms:
-		var button: Button = bar.action_button(id)
+		var button: Button = rail.call("action_button", id)
 		_check(button.disabled, "%s disables with no selection" % id)
 		_check(button.tooltip_text == "Select an object to transform.",
 			"%s states the real disabled reason" % id)
 	var added: String = editor.doc.add_primitive("box")
+	await get_tree().process_frame
 	_check(added != "", "a real object exists for the enabled-tool check")
 	for id in transforms:
-		_check(not bar.action_button(id).disabled,
+		_check(not rail.call("action_button", id).disabled,
 			"%s enables with an editable selection" % id)
 
 	# Material keeps only Assign in the 96 x 44 text form; New and Materials panel
@@ -678,8 +667,6 @@ func _test_context_bar_overflow_and_icons() -> void:
 		"Material New keeps the 18 px glyph")
 
 	# Assign is enabled only when an object and a material are both selected.
-	# Clearing the library is a real UI action; bouncing the workspace runs the
-	# same target sync a tab switch runs.
 	var sheet = editor._shading_panel.material_sheet()
 	sheet.open()
 	editor.set_workspace("scene")
@@ -705,26 +692,12 @@ func _test_context_bar_overflow_and_icons() -> void:
 	_check(editor.doc.material_system.resolve_assignment(assign_target, "", -1) == material_id,
 		"Assign writes the selected material to the selected object")
 
-	# Add light lives in Scene, advertises its menu with a chevron, and
-	# choosing Omni creates and selects a real omni light and closes the menu.
+	# Light menu still creates and selects a real omni light and closes cleanly.
 	editor.set_workspace("scene")
 	await get_tree().process_frame
-	var light_action: Button = bar.action_button("light_add")
-	_check(light_action != null and not light_action.get_meta("is_text", true),
-		"Scene Add light is an icon action")
-	_check(light_action != null and light_action.custom_minimum_size.x <= 44.5,
-		"Scene Add light is a 44 dp icon action")
-	_check(light_action != null and light_action.get_meta("action_icon", "") == "lightbulb",
-		"Scene Add light uses the lightbulb glyph")
-	_check(light_action != null and light_action.get_meta("trailing_icon", "") == "chevron-down",
-		"Scene Add light advertises its menu with chevron-down")
-	_check(light_action != null and light_action.icon != null,
-		"Scene Add light renders the combined glyph")
-	_check(light_action != null and light_action.get_theme_constant("icon_max_width") == 30,
-		"Scene Add light widens its glyph for the menu chevron")
-	bar.action_button("light_add").pressed.emit()
+	editor._open_light_menu(editor._workspace_bar.action_button("menu"))
 	await get_tree().process_frame
-	_check(editor._light_menu.is_open(), "Scene Add light opens the light menu")
+	_check(editor._light_menu.is_open(), "Scene light menu opens cleanly")
 	var omni_row: Button = editor._light_menu.row_button("omni")
 	_check(omni_row != null, "the light menu offers the omni row")
 	if omni_row != null:
@@ -735,34 +708,24 @@ func _test_context_bar_overflow_and_icons() -> void:
 	_check(str(light_object.get("kind", "")) == "light" and
 		str(light_object.get("light_type", "")) == "omni",
 		"choosing Omni selects a real omni light")
-	editor.set_workspace("render")
+	_check(strip.call("visible_action_ids").has("light_props"),
+		"selecting a light switches ContextualStrip to light actions")
 	await get_tree().process_frame
-	_check(bar.action_button("render").get_meta("is_text", false),
-		"Render keeps the text primary action")
-	for id in ["preview", "still"]:
-		_check(not bar.action_button(id).get_meta("is_text", true),
-			"Render %s became an icon action" % id)
-		_check(bar.action_button(id).custom_minimum_size.x <= 44.5,
-			"Render %s is a 44 dp icon action" % id)
-	editor.close_render_float()
-	editor.set_workspace("scene")
-	await get_tree().process_frame
-	_check(not bar.action_button("add").get_meta("is_text", true),
+	var add_btn: Button = editor._workspace_bar.call("scene_button", "add")
+	_check(add_btn != null and add_btn.text.is_empty(),
 		"Scene Add is an icon action like the rest")
-	_check(bar.action_button("add").text.is_empty(),
-		"Scene Add carries no text in the merged strip")
-	_check(bar.action_button("add").tooltip_text != "",
+	_check(add_btn != null and add_btn.tooltip_text != "",
 		"Scene Add keeps an accessible name")
 
-	# Rig keeps its Pose/Edit and Rotate/Move pair and never offers Scale.
+	# Rig keeps its Pose/Edit and Rotate/Move pair in ContextualStrip.
 	editor.set_workspace("rig")
 	await get_tree().process_frame
-	_check(bar.action_button("rig_rotate") != null and bar.action_button("rig_move") != null,
+	_check(strip.call("action_button", "rig_rotate") != null and strip.call("action_button", "rig_move") != null,
 		"Rig keeps Rotate and Move")
-	_check(bar.action_button("pose") != null and bar.action_button("edit") != null,
+	_check(strip.call("action_button", "pose") != null and strip.call("action_button", "edit") != null,
 		"Rig keeps Pose and Edit")
-	_check(bar.action_button("scale") == null and bar.action_button("select") == null,
-		"Rig has no generic transform group")
+	_check(strip.call("action_button", "scale") == null and strip.call("action_button", "select") == null,
+		"Rig ContextualStrip has no duplicate generic transform group")
 
 	# Icon deviations outside the shell action row: Media is video reference,
 	# and every key action uses diamond-plus.
@@ -930,12 +893,16 @@ func _test_shell_anatomy_and_panels() -> void:
 	_check(editor._workspace_panel.mode() == editor._workspace_panel.Mode.HIDDEN,
 		"tapping the same action closes the panel")
 
-	# At 1024 dp and above the wrappers dock in the Scene right column.
+	# At 1024 dp and above the wrappers start unpinned (0 dp), and dock when pinned.
 	await _resize_main(main, Vector2i(1280, 800))
 	editor.set_workspace("scene")
 	await get_tree().process_frame
+	_check(not editor._scene_workspace.right_column().visible,
+		"1280 dp starts unpinned for maximum viewport")
+	editor.set_drawer_pinned(true)
+	await get_tree().process_frame
 	_check(editor._scene_workspace.right_column().visible,
-		"1280 dp shows the Scene right column")
+		"1280 dp shows the Scene right column when pinned")
 	_check(absf(editor._scene_workspace.right_column().size.x - 240.0) <= 1.0,
 		"the docked right column reserves 240 dp")
 	_check(editor._outliner_panel.get_parent() == editor._scene_workspace.right_column(),
@@ -946,17 +913,19 @@ func _test_shell_anatomy_and_panels() -> void:
 		"the docked column leaves the stage at least 480 dp")
 	_check(editor._workspace_panel.mode() == editor._workspace_panel.Mode.HIDDEN,
 		"the overlay host stays hidden while the right column is docked")
+	editor.set_drawer_pinned(false)
 	await _resize_main(main, Vector2i(915, 412))
 	_check(not editor._scene_workspace.right_column().visible,
 		"below 1024 dp the right column yields to the overlay")
 
-	# Narrow overlay panels below 768 dp.
+	# Floating drawer on 600 dp keeps orbit pass-through (no scrim); <600 dp uses scrim.
 	await _resize_main(main, Vector2i(600, 960))
 	editor._toggle_scene_panel("scene")
 	await get_tree().process_frame
 	_check(editor._workspace_panel.mode() == editor._workspace_panel.Mode.OVERLAY,
 		"600 dp turns the scene panel into an overlay")
-	_check(editor._workspace_panel.scrim().visible, "the overlay has a scrim")
+	_check(not editor._workspace_panel.scrim().visible,
+		"600 dp drawer omits the scrim so viewport orbit keeps working")
 	_check(editor._workspace_panel.panel_rect().size.x <= 400.0,
 		"the overlay respects the 400 dp cap")
 	_check(editor._workspace_panel.close_button().visible and
@@ -966,6 +935,12 @@ func _test_shell_anatomy_and_panels() -> void:
 	await get_tree().process_frame
 	_check(editor._workspace_panel.mode() == editor._workspace_panel.Mode.HIDDEN,
 		"the close button closes the overlay")
+	await _resize_main(main, Vector2i(412, 915))
+	editor._toggle_scene_panel("scene")
+	await get_tree().process_frame
+	_check(editor._workspace_panel.scrim().visible, "narrow <600 dp overlay shows a scrim")
+	editor._workspace_panel.close_button().pressed.emit()
+	await get_tree().process_frame
 
 	# Material mounts the one Shading panel.
 	await _resize_main(main, Vector2i(915, 412))
@@ -1098,7 +1073,7 @@ func _test_camera_view() -> void:
 	doc.rename_object(cam_b, "B camera")
 	await get_tree().process_frame
 
-	editor._context_bar.action_button("camera_view").pressed.emit()
+	editor._open_camera_menu()
 	await get_tree().process_frame
 	var menu = editor._camera_menu
 	_check(menu.is_open(), "the camera control opens the camera menu")
@@ -1267,7 +1242,91 @@ func _test_version_strings() -> void:
 	_check(workflow.contains("Kinema-Studio-0.1.5-arm64-debug"), "CI artifact uses 0.1.5")
 
 
+func _test_viewport_first_context_wiring() -> void:
+	var main = await _boot_main(1280, 800)
+	var editor = main._editor
+	_check(editor.has_method("tool_rail") and editor.call("tool_rail") != null,
+		"editor exposes tool_rail()")
+	_check(editor.has_method("contextual_strip") and editor.call("contextual_strip") != null,
+		"editor exposes contextual_strip()")
+	_check(not editor._scene_workspace.right_column_visible(),
+		"desktop boot reserves zero right column width for maximum viewport")
+	var stage_area: float = editor._stage_host.size.x * editor._stage_host.size.y
+	var win_area: float = editor.size.x * editor.size.y
+	_check(stage_area / maxf(1.0, win_area) >= 0.85,
+		"stage owns at least 85%% of viewport area on boot (%.1f%%)" % (100.0 * stage_area / maxf(1.0, win_area)))
+	var doc = editor.doc
+	var cube_id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_selection(cube_id)
+	await get_tree().process_frame
+	if editor.has_method("contextual_strip"):
+		var strip: Control = editor.call("contextual_strip")
+		_check(strip.visible and strip.call("visible_action_ids").has("model_mode"),
+			"selecting a mesh populates object contextual tools")
+	var cam_id: String = doc.add_camera(Vector3(3, 2, 4))
+	doc.set_selection(cam_id)
+	await get_tree().process_frame
+	if editor.has_method("contextual_strip"):
+		var strip: Control = editor.call("contextual_strip")
+		_check(strip.call("visible_action_ids").has("camera_view"),
+			"selecting a camera swaps contextual strip to camera tools")
+	editor.set_studio_mode("model")
+	await get_tree().process_frame
+	if editor.has_method("contextual_strip"):
+		var strip: Control = editor.call("contextual_strip")
+		_check(strip.call("visible_action_ids").has("model_face") and strip.call("visible_action_ids").has("model_extrude"),
+			"model mode swaps contextual strip to mesh sub-tools")
+	editor.set_studio_mode("animate")
+	await get_tree().process_frame
+
+	# Object physics property change emits object_changed and updates ContextualStrip.
+	doc.set_selection(cube_id)
+	await get_tree().process_frame
+	doc.set_object_physics(cube_id, {"enabled": true, "body_type": "dynamic"})
+	await get_tree().process_frame
+	if editor.has_method("contextual_strip"):
+		var pstrip: Control = editor.call("contextual_strip")
+		_check(pstrip.call("visible_action_ids").has("physics_sim"),
+			"enabling physics via object_changed swaps ContextualStrip to physics actions")
+
+	# Light_props in pinned mode keeps Inspector visible instead of toggling it off.
+	var light_id: String = doc.add_light("omni", Vector3(0, 3, 0))
+	doc.set_selection(light_id)
+	editor.set_drawer_pinned(true)
+	await get_tree().process_frame
+	_check(not editor._scene_workspace.panel_hidden("inspector"),
+		"pinned Inspector starts visible")
+	editor._on_context_action("light_props")
+	await get_tree().process_frame
+	_check(not editor._scene_workspace.panel_hidden("inspector"),
+		"light_props keeps pinned Inspector open instead of hiding it")
+	editor.set_drawer_pinned(false)
+	await get_tree().process_frame
+
+	# Rig axis menu anchors under ContextualStrip rig_axis button in desktop mode.
+	var rig_id: String = doc.rig_system.create_rig("Axis Anchor Rig", Vector3.ZERO)
+	if rig_id != "":
+		editor.set_layout_mode("desktop")
+		editor.open_rig_float()
+		await get_tree().process_frame
+		var rstrip: Control = editor.call("contextual_strip")
+		var axis_btn: Button = rstrip.call("action_button", "rig_axis") if rstrip != null else null
+		if axis_btn != null:
+			axis_btn.pressed.emit()
+			await get_tree().process_frame
+			var menu_pos: Vector2 = editor._rig_axis_menu._panel.position
+			var anchor_pos: Vector2 = axis_btn.get_global_position()
+			_check(absf(menu_pos.x - anchor_pos.x) <= 60.0 and menu_pos.y >= anchor_pos.y,
+				"rig_axis menu anchors under ContextualStrip button (menu=%s, btn=%s)" % [str(menu_pos), str(anchor_pos)])
+			editor._rig_axis_menu.close()
+		editor.close_rig_float()
+		doc.rig_system.delete_rig(rig_id)
+		editor.set_layout_mode("studio")
+		await get_tree().process_frame
+
+
 func _finish() -> void:
+	Prefs.clear_value("display.layout")
 	if _failures.is_empty():
 		print("SUITE RESULT: PASS (%d checks)" % _checks)
 		get_tree().quit(0)

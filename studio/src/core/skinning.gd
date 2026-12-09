@@ -59,10 +59,42 @@ static func compute_weights(vertices: PackedVector3Array, segments: Array, max_i
 			if k < used and total > 0.0:
 				bones[base] = int(candidates[k]["index"])
 				weights[base] = float(candidates[k]["weight"]) / total
+			elif k == 0 and used > 0:
+				bones[base] = int(candidates[0]["index"])
+				weights[base] = 1.0
 			else:
 				bones[base] = 0
 				weights[base] = 0.0
 	return {"bones": bones, "weights": weights, "influences": influences}
+
+
+## Validates per-vertex skin weights for glTF 2.0 / external DCC import: clamps
+## joint indices to `[0, bone_count - 1]` and guarantees every vertex sums to 1.0.
+static func normalize_skin_arrays(bones: PackedInt32Array, weights: PackedFloat32Array, bone_count: int, vertex_count: int, influences: int = MAX_INFLUENCES) -> Dictionary:
+	var count := clampi(influences, 1, MAX_INFLUENCES)
+	var out_bones := bones.duplicate()
+	var out_weights := weights.duplicate()
+	out_bones.resize(vertex_count * count)
+	out_weights.resize(vertex_count * count)
+	var max_bone := maxi(0, bone_count - 1)
+	for v in range(vertex_count):
+		var sum := 0.0
+		for k in range(count):
+			var idx := v * count + k
+			out_bones[idx] = clampi(out_bones[idx], 0, max_bone)
+			var w := maxf(0.0, float(out_weights[idx]))
+			out_weights[idx] = w
+			sum += w
+		if sum <= 0.00001:
+			out_bones[v * count] = 0
+			out_weights[v * count] = 1.0
+			for k in range(1, count):
+				out_bones[v * count + k] = 0
+				out_weights[v * count + k] = 0.0
+		elif absf(sum - 1.0) > 0.0001:
+			for k in range(count):
+				out_weights[v * count + k] = float(out_weights[v * count + k]) / sum
+	return {"bones": out_bones, "weights": out_weights}
 
 
 static func transform_vertices(vertices: PackedVector3Array, xform: Transform3D) -> PackedVector3Array:

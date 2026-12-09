@@ -49,7 +49,12 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 		return {"ok": false, "error": "Could not create the render folder: %s" % output_dir, "frames_dir": output_dir, "frame_count": 0}
 	var camera_id := str(options.get("camera_id", ""))
 	var msaa := int(options.get("msaa", 2))
+	var comp_active: bool = _document.get("compositor") != null and _document.compositor != null and _document.compositor.is_active()
 	var transparent_bg := bool(options.get("transparent_bg", false))
+	if comp_active:
+		var layers: Array = _document.compositor.layers()
+		if not layers.is_empty() and str((layers[0] as Dictionary).get("type", "")) != "scene_3d":
+			transparent_bg = true
 	var size := Vector2i(width, height)
 	for index in range(frame_count):
 		if cancel.is_valid() and bool(cancel.call()):
@@ -70,6 +75,8 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 			return {"ok": false, "error": "Capture failed at frame %d." % (index + 1), "frames_dir": output_dir, "frame_count": index}
 		if image.get_width() != width or image.get_height() != height:
 			image.resize(width, height, Image.INTERPOLATE_LANCZOS)
+		if comp_active:
+			image = _document.compositor.composite_frame(image, time, _document.media_system, width, height, _document.project_dir)
 		var path := output_dir.path_join(frame_name(index))
 		if image.save_png(path) != OK:
 			_restore_transport(was_playing, original_time)

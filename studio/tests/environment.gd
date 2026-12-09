@@ -36,6 +36,7 @@ func _ready() -> void:
 	await _test_sky_sun_mode()
 	await _test_shadow_opacity()
 	await _test_mobile_shadow_caps()
+	_test_sky_hdri_and_refraction()
 	await _test_visual_capture()
 	_finish()
 
@@ -79,23 +80,21 @@ func _test_shader_builtins() -> void:
 func _test_environment_defaults() -> void:
 	var env := Environment.new()
 	Gfx.default_environment(env)
-	_check(env.ambient_light_energy >= 1.35,
-		"ambient light energy is lifted (%.2f)" % env.ambient_light_energy)
-	_check(env.background_energy_multiplier >= 1.05,
-		"background energy is lifted (%.2f)" % env.background_energy_multiplier)
+	_check(env.ambient_light_energy >= 0.20 and env.ambient_light_energy <= 0.65,
+		"ambient light energy stays balanced to preserve shadow depth (%.2f)" % env.ambient_light_energy)
+	_check(env.background_energy_multiplier >= 0.70,
+		"background energy stays natural (%.2f)" % env.background_energy_multiplier)
 	_check(env.ssao_enabled, "SSAO stays enabled")
-	_check(env.ssao_intensity <= 1.5,
-		"SSAO intensity is softened (%.2f)" % env.ssao_intensity)
-	_check(env.ssao_light_affect <= 0.10,
-		"SSAO light affect is softened (%.2f)" % env.ssao_light_affect)
+	_check(env.ssao_intensity >= 1.25,
+		"SSAO intensity provides clear contact shadows (%.2f)" % env.ssao_intensity)
 	_check(env.glow_enabled, "glow stays enabled")
 	_check(env.background_mode == Environment.BG_SKY, "the background is the studio sky")
 	_check(env.sky != null and env.sky.sky_material is ShaderMaterial,
 		"the sky is driven by the procedural studio shader")
 
 	var sun_source := FileAccess.get_file_as_string("res://src/core/document.gd")
-	_check(sun_source.contains("light.shadow_opacity = 0.55"),
-		"shadow-casting lights get the readable shadow opacity")
+	_check(sun_source.contains("light_shadow_opacity") and sun_source.contains("light_attenuation"),
+		"lights expose real shadow opacity and quadratic attenuation")
 
 
 # -------------------------------------------------------------------------
@@ -241,8 +240,8 @@ func _test_shadow_opacity() -> void:
 			continue
 		if light.shadow_enabled:
 			casting += 1
-			_check(light.shadow_opacity <= 0.65,
-				"light '%s' casts readable shadows (%.2f)" % [str(obj.get("name", "")), light.shadow_opacity])
+			_check(light.shadow_opacity >= 0.85,
+				"light '%s' casts deep shadows (%.2f)" % [str(obj.get("name", "")), light.shadow_opacity])
 	_check(casting >= 1, "the blank template has a shadow-casting light")
 	blank.queue_free()
 	await get_tree().process_frame
@@ -260,8 +259,8 @@ func _test_shadow_opacity() -> void:
 			continue
 		if light.shadow_enabled:
 			study_casting += 1
-			_check(light.shadow_opacity <= 0.65,
-				"study light '%s' casts readable shadows (%.2f)" % [str(obj.get("name", "")), light.shadow_opacity])
+			_check(light.shadow_opacity >= 0.85,
+				"study light '%s' casts deep shadows (%.2f)" % [str(obj.get("name", "")), light.shadow_opacity])
 	_check(study_casting >= 1, "the study template keeps a shadow-casting key light")
 	study.queue_free()
 	await get_tree().process_frame
@@ -389,3 +388,34 @@ func _linear_channel(value: float) -> float:
 	if value <= 0.04045:
 		return value / 12.92
 	return pow((value + 0.055) / 1.055, 2.4)
+
+
+func _test_sky_hdri_and_refraction() -> void:
+	var doc: Node = DocumentScript.new()
+	add_child(doc)
+	doc.new_project("Atmosphere Test")
+	var light_id: String = doc.add_light("directional", Vector3(0.0, 5.0, 0.0))
+	doc.set_light_property(light_id, "light_volumetric", 3.2)
+	var light_obj: Dictionary = doc.get_object(light_id)
+	_check(is_equal_approx(float(light_obj.get("light_volumetric", 0.0)), 3.2),
+		"directional light persists light_volumetric energy")
+	var wrapper: Node3D = doc.nodes.get(light_id) as Node3D
+	var light_node: DirectionalLight3D = wrapper.get_node_or_null("Light") as DirectionalLight3D
+	_check(light_node != null and is_equal_approx(light_node.light_volumetric_fog_energy, 3.2),
+		"light_volumetric drives DirectionalLight3D.light_volumetric_fog_energy")
+
+	doc.set_sky_hdri("sky/studio.hdr", 1.8, 45.0)
+	_check(doc.sky_mode == "hdri" and doc.sky_hdri_path == "sky/studio.hdr",
+		"set_sky_hdri switches sky_mode to hdri and stores project path")
+	var saved: Dictionary = doc.to_data()
+	_check(str(saved.get("sky_mode", "")) == "hdri" and str(saved.get("sky_hdri_path", "")) == "sky/studio.hdr",
+		"to_data() serializes sky HDRI fields")
+	doc.clear_sky_hdri()
+	_check(doc.sky_mode == "procedural" and doc.sky_hdri_path == "",
+		"clear_sky_hdri restores procedural sky mode")
+
+	var mat_id: String = doc.material_system.create_material("Glass Probe", "glass")
+	var mat: StandardMaterial3D = doc.material_system.build_material(doc.material_system.get_material(mat_id))
+	_check(mat.refraction_enabled and mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA,
+		"glass material preset enables screen-space refraction and alpha transparency")
+	doc.queue_free()

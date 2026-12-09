@@ -110,6 +110,14 @@ func _ready() -> void:
 			main._editor._enter_render_mode()
 		"workspace":
 			main._editor.set_workspace("scene")
+		"model-mode":
+			main._editor.set_workspace("scene")
+			var ed = main._editor
+			if ed.doc != null and ed.doc.selected_id != "":
+				ed.doc.convert_to_editable_mesh(ed.doc.selected_id)
+			ed.set_studio_mode("model")
+		"material":
+			main._editor.set_workspace("material")
 		"draft":
 			main._editor._view.set_interactive(true)
 		"graph":
@@ -150,12 +158,23 @@ func _ready() -> void:
 	# Geometry is not visible in the PNG; when a shot looks off, this makes the
 	# measured rects recoverable from the capture log.
 	if main._editor != null and OS.get_environment("KINEMA_CAPTURE_GEOMETRY") == "1":
-		print("GEOMETRY host=%s view=%s stage=%s panel=%s center=%s" % [
-			str(main._editor._viewport_host.get_global_rect()),
-			str(main._editor._view.get_global_rect()),
-			str(main._editor._stage_host.get_global_rect()),
-			str(main._editor._workspace_panel.get_global_rect()),
-			str(main._editor._scene_workspace.body().get_global_rect()),
+		var ed = main._editor
+		var rail: Control = ed.call("tool_rail")
+		var strip: Control = ed.call("contextual_strip")
+		var nav: Control = ed._view.call("nav_gizmo") if ed._view != null and ed._view.has_method("nav_gizmo") else null
+		var stage_rect: Rect2 = ed._stage_host.get_global_rect()
+		var win_area: float = maxf(1.0, ed.size.x * ed.size.y)
+		var pct: float = 100.0 * (stage_rect.size.x * stage_rect.size.y) / win_area
+		print("GEOMETRY win=%s stage=%s pct=%.1f%% topbar=%s rail=%s strip=%s nav=%s transport=%s drawer=%s" % [
+			str(ed.size),
+			str(stage_rect),
+			pct,
+			str(ed._workspace_bar.get_global_rect()),
+			str(rail.get_global_rect()) if rail != null and rail.visible else "hidden",
+			str(strip.get_global_rect()) if strip != null and strip.visible else "hidden",
+			str(nav.get_global_rect()) if nav != null and nav.visible else "hidden",
+			str(ed._transport_bar.get_global_rect()) if ed._transport_bar.visible else "hidden",
+			str(ed._workspace_panel.panel_rect()) if ed._workspace_panel.mode() == ed._workspace_panel.Mode.OVERLAY else "hidden",
 		])
 	var viewport_size := get_viewport().get_visible_rect().size
 	var texture := get_viewport().get_texture()

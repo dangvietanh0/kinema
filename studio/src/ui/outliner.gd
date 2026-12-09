@@ -10,6 +10,7 @@ signal collapse_toggled(collapsed: bool)
 ## The persistent scene column collapses to its rail rather than folding the
 ## list inside a dock page.
 signal panel_collapse_requested
+signal multi_select_toggled(enabled: bool)
 
 const DocumentScript = preload("res://src/core/document.gd")
 var doc: DocumentScript = null
@@ -33,6 +34,11 @@ var _rule: ColorRect
 var _header_margin: MarginContainer
 var _collapse_button: Button
 var _add_button: Button
+var _multi_button: Button
+var _multi_bar: HBoxContainer
+var _group_button: Button
+var _ungroup_button: Button
+var _multi_select := false
 var _empty: VBoxContainer
 var _empty_title: Label
 var _scene_authored := false
@@ -71,6 +77,8 @@ func setup(document: Node3D) -> void:
 		doc.scene_changed.connect(_on_scene_changed)
 	if not doc.selection_changed.is_connected(_on_selection_changed):
 		doc.selection_changed.connect(_on_selection_changed)
+	if doc.has_signal("multi_selection_changed") and not doc.multi_selection_changed.is_connected(_on_multi_selection_changed):
+		doc.multi_selection_changed.connect(_on_multi_selection_changed)
 	if not doc.object_changed.is_connected(_on_object_changed):
 		doc.object_changed.connect(_on_object_changed)
 	if not doc.part_selection_changed.is_connected(_on_part_selection_changed):
@@ -122,6 +130,86 @@ func _bind() -> void:
 		_search.text_changed.connect(_on_search_changed)
 	if not _scroll.resized.is_connected(_schedule_fit_rows):
 		_scroll.resized.connect(_schedule_fit_rows)
+	_ensure_multi_controls()
+
+
+func _ensure_multi_controls() -> void:
+	if _header_margin != null and _multi_button == null:
+		var header := _header_margin.get_child(0) as HBoxContainer
+		if header != null:
+			_multi_button = Kit.icon_button("list", "Toggle multi-object selection", 26, 14)
+			_multi_button.toggle_mode = true
+			_multi_button.name = "MultiSelectButton"
+			_multi_button.pressed.connect(func() -> void:
+				set_multi_select(_multi_button.button_pressed)
+			)
+			header.add_child(_multi_button)
+			if _add_button != null:
+				header.move_child(_multi_button, _add_button.get_index())
+	if _multi_bar == null and _scroll != null:
+		_multi_bar = HBoxContainer.new()
+		_multi_bar.name = "MultiActionsBar"
+		_multi_bar.visible = false
+		_multi_bar.add_theme_constant_override("separation", 4)
+		_group_button = Kit.text_button("Group", "folder", false, true)
+		_group_button.custom_minimum_size = Vector2(0, 44)
+		_group_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_group_button.pressed.connect(_on_group_pressed)
+		_multi_bar.add_child(_group_button)
+		_ungroup_button = Kit.text_button("Ungroup", "layers", false, true)
+		_ungroup_button.custom_minimum_size = Vector2(0, 44)
+		_ungroup_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_ungroup_button.pressed.connect(_on_ungroup_pressed)
+		_multi_bar.add_child(_ungroup_button)
+		add_child(_multi_bar)
+		move_child(_multi_bar, _scroll.get_index())
+
+
+func set_multi_select(enabled: bool) -> void:
+	_multi_select = enabled
+	if _multi_button != null:
+		_multi_button.set_pressed_no_signal(enabled)
+	_sync_multi_bar()
+	multi_select_toggled.emit(enabled)
+
+
+func multi_select_enabled() -> bool:
+	return _multi_select
+
+
+func _on_group_pressed() -> void:
+	if doc == null:
+		return
+	var ids: Array = Array(doc.get_selected_ids()) if doc.has_method("get_selected_ids") else []
+	if ids.is_empty() and doc.selected_id != "":
+		ids = [doc.selected_id]
+	if not ids.is_empty():
+		var gid: String = doc.group_objects(ids, "Group")
+		if gid != "":
+			_expanded[gid] = true
+			_rebuild()
+
+
+func _on_ungroup_pressed() -> void:
+	if doc == null or doc.selected_id == "":
+		return
+	doc.ungroup_object(doc.selected_id)
+
+
+func _sync_multi_bar() -> void:
+	if _multi_bar == null:
+		return
+	if collapsed or doc == null:
+		_multi_bar.visible = false
+		return
+	var sel_count := doc.selected_ids.size() if doc.get("selected_ids") != null else (1 if doc.selected_id != "" else 0)
+	var sel_obj := doc.get_selected_object()
+	var is_group := str(sel_obj.get("kind", "")) == "group"
+	_multi_bar.visible = _multi_select or sel_count > 1 or is_group
+	if _group_button != null:
+		_group_button.disabled = sel_count < 1
+	if _ungroup_button != null:
+		_ungroup_button.disabled = not is_group
 
 
 func _refresh() -> void:
@@ -307,6 +395,12 @@ func _on_imported_scene_ready(id: String, _node: Node) -> void:
 
 func _on_selection_changed(_id: String) -> void:
 	_refresh_selection()
+	_sync_multi_bar()
+
+
+func _on_multi_selection_changed(_ids: PackedStringArray) -> void:
+	_refresh_selection()
+	_sync_multi_bar()
 
 func _on_object_changed(id: String) -> void:
 	# Material, visibility and camera edits only change a row's badges, but the
@@ -361,39 +455,31 @@ func _rebuild() -> void:
 	_part_rows.clear()
 	_parts_by_root.clear()
 	var visible_count := 0
-	for obj in doc.objects:
-		var id := str(obj.get("id", ""))
-		var name := str(obj.get("name", "Object"))
-		var parts: Array = _parts_for(id)
-		var root_match := _filter == "" or name.to_lower().contains(_filter)
-		var matched: Array = []
-		if _filter != "":
+	if _filter != "":
+		for obj in doc.objects:
+			var id := str(obj.get("id", ""))
+			var name := str(obj.get("name", "Object"))
+			var parts: Array = _parts_for(id)
+			var root_match := name.to_lower().contains(_filter)
+			var matched: Array = []
 			for part in parts:
 				if str(part.get("name", "")).to_lower().contains(_filter):
 					matched.append(part)
-		if _filter != "" and not root_match and matched.is_empty():
-			continue
-		visible_count += 1
-		var forced := not matched.is_empty()
-		var root_expanded := _is_root_expanded(id) or forced
-		var has_parts := not parts.is_empty()
-		var root := _make_root_row(obj, has_parts, root_expanded, not forced, parts.size())
-		_list.add_child(root)
-		root.add_to_group("runtime_only")
-		_rows[id] = root
-		if not root_expanded:
-			continue
-		var display_parts: Array = _matched_parts(parts, matched) if forced else _browsing_parts(id, parts)
-		var child_parents := {}
-		for part in display_parts:
-			var parent := str(part.get("parent", ""))
-			if parent != "":
-				child_parents[parent] = true
-		for part in display_parts:
-			var row := _make_part_row(id, part, child_parents.has(str(part.get("path", ""))), not forced)
-			_list.add_child(row)
-			row.add_to_group("runtime_only")
-			_part_rows[_part_key(id, str(part.get("path", "")))] = row
+			if not root_match and matched.is_empty():
+				continue
+			visible_count += 1
+			var forced := not matched.is_empty()
+			var root_expanded := _is_root_expanded(id) or forced
+			var has_parts := not parts.is_empty()
+			var root := _make_root_row(obj, has_parts, root_expanded, not forced, parts.size(), 0)
+			_list.add_child(root)
+			root.add_to_group("runtime_only")
+			_rows[id] = root
+			if root_expanded:
+				var display_parts: Array = _matched_parts(parts, matched) if forced else _browsing_parts(id, parts)
+				_add_part_rows(id, display_parts, not forced)
+	else:
+		visible_count = _append_hierarchy_rows("", 0)
 	_count.text = str(doc.objects.size())
 	_empty.visible = visible_count == 0
 	if not _empty.visible:
@@ -403,8 +489,50 @@ func _rebuild() -> void:
 	if _empty_title != null:
 		_empty_title.text = "No matching objects" if _filter != "" and not doc.objects.is_empty() else "The scene is empty"
 	_refresh_selection()
+	_sync_multi_bar()
 	_scroll.scroll_vertical = scroll_pos
 	_schedule_fit_rows()
+
+
+func _append_hierarchy_rows(parent_id: String, depth: int) -> int:
+	var count := 0
+	for obj in doc.objects:
+		if str(obj.get("parent_id", "")) != parent_id:
+			continue
+		var id := str(obj.get("id", ""))
+		var children: Array = doc.child_ids(id) if doc.has_method("child_ids") else []
+		var parts: Array = _parts_for(id)
+		var has_children := not children.is_empty() or not parts.is_empty()
+		var is_group := str(obj.get("kind", "")) == "group"
+		var root_expanded := _is_root_expanded(id) if not is_group else (not _expanded.has(id) or bool(_expanded.get(id, true)))
+		if is_group and not _expanded.has(id):
+			_expanded[id] = true
+			root_expanded = true
+		var child_count := children.size() if not children.is_empty() else parts.size()
+		var root := _make_root_row(obj, has_children, root_expanded, true, child_count, depth)
+		_list.add_child(root)
+		root.add_to_group("runtime_only")
+		_rows[id] = root
+		count += 1
+		if root_expanded:
+			if not children.is_empty():
+				count += _append_hierarchy_rows(id, depth + 1)
+			if not parts.is_empty():
+				_add_part_rows(id, _browsing_parts(id, parts), true)
+	return count
+
+
+func _add_part_rows(id: String, display_parts: Array, disclosure_enabled: bool) -> void:
+	var child_parents := {}
+	for part in display_parts:
+		var parent := str(part.get("parent", ""))
+		if parent != "":
+			child_parents[parent] = true
+	for part in display_parts:
+		var row := _make_part_row(id, part, child_parents.has(str(part.get("path", ""))), disclosure_enabled)
+		_list.add_child(row)
+		row.add_to_group("runtime_only")
+		_part_rows[_part_key(id, str(part.get("path", "")))] = row
 
 ## Expansion is UI state, not document data. A project identity change
 ## (different id or title) starts every import root collapsed again.
@@ -482,12 +610,17 @@ func _matched_parts(parts: Array, matched: Array) -> Array:
 	return result
 
 
-func _make_root_row(obj: Dictionary, has_parts: bool, expanded: bool, disclosure_enabled: bool = true, part_count: int = 0) -> Control:
+func _make_root_row(obj: Dictionary, has_parts: bool, expanded: bool, disclosure_enabled: bool = true, part_count: int = 0, depth: int = 0) -> Control:
 	var id := str(obj.get("id", ""))
-	var selected := id == doc.selected_id and not _root_has_selected_part(id)
+	var selected := (doc.is_selected(id) if doc.has_method("is_selected") else id == doc.selected_id) and not _root_has_selected_part(id)
 	var panel := _make_panel(selected, _root_has_selected_part(id))
 	panel.set_meta("object_id", id)
 	var row := panel.get_child(0) as HBoxContainer
+	if depth > 0:
+		var indent := Control.new()
+		indent.custom_minimum_size = Vector2(PART_INDENT * float(depth), 0.0)
+		indent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(indent)
 	if has_parts and disclosure_enabled:
 		var disclosure := _hierarchy_disclosure(expanded, part_count, _toggle_root.bind(id))
 		row.add_child(disclosure)
@@ -705,7 +838,8 @@ func _is_row_selected(panel: Control) -> bool:
 	if panel.has_meta("part_path"):
 		return _is_part_selected(str(panel.get_meta("object_id", "")), str(panel.get_meta("part_path")))
 	var id := str(panel.get_meta("object_id", ""))
-	return id == doc.selected_id and not _root_has_selected_part(id)
+	var sel := doc.is_selected(id) if doc.has_method("is_selected") else (id == doc.selected_id)
+	return sel and not _root_has_selected_part(id)
 
 
 func _is_context_row(panel: Control) -> bool:
@@ -723,7 +857,8 @@ func _apply_panel_style(panel: Control, hover: bool = false) -> void:
 func _on_root_tapped(id: String) -> void:
 	if doc == null:
 		return
-	doc.set_selection(id)
+	var toggle := _multi_select or Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_CTRL)
+	doc.set_selection(id, false, toggle)
 	# Selecting the already-selected root is a no-op in the document, so the
 	# outliner owns clearing the part highlight for that case.
 	doc.clear_selected_part()
@@ -861,8 +996,19 @@ func _icon_for_part(part: Dictionary) -> String:
 
 func _icon_for(obj: Dictionary) -> String:
 	match str(obj.get("kind", "mesh")):
+		"group": return "folder"
+		"particle": return "sparkles"
+		"cloth": return "layers"
+		"force_field": return "gauge"
+		"editable_mesh": return "box"
 		"camera": return "camera"
-		"light": return "circle-dot" if str(obj.get("light_type", "")) == "omni" else "sun"
+		"text", "text3d": return "type"
+		"light":
+			match str(obj.get("light_type", "directional")):
+				"omni": return "circle-dot"
+				"spot": return "cone"
+				"area": return "lightbulb"
+				_: return "sun"
 		"empty": return "circle-dot-dashed"
 		"import": return "package-open"
 		_:

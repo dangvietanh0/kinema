@@ -250,8 +250,8 @@ public final class KinemaVideoEncoder {
 
     private static void runEncode(String manifestJson, String outputPath) throws Exception {
         JSONObject manifest = new JSONObject(manifestJson);
-        int width = manifest.getInt("width");
-        int height = manifest.getInt("height");
+        int width = Math.max(2, manifest.getInt("width") & ~1);
+        int height = Math.max(2, manifest.getInt("height") & ~1);
         int fps = Math.max(1, manifest.getInt("fps"));
         int bitrate = manifest.getInt("bitrate");
         int audioBitrate = Math.max(8000, manifest.optInt("audioBitrate", 192000));
@@ -366,7 +366,7 @@ public final class KinemaVideoEncoder {
         }
         encoder.start();
         List<Sample> samples = new ArrayList<>();
-        MediaFormat outputFormat = null;
+        MediaFormat[] outputFormatHolder = new MediaFormat[1];
         byte[] yuv = new byte[width * height * 3 / 2];
         try {
             for (int index = 0; index < frameCount; index++) {
@@ -392,28 +392,29 @@ public final class KinemaVideoEncoder {
                     fillI420(bitmap, yuv, width, height);
                 }
                 bitmap.recycle();
-                int inputIndex = encoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 10L);
-                if (inputIndex >= 0) {
-                    ByteBuffer input = encoder.getInputBuffer(inputIndex);
-                    input.clear();
-                    input.put(yuv);
-                    long ptsUs = (long) index * 1000000L / fps;
-                    encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
+                int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
+                if (inputIndex < 0) {
+                    throw new IllegalStateException("The video encoder timed out waiting for an input buffer.");
                 }
+                ByteBuffer input = encoder.getInputBuffer(inputIndex);
+                input.clear();
+                input.put(yuv);
+                long ptsUs = (long) index * 1000000L / fps;
+                encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
                 MediaFormat changed = drainEncoder(encoder, samples, false);
                 if (changed != null) {
-                    outputFormat = changed;
+                    outputFormatHolder[0] = changed;
                 }
                 sProgress = Math.min(84, 5 + (int) (80.0 * (index + 1) / Math.max(1, frameCount)));
             }
-            int inputIndex = encoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 10L);
+            int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
             if (inputIndex >= 0) {
                 encoder.queueInputBuffer(inputIndex, 0, 0, (long) frameCount * 1000000L / fps,
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             }
             MediaFormat changed = drainEncoder(encoder, samples, true);
             if (changed != null) {
-                outputFormat = changed;
+                outputFormatHolder[0] = changed;
             }
         } finally {
             try {
@@ -422,11 +423,11 @@ public final class KinemaVideoEncoder {
             }
             encoder.release();
         }
-        if (outputFormat == null) {
+        if (outputFormatHolder[0] == null) {
             throw new IllegalStateException("The video encoder never reported an output format.");
         }
         for (Sample sample : samples) {
-            sample.format = outputFormat;
+            sample.format = outputFormatHolder[0];
         }
         return samples;
     }
@@ -468,6 +469,23 @@ public final class KinemaVideoEncoder {
             }
         }
         return changed;
+    }
+
+    private static int dequeueInputWithDrain(MediaCodec encoder, List<Sample> samples, MediaFormat[] formatHolder) throws Exception {
+        for (int attempt = 0; attempt < 200; attempt++) {
+            if (sCancelled) {
+                throw new CancelledException();
+            }
+            int inputIndex = encoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US);
+            if (inputIndex >= 0) {
+                return inputIndex;
+            }
+            MediaFormat changed = drainEncoder(encoder, samples, false);
+            if (changed != null && formatHolder != null && formatHolder.length > 0) {
+                formatHolder[0] = changed;
+            }
+        }
+        return -1;
     }
 
     private static MediaCodecInfo findVideoEncoder(int width, int height) {
@@ -707,13 +725,18 @@ public final class KinemaVideoEncoder {
                     continue;
                 }
                 double sourceTime = trimStart + (sequenceTime - start);
-                int sourceFrame = (int) Math.floor(sourceTime * source.sampleRate);
+                double sourcePos = sourceTime * source.sampleRate;
+                int sourceFrame = (int) Math.floor(sourcePos);
                 if (sourceFrame < 0 || sourceFrame >= source.frameCount()) {
                     continue;
                 }
+                double frac = sourcePos - sourceFrame;
+                int nextFrame = Math.min(source.frameCount() - 1, sourceFrame + 1);
                 double gain = volume * envelope;
-                int left = source.sample(sourceFrame, 0);
-                int right = source.channels > 1 ? source.sample(sourceFrame, 1) : left;
+                double left = source.sample(sourceFrame, 0) * (1.0 - frac) + source.sample(nextFrame, 0) * frac;
+                double rightSample0 = source.channels > 1 ? source.sample(sourceFrame, 1) : source.sample(sourceFrame, 0);
+                double rightSample1 = source.channels > 1 ? source.sample(nextFrame, 1) : source.sample(nextFrame, 0);
+                double right = rightSample0 * (1.0 - frac) + rightSample1 * frac;
                 int base = outFrame * AUDIO_CHANNELS;
                 mix[base] = (short) clamp(mix[base] + left * gain);
                 mix[base + 1] = (short) clamp(mix[base + 1] + right * gain);
@@ -851,16 +874,16 @@ public final class KinemaVideoEncoder {
         encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         encoder.start();
         List<Sample> samples = new ArrayList<>();
-        MediaFormat outputFormat = null;
+        MediaFormat[] outputFormatHolder = new MediaFormat[1];
         try {
             int frame = 0;
             while (frame < pcm.length / AUDIO_CHANNELS) {
                 if (sCancelled) {
                     throw new CancelledException();
                 }
-                int inputIndex = encoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 10L);
+                int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
                 if (inputIndex < 0) {
-                    continue;
+                    throw new IllegalStateException("The audio encoder timed out waiting for an input buffer.");
                 }
                 ByteBuffer input = encoder.getInputBuffer(inputIndex);
                 input.clear();
@@ -872,17 +895,17 @@ public final class KinemaVideoEncoder {
                 frame += frames;
                 MediaFormat changed = drainEncoder(encoder, samples, false);
                 if (changed != null) {
-                    outputFormat = changed;
+                    outputFormatHolder[0] = changed;
                 }
             }
-            int inputIndex = encoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 10L);
+            int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
             if (inputIndex >= 0) {
                 encoder.queueInputBuffer(inputIndex, 0, 0, (long) frame * 1000000L / AUDIO_SAMPLE_RATE,
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             }
             MediaFormat changed = drainEncoder(encoder, samples, true);
             if (changed != null) {
-                outputFormat = changed;
+                outputFormatHolder[0] = changed;
             }
         } finally {
             try {
@@ -892,9 +915,9 @@ public final class KinemaVideoEncoder {
             encoder.release();
         }
         for (Sample sample : samples) {
-            sample.format = outputFormat;
+            sample.format = outputFormatHolder[0];
         }
-        return new EncodedAudio(outputFormat, samples);
+        return new EncodedAudio(outputFormatHolder[0], samples);
     }
 
     private static int clamp(double value) {

@@ -10,6 +10,7 @@ signal color_requested(property: String, current: Color)
 
 const NumberFieldScript = preload("res://src/ui/num_field.gd")
 const ScrubBarScript = preload("res://src/ui/scrub_bar.gd")
+const ShaderNodeEditorScript = preload("res://src/ui/shader_node_editor.gd")
 
 const TEXTURE_FILTER := "*.png, *.jpg, *.jpeg, *.webp;Images"
 const MAP_LABELS := {
@@ -46,6 +47,14 @@ var _name_edit: LineEdit
 var _duplicate_button: Button
 var _delete_button: Button
 var _error_label: Label
+var _view_mode := "nodes"
+var _nodes_tab_btn: Button
+var _maps_tab_btn: Button
+var _shader_tab_btn: Button
+var _node_editor: Control
+var _maps_container: VBoxContainer
+var _shader_container: VBoxContainer
+var _shader_code_edit: CodeEdit
 
 
 func setup(document, material_id: String = "") -> void:
@@ -62,12 +71,23 @@ func set_target(target: Dictionary) -> void:
 
 func open(material_id: String) -> void:
 	_id = material_id
+	if _ms != null and _id != "":
+		var rec: Dictionary = _ms.get_material(_id)
+		var has_custom := str(rec.get("custom_shader_code", "")) != "" or str(rec.get("custom_shader_res", "")) != ""
+		if has_custom:
+			_view_mode = "shader"
+		elif _view_mode == "shader":
+			_view_mode = "nodes"
 	if is_inside_tree():
 		_build()
 
 
 func material_id() -> String:
 	return _id
+
+
+func node_editor() -> Control:
+	return _node_editor
 
 
 func _ready() -> void:
@@ -162,17 +182,67 @@ func _build() -> void:
 	_uv_warning = null
 	_emission_scrub = null
 	_error_label = null
+	_node_editor = null
+	_maps_container = null
+	_shader_container = null
+	_shader_code_edit = null
+	_shader_tab_btn = null
 	_record = _ms.get_material(_id) if _ms != null else {}
 	if _record.is_empty():
 		add_child(Kit.label("Select a material.", 11, Kit.TEXT_MUTED))
 		return
+	var has_custom := str(_record.get("custom_shader_code", "")) != "" or str(_record.get("custom_shader_res", "")) != ""
+	if not has_custom and _view_mode == "shader":
+		_view_mode = "nodes"
 
+	# Compact Blender-style header: name, view switch (Nodes / Maps / Shader), duplicate/delete
+	var top_bar := HBoxContainer.new()
+	top_bar.add_theme_constant_override("separation", 6)
+	add_child(top_bar)
 	_name_edit = Kit.line_edit("Material name")
 	_name_edit.text = str(_record.get("name", "Material"))
+	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_edit.text_submitted.connect(_on_name_submitted)
-	add_child(_name_edit)
+	top_bar.add_child(_name_edit)
 
-	add_child(Kit.section_label("Shading"))
+	_nodes_tab_btn = Kit.text_toggle("Nodes", "git-branch", false)
+	_nodes_tab_btn.button_pressed = _view_mode == "nodes"
+	_nodes_tab_btn.custom_minimum_size = Vector2(74.0, 44.0)
+	_nodes_tab_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			_set_view_mode("nodes")
+	)
+	top_bar.add_child(_nodes_tab_btn)
+	_maps_tab_btn = Kit.text_toggle("Maps", "layers", false)
+	_maps_tab_btn.button_pressed = _view_mode == "maps"
+	_maps_tab_btn.custom_minimum_size = Vector2(68.0, 44.0)
+	_maps_tab_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			_set_view_mode("maps")
+	)
+	top_bar.add_child(_maps_tab_btn)
+	_shader_tab_btn = Kit.text_toggle("Shader", "sparkles", false)
+	_shader_tab_btn.visible = has_custom
+	_shader_tab_btn.button_pressed = _view_mode == "shader"
+	_shader_tab_btn.custom_minimum_size = Vector2(76.0, 44.0)
+	_shader_tab_btn.toggled.connect(func(on: bool) -> void:
+		if on:
+			_set_view_mode("shader")
+	)
+	top_bar.add_child(_shader_tab_btn)
+
+	_duplicate_button = Kit.text_button("", "copy", false, true)
+	_duplicate_button.custom_minimum_size = Vector2(44.0, 44.0)
+	_duplicate_button.tooltip_text = "Duplicate material"
+	_duplicate_button.pressed.connect(_on_duplicate)
+	top_bar.add_child(_duplicate_button)
+	_delete_button = Kit.text_button("", "trash-2", false, true)
+	_delete_button.custom_minimum_size = Vector2(44.0, 44.0)
+	_delete_button.tooltip_text = "Delete material"
+	_delete_button.add_theme_color_override("font_color", Kit.DANGER)
+	_delete_button.pressed.connect(func() -> void: delete_requested.emit(_id))
+	top_bar.add_child(_delete_button)
+
 	var shading_row := HBoxContainer.new()
 	shading_row.add_theme_constant_override("separation", 4)
 	add_child(shading_row)
@@ -186,26 +256,31 @@ func _build() -> void:
 		shading_row.add_child(button)
 		_shading_buttons[str(model[0])] = button
 
-	add_child(Kit.section_label("Base"))
-	_add_color_row("Base colour", "albedo_color", str(_record.get("albedo_color", "#B8BCC2")))
-	_add_scrub("Roughness", "roughness", 0.0, 1.0)
-	_add_scrub("Metallic", "metallic", 0.0, 1.0)
-	_add_scrub("Metallic specular", "metallic_specular", 0.0, 1.0)
+	_node_editor = ShaderNodeEditorScript.new()
+	_node_editor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_node_editor.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_node_editor.visible = _view_mode == "nodes"
+	_node_editor.call("set_graph", _ms.ensure_node_graph(_record))
+	_node_editor.connect("graph_changed", _on_node_graph_changed)
+	_node_editor.connect("texture_pick_requested", _on_node_texture_pick)
+	add_child(_node_editor)
 
-	add_child(Kit.section_label("Emission"))
-	_add_color_row("Emission colour", "emission_color", str(_record.get("emission_color", "#000000")))
-	_add_scrub("Emission energy", "emission_energy", 0.0, 10.0, true)
+	_maps_container = VBoxContainer.new()
+	_maps_container.add_theme_constant_override("separation", 6)
+	_maps_container.visible = _view_mode == "maps"
+	add_child(_maps_container)
 
-	add_child(Kit.section_label("Maps"))
+	_maps_container.add_child(Kit.section_label("Maps"))
 	for slot in ["normal", "orm", "roughness", "metallic", "ao", "emission"]:
 		_add_map_row(slot)
 
-	add_child(Kit.section_label("UV"))
+	_maps_container.add_child(Kit.section_label("UV & Rim"))
+	_add_scrub("Emission energy", "emission_energy", 0.0, 10.0, true, _maps_container)
 	var uv_grid := GridContainer.new()
 	uv_grid.columns = 2
 	uv_grid.add_theme_constant_override("h_separation", 8)
 	uv_grid.add_theme_constant_override("v_separation", 4)
-	add_child(uv_grid)
+	_maps_container.add_child(uv_grid)
 	var scale: Array = _record.get("uv1_scale", [1.0, 1.0])
 	var offset: Array = _record.get("uv1_offset", [0.0, 0.0])
 	_add_uv_field(uv_grid, "scale_x", "Scale X", float(scale[0]))
@@ -215,7 +290,7 @@ func _build() -> void:
 
 	_rim_box = VBoxContainer.new()
 	_rim_box.add_theme_constant_override("separation", 4)
-	add_child(_rim_box)
+	_maps_container.add_child(_rim_box)
 	_rim_box.add_child(Kit.section_label("Rim"))
 	_add_scrub("Rim strength", "rim", 0.0, 1.0, false, _rim_box)
 	_add_scrub("Rim tint", "rim_tint", 0.0, 1.0, false, _rim_box)
@@ -226,25 +301,260 @@ func _build() -> void:
 	_uv_warning.visible = false
 	add_child(_uv_warning)
 
+	if has_custom:
+		_build_shader_tab()
+
 	_error_label = Kit.label("", 10, Kit.WARNING)
 	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_error_label)
 
-	var footer := HBoxContainer.new()
-	footer.add_theme_constant_override("separation", 6)
-	add_child(footer)
-	_duplicate_button = Kit.text_button("Duplicate", "copy", false, false)
-	_duplicate_button.custom_minimum_size = Vector2(96.0, 44.0)
-	_duplicate_button.pressed.connect(_on_duplicate)
-	footer.add_child(_duplicate_button)
-	_delete_button = Kit.text_button("Delete", "trash-2", false, false)
-	_delete_button.custom_minimum_size = Vector2(96.0, 44.0)
-	_delete_button.add_theme_color_override("font_color", Kit.DANGER)
-	_delete_button.pressed.connect(func() -> void: delete_requested.emit(_id))
-	footer.add_child(_delete_button)
-
 	_refresh_locks()
 	_refresh_warnings()
+
+
+func _set_view_mode(mode: String) -> void:
+	_view_mode = mode
+	if _nodes_tab_btn != null:
+		_nodes_tab_btn.set_pressed_no_signal(_view_mode == "nodes")
+	if _maps_tab_btn != null:
+		_maps_tab_btn.set_pressed_no_signal(_view_mode == "maps")
+	if _shader_tab_btn != null:
+		_shader_tab_btn.set_pressed_no_signal(_view_mode == "shader")
+	if _node_editor != null:
+		_node_editor.visible = _view_mode == "nodes"
+	if _maps_container != null:
+		_maps_container.visible = _view_mode == "maps"
+	if _shader_container != null:
+		_shader_container.visible = _view_mode == "shader"
+
+
+func _build_shader_tab() -> void:
+	_shader_container = VBoxContainer.new()
+	_shader_container.add_theme_constant_override("separation", 6)
+	_shader_container.visible = _view_mode == "shader"
+	_shader_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shader_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_shader_container)
+
+	var res_rel := str(_record.get("custom_shader_res", ""))
+	var code := str(_record.get("custom_shader_code", ""))
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 6)
+	_shader_container.add_child(hdr)
+	var badge_text := "GODOT VISUAL SHADER (.tres)" if res_rel != "" else "GODOT NATIVE SHADER (.gdshader)"
+	var badge := Kit.mono_label(badge_text, 10, Kit.FOCUS)
+	badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hdr.add_child(badge)
+
+	var detach_btn := Kit.text_button("Use PBR Nodes", "git-branch", false, true)
+	detach_btn.custom_minimum_size = Vector2(110.0, 36.0)
+	detach_btn.tooltip_text = "Switch back to standard Kinema PBR node graph"
+	detach_btn.pressed.connect(func() -> void:
+		_commit({"custom_shader_code": "", "custom_shader_res": "", "custom_shader_meta": [], "custom_shader_params": {}}, "Use PBR nodes")
+		_view_mode = "nodes"
+		_build()
+	)
+	hdr.add_child(detach_btn)
+
+	var meta: Variant = _record.get("custom_shader_meta", [])
+	var params: Dictionary = (_record.get("custom_shader_params", {}) as Dictionary).duplicate(true)
+	if meta is Array and not (meta as Array).is_empty():
+		_shader_container.add_child(Kit.section_label("Shader Uniforms"))
+		for m_var in meta:
+			if m_var is Dictionary:
+				_add_shader_uniform_row(m_var as Dictionary, params)
+	else:
+		var empty_u := Kit.label("No exposed uniforms in this shader.", 10, Kit.TEXT_DIM)
+		_shader_container.add_child(empty_u)
+
+	if code.strip_edges() != "":
+		var code_hdr := HBoxContainer.new()
+		code_hdr.add_theme_constant_override("separation", 6)
+		_shader_container.add_child(code_hdr)
+		var lbl := Kit.section_label("Shader Code")
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		code_hdr.add_child(lbl)
+		var apply_btn := Kit.text_button("Apply Shader", "check", true, true)
+		apply_btn.custom_minimum_size = Vector2(96.0, 36.0)
+		apply_btn.pressed.connect(_on_apply_shader_code)
+		code_hdr.add_child(apply_btn)
+
+		_shader_code_edit = CodeEdit.new()
+		_shader_code_edit.text = code
+		_shader_code_edit.custom_minimum_size = Vector2(0.0, 220.0)
+		_shader_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_shader_code_edit.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_shader_code_edit.gutters_draw_line_numbers = true
+		_shader_code_edit.add_theme_font_override("font", Kit.font_mono)
+		_shader_code_edit.add_theme_font_size_override("font_size", 11)
+		_shader_container.add_child(_shader_code_edit)
+	elif res_rel != "":
+		var info := Kit.label("Native VisualShader resource: %s" % res_rel, 10, Kit.TEXT_MUTED)
+		info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_shader_container.add_child(info)
+
+
+func _add_shader_uniform_row(info: Dictionary, params: Dictionary) -> void:
+	var uname := str(info.get("name", ""))
+	var utype := str(info.get("type", "float"))
+	if uname == "":
+		return
+	var cur: Variant = params.get(uname, info.get("default", 0.0))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	row.custom_minimum_size.y = 36.0
+	_shader_container.add_child(row)
+
+	var lbl := Kit.label(uname.replace("_", " ").capitalize(), 10, Kit.TEXT_MUTED)
+	lbl.custom_minimum_size.x = 110.0
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl.clip_text = true
+	row.add_child(lbl)
+
+	if utype == "bool":
+		var b := Kit.text_toggle("Enabled" if bool(cur) else "Disabled", "", false)
+		b.button_pressed = bool(cur)
+		b.custom_minimum_size = Vector2(96.0, 36.0)
+		b.toggled.connect(func(on: bool) -> void:
+			b.text = "Enabled" if on else "Disabled"
+			_set_shader_param(uname, on)
+		)
+		row.add_child(b)
+	elif bool(info.get("is_color", false)) or (cur is String and (cur as String).begins_with("#")):
+		var picker := ColorPickerButton.new()
+		picker.custom_minimum_size = Vector2(72.0, 34.0)
+		picker.focus_mode = Control.FOCUS_NONE
+		picker.edit_alpha = utype == "vec4"
+		picker.color = Color.from_string(str(cur), Color.WHITE)
+		picker.color_changed.connect(func(c: Color) -> void:
+			var hex := "#" + c.to_html(utype == "vec4").to_upper()
+			_set_shader_param(uname, hex)
+		)
+		row.add_child(picker)
+	elif utype == "sampler2D":
+		var rel := str(cur)
+		var pick := Kit.text_button(rel.get_file() if rel != "" else "Choose image…", "image", false, true)
+		pick.custom_minimum_size = Vector2(0.0, 36.0)
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pick.clip_text = true
+		pick.pressed.connect(func() -> void: _pick_shader_uniform_texture(uname))
+		row.add_child(pick)
+		if rel != "":
+			var clr := Kit.text_button("×", "", false, true)
+			clr.custom_minimum_size = Vector2(32.0, 36.0)
+			clr.pressed.connect(func() -> void:
+				_set_shader_param(uname, "")
+				_build()
+			)
+			row.add_child(clr)
+	elif utype == "float" or utype == "int":
+		var mn := float(info.get("min", 0.0))
+		var mx := float(info.get("max", 2.0 if absf(float(cur)) <= 2.0 else maxf(10.0, absf(float(cur)) * 2.0)))
+		if mx <= mn:
+			mx = mn + 1.0
+		var slider := HSlider.new()
+		slider.min_value = mn
+		slider.max_value = mx
+		slider.step = 1.0 if utype == "int" else 0.01
+		slider.value = float(cur)
+		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slider.focus_mode = Control.FOCUS_NONE
+		var num := Kit.mono_label(str(int(cur)) if utype == "int" else "%.2f" % float(cur), 10, Kit.TEXT)
+		num.custom_minimum_size.x = 46.0
+		num.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		slider.value_changed.connect(func(v: float) -> void:
+			num.text = str(int(v)) if utype == "int" else "%.2f" % v
+			_set_shader_param(uname, int(v) if utype == "int" else v)
+		)
+		row.add_child(slider)
+		row.add_child(num)
+	elif cur is Array:
+		var arr := (cur as Array).duplicate()
+		for i in range(mini(arr.size(), 4)):
+			var sb := SpinBox.new()
+			sb.min_value = -100.0
+			sb.max_value = 100.0
+			sb.step = 0.05
+			sb.value = float(arr[i])
+			sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			sb.custom_minimum_size.y = 34.0
+			sb.value_changed.connect(func(v: float) -> void:
+				var cur_arr: Variant = (_record.get("custom_shader_params", {}) as Dictionary).get(uname, arr)
+				if cur_arr is Array and i < (cur_arr as Array).size():
+					var updated: Array = (cur_arr as Array).duplicate()
+					updated[i] = v
+					_set_shader_param(uname, updated)
+			)
+			row.add_child(sb)
+
+
+func _set_shader_param(uname: String, value: Variant) -> void:
+	if _ms == null or _id == "":
+		return
+	var next_params := (_record.get("custom_shader_params", {}) as Dictionary).duplicate(true)
+	next_params[uname] = value
+	_commit({"custom_shader_params": next_params}, "Edit shader parameter")
+
+
+func _pick_shader_uniform_texture(uname: String) -> void:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		_set_error("This platform has no native file picker")
+		return
+	var filters := PackedStringArray([TEXTURE_FILTER])
+	DisplayServer.file_dialog_show(
+		"Import shader texture", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, filters,
+		func(status: bool, paths: PackedStringArray, _index: int) -> void:
+			if status and not paths.is_empty() and _doc != null and _ms != null:
+				var fallback := str(_record.get("name", "Shader")) + " " + uname
+				var result: Dictionary = Store.import_texture(paths[0], str(_doc.project_dir), fallback)
+				if bool(result.get("ok", false)):
+					_set_shader_param(uname, str(result.get("rel_path", "")))
+					_build()
+	)
+
+
+func _on_apply_shader_code() -> void:
+	if _shader_code_edit == null or _ms == null:
+		return
+	var next_code := _shader_code_edit.text
+	var meta: Array = _ms.parse_gdshader_uniforms(next_code)
+	var cur_params: Dictionary = (_record.get("custom_shader_params", {}) as Dictionary).duplicate(true)
+	var next_params: Dictionary = _ms.default_shader_params(meta)
+	for k in cur_params.keys():
+		if next_params.has(k):
+			next_params[k] = cur_params[k]
+	_commit({
+		"custom_shader_code": next_code,
+		"custom_shader_meta": meta,
+		"custom_shader_params": next_params,
+	}, "Apply shader code")
+	_build()
+
+
+func _on_node_graph_changed(graph: Dictionary) -> void:
+	_commit({"node_graph": graph}, "Edit shader nodes")
+
+
+func _on_node_texture_pick(node_id: String, slot_key: String) -> void:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		_set_error("This platform has no native file picker")
+		return
+	var filters := PackedStringArray([TEXTURE_FILTER])
+	DisplayServer.file_dialog_show(
+		"Import node texture", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, filters,
+		func(status: bool, paths: PackedStringArray, _index: int) -> void:
+			if status and not paths.is_empty() and _doc != null and _ms != null:
+				var fallback := str(_record.get("name", "Material")) + " Node Texture"
+				var result: Dictionary = Store.import_texture(paths[0], str(_doc.project_dir), fallback)
+				if bool(result.get("ok", false)) and _node_editor != null:
+					var rel := str(result.get("rel_path", ""))
+					_node_editor.call("set_node_param", node_id, "path", rel)
+					if slot_key in MAP_KEYS.values():
+						_commit({slot_key: rel}, "Import node texture")
+	)
 
 
 func _refresh_locks() -> void:
@@ -417,10 +727,11 @@ func _set_uv(key: String, value: float) -> void:
 func _add_map_row(slot: String) -> void:
 	var key := str(MAP_KEYS[slot])
 	var path := str(_record.get(key, ""))
+	var map_host: Control = _maps_container if _maps_container != null else self
 	var row := HBoxContainer.new()
 	row.custom_minimum_size.y = 44.0
 	row.add_theme_constant_override("separation", 6)
-	add_child(row)
+	map_host.add_child(row)
 	var thumbnail := PanelContainer.new()
 	thumbnail.custom_minimum_size = Vector2(44.0, 44.0)
 	var swatch := Color.from_string(str(_record.get("albedo_color", "#3A3A3A")), Kit.SURFACE_3) \
@@ -458,7 +769,7 @@ func _add_map_row(slot: String) -> void:
 		_orm_reason = Kit.label(ORM_LOCK_REASON, 10, Kit.TEXT_DIM)
 		_orm_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_orm_reason.visible = false
-		add_child(_orm_reason)
+		map_host.add_child(_orm_reason)
 
 
 func _texture_state(path: String) -> Dictionary:

@@ -47,6 +47,8 @@ const MediaExportSheetScript = preload("res://src/ui/media_export_sheet.gd")
 const MediaImportSheetScript = preload("res://src/ui/media_import_sheet.gd")
 const RenderPanelScript = preload("res://src/ui/render_panel.gd")
 const ShadingPanelScript = preload("res://src/ui/shading_panel.gd")
+const ModelingPanelScript = preload("res://src/ui/modeling_panel.gd")
+const MaterialExchangeScript = preload("res://src/core/material_exchange.gd")
 const GlbExportScript = preload("res://src/core/glb_export.gd")
 const AudioSheetScript = preload("res://src/ui/audio_sheet.gd")
 const VideoReferencePanelScript = preload("res://src/ui/video_reference_panel.gd")
@@ -128,6 +130,7 @@ var _project_menu: Control
 var _view_menu: Control
 var _rig_axis_menu: Control
 var _light_menu: Control
+var _physics_menu: Control
 var _camera_menu: Control
 
 var _main: HBoxContainer
@@ -157,6 +160,13 @@ var _rig_frame: PanelContainer
 var _rig_panel: VBoxContainer
 var _shading_panel: VBoxContainer
 var _render_panel: VBoxContainer
+var _modeling_panel: Control
+var _studio_mode := "animate"  # "animate" | "model"
+var _tool_rail: Control
+var _contextual_strip: Control
+var _tool_context_key := "__init__"
+var _drawer_pinned := false
+var _drawer_tab := "outliner"
 var _overlay: Control
 var _autosave: Timer
 
@@ -288,6 +298,10 @@ func _ready() -> void:
 	_light_menu.name = "LightMenu"
 	_light_menu.row_selected.connect(_on_light_menu_row)
 	_menus.add_child(_light_menu)
+	_physics_menu = MenuPanelScene.instantiate()
+	_physics_menu.name = "PhysicsMenu"
+	_physics_menu.row_selected.connect(_on_physics_menu_row)
+	_menus.add_child(_physics_menu)
 	_camera_menu = MenuPanelScene.instantiate()
 	_camera_menu.name = "CameraMenu"
 	_camera_menu.row_selected.connect(_on_camera_menu_row)
@@ -349,6 +363,26 @@ func _bind_shell() -> void:
 				"panel_hidden_changed", _on_scene_panel_hidden_changed):
 		_scene_workspace.connect(
 			"panel_hidden_changed", _on_scene_panel_hidden_changed)
+	if _scene_workspace != null \
+			and _scene_workspace.has_signal("narrow_action_requested") \
+			and not _scene_workspace.is_connected("narrow_action_requested", _on_chrome_action):
+		_scene_workspace.connect("narrow_action_requested", _on_chrome_action)
+	if _scene_workspace != null and _scene_workspace.has_method("tool_rail"):
+		_tool_rail = _scene_workspace.call("tool_rail")
+		_contextual_strip = _scene_workspace.call("contextual_strip")
+		if _tool_rail != null:
+			_tool_rail.set_actions([
+				{"id": "select", "label": "Select", "icon": "tool-select", "toggle": true},
+				{"id": "move", "label": "Move", "icon": "tool-move", "toggle": true},
+				{"id": "rotate", "label": "Rotate", "icon": "tool-rotate", "toggle": true},
+				{"id": "scale", "label": "Scale", "icon": "tool-scale", "toggle": true},
+				{"id": "snap", "label": "Snap keys", "icon": "magnet", "toggle": true},
+			])
+			if _tool_rail.has_signal("action_requested") and not _tool_rail.is_connected("action_requested", _on_context_action):
+				_tool_rail.connect("action_requested", _on_context_action)
+		if _contextual_strip != null and _contextual_strip.has_signal("action_requested") \
+				and not _contextual_strip.is_connected("action_requested", _on_context_action):
+			_contextual_strip.connect("action_requested", _on_context_action)
 	if _rig_float != null:
 		_rig_float.closed.connect(_on_rig_float_closed)
 	if _render_float != null:
@@ -358,6 +392,9 @@ func _bind_shell() -> void:
 				and not _graph_workspace.is_connected(
 					"context_requested", _on_graph_context_requested):
 			_graph_workspace.connect("context_requested", _on_graph_context_requested)
+		if _graph_workspace.has_signal("panel_state_changed") \
+				and not _graph_workspace.is_connected("panel_state_changed", _on_material_panel_state_changed):
+			_graph_workspace.connect("panel_state_changed", _on_material_panel_state_changed)
 		var library: Control = _graph_workspace.call("saved_graphs_panel")
 		if library != null:
 			if library.has_signal("rename_requested") \
@@ -608,6 +645,12 @@ func _build_panel_content() -> void:
 	if _shading_panel.has_signal("library_expanded_changed") \
 			and not _shading_panel.is_connected("library_expanded_changed", _on_material_library_expanded_changed):
 		_shading_panel.connect("library_expanded_changed", _on_material_library_expanded_changed)
+	if _shading_panel.has_signal("import_material_requested") \
+			and not _shading_panel.is_connected("import_material_requested", _pick_import_material):
+		_shading_panel.connect("import_material_requested", _pick_import_material)
+	if _shading_panel.has_signal("export_material_requested") \
+			and not _shading_panel.is_connected("export_material_requested", _pick_export_material):
+		_shading_panel.connect("export_material_requested", _pick_export_material)
 
 	_render_panel = RenderPanelScene.instantiate()
 	_render_panel.setup(doc, _view)
@@ -621,6 +664,12 @@ func _build_panel_content() -> void:
 	_media_export.cancel_requested.connect(func() -> void: _media_cancel = true)
 	if _render_float != null:
 		_render_float.set_content(_render_panel)
+		if _render_float.has_method("add_header_action"):
+			var preview_btn: Button = _render_float.call(
+				"add_header_action", "render_preview", "clapperboard",
+				"Live viewport render preview", true)
+			if preview_btn != null and not preview_btn.pressed.is_connected(_on_render_preview_header_pressed):
+				preview_btn.pressed.connect(_on_render_preview_header_pressed)
 
 func _build_workspace_panel() -> void:
 	# The overlay host is authored in the Scene workspace; the editor only
@@ -630,6 +679,10 @@ func _build_workspace_panel() -> void:
 		return
 	_workspace_panel.setup("Panel", 0.0)
 	_workspace_panel.closed.connect(_on_workspace_panel_closed)
+	if _workspace_panel.has_signal("tab_requested") and not _workspace_panel.is_connected("tab_requested", _on_drawer_tab_requested):
+		_workspace_panel.connect("tab_requested", _on_drawer_tab_requested)
+	if _workspace_panel.has_signal("pin_toggled") and not _workspace_panel.is_connected("pin_toggled", set_drawer_pinned):
+		_workspace_panel.connect("pin_toggled", set_drawer_pinned)
 
 func _build_render_hud() -> void:
 	_render_hud = PanelContainer.new()
@@ -770,7 +823,104 @@ func _context_key() -> String:
 		return "rig"
 	if _render_float != null and _render_float.is_open():
 		return "render"
+	if _studio_mode == "model":
+		return "model"
 	return "scene"
+
+
+func tool_rail() -> Control:
+	return _tool_rail
+
+
+func contextual_strip() -> Control:
+	return _contextual_strip
+
+
+func drawer_pinned() -> bool:
+	return _drawer_pinned
+
+
+func set_drawer_pinned(pinned: bool) -> void:
+	var next := pinned and size.x >= RIGHT_COLUMN_MIN_WIDTH
+	if _drawer_pinned == next:
+		return
+	_drawer_pinned = next
+	if _drawer_pinned:
+		_workspace_panel_open = false
+		_hide_workspace_panel()
+		_workspace_panel.set_content(null)
+		if _scene_workspace != null:
+			_scene_workspace.set_panel_hidden("outliner", false, false)
+			_scene_workspace.set_panel_hidden("inspector", false, false)
+	else:
+		if _scene_workspace != null:
+			_scene_workspace.set_panel_hidden("outliner", true, false)
+			_scene_workspace.set_panel_hidden("inspector", true, false)
+	_apply_shell()
+
+
+func _on_drawer_tab_requested(tab_id: String) -> void:
+	if tab_id != "outliner" and tab_id != "inspector":
+		return
+	_drawer_tab = tab_id
+	_scene_workspace.toggle_panel(tab_id)
+	# toggle_panel closes if already showing; if switching tabs we always want it open
+	var target: PanelContainer = _outliner_panel if tab_id == "outliner" else _inspector_panel
+	if _workspace_panel != null and _workspace_panel.content() != target:
+		_scene_workspace.toggle_panel(tab_id)
+	_workspace_panel_open = _workspace_panel != null and _workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY
+	_apply_shell()
+
+
+func set_studio_mode(mode: String) -> void:
+	var next := "model" if mode == "model" else "animate"
+	if _studio_mode == next:
+		return
+	_studio_mode = next
+	if next == "model":
+		if doc != null and doc.is_playing:
+			doc.pause()
+		if _rig_float != null:
+			_rig_float.close()
+		if _render_float != null:
+			_render_float.close()
+		_ensure_modeling_panel()
+		# Keep the viewport clear on entering Model mode: ContextualStrip exposes
+		# Vert/Edge/Face and Extrude/Inset/Bevel/Subdiv directly; the Tools
+		# drawer opens on demand when the user wants numeric fields/Mirror/Smooth.
+		if not _drawer_pinned and _workspace_panel != null:
+			_workspace_panel_open = false
+			_hide_workspace_panel()
+	else:
+		if _workspace_panel != null and _workspace_panel.content() == _modeling_panel:
+			_workspace_panel_open = false
+			_hide_workspace_panel()
+			_workspace_panel.set_content(null)
+	if _view != null and _view.has_method("set_modeling_mode"):
+		_view.call("set_modeling_mode", next == "model")
+	_context_workspace = ""
+	_tool_context_key = "__init__"
+	_apply_shell()
+
+
+func studio_mode() -> String:
+	return _studio_mode
+
+
+func modeling_panel() -> Control:
+	_ensure_modeling_panel()
+	return _modeling_panel
+
+
+func _ensure_modeling_panel() -> void:
+	if _modeling_panel != null and is_instance_valid(_modeling_panel):
+		return
+	_modeling_panel = ModelingPanelScript.new()
+	_modeling_panel.name = "ModelingPanel"
+	_modeling_panel.call("setup", doc, _view)
+	_modeling_panel.connect("exit_modeling_requested", func() -> void:
+		set_studio_mode("animate")
+	)
 
 
 func _set_timeline_expanded(expanded: bool) -> void:
@@ -899,30 +1049,10 @@ func _act(id: String, label: String, icon: String, priority: int,
 
 func _context_actions(id: String) -> Array:
 	match id:
-		"scene":
-			return [
-				_act("select", "Select", "tool-select", 100, false, true),
-				_act("move", "Move", "tool-move", 96, false, true),
-				_act("rotate", "Rotate", "tool-rotate", 92, false, true),
-				_act("scale", "Scale", "tool-scale", 88, false, true),
-				_act("add", "Add", "plus", 84),
-				_act("light_add", "Add light", "lightbulb", 82, false, false, 0.0,
-					"", "chevron-down"),
-				_act("camera_view", "Camera", "camera", 80),
-				_act("scene_tree", "Scene tree", "layers", 76, false, true),
-				_act("inspector", "Properties", "sliders-horizontal", 72, false, true),
-				_act("loop", "Loop playback", "repeat", 65, false, true),
-				_act("snap", "Snap keys", "magnet", 64, false, true),
-				_act("fit", "Fit clip", "maximize", 62),
-				_act("clip", "Clip and layer", "film", 61),
-				_act("fps", "Frame rate", "", 58, true, false, 64.0),
-				_act("duration", "Clip duration", "", 57, true, false, 88.0),
-				_act("frame", "Frame selection", "focus", 20),
-				_act("render_preview", "Realtime render preview",
-					"clapperboard", 15, false, true),
-				_act("grid", "Grid", "grid-3x3", 10, false, true),
-				_act("view", "View", "orbit", 5),
-			]
+		"scene", "model", "rig", "render":
+			# Scene/Model/Rig/Render use the compact WorkspaceBar toggles + left
+			# ToolRail + horizontal ContextualStrip instead of a 21-item top scroll.
+			return []
 		"graph":
 			return [
 				_act("channel", "Channel", "", 100, true, false, 0.0, "", "chevron-down"),
@@ -933,25 +1063,14 @@ func _context_actions(id: String) -> Array:
 				_act("add_key", "Add key", "diamond-plus", 75),
 				_act("save_graph", "Save graph", "sparkles", 70),
 				_act("fit", "Fit", "focus", 65),
+				_act("tracks", "Tracks", "layers", 60, false, true),
+				_act("graphs", "Graphs", "chart-spline", 55, false, true),
 			]
 		"material":
 			return [
 				_act("assign", "Assign", "check", 100, true),
 				_act("material_new", "New", "plus", 90),
-				_act("panel", "Materials panel", "panel-right", 70, false, true),
-			]
-		"rig":
-			return [
-				_act("pose", "Pose", "", 100, true, false, 60.0, "rig_mode"),
-				_act("edit", "Edit", "", 95, true, false, 60.0, "rig_mode"),
-				_act("rig_rotate", "Rotate", "tool-rotate", 90, false, true),
-				_act("rig_move", "Move", "tool-move", 85, false, true),
-				_act("rig_axis", "Free", "", 80, true),
-				_act("rig_add", "Add bone", "plus", 70, true),
-				_act("rig_reset", "Reset pose", "rotate-ccw", 60),
-				_act("rig_done", "Done", "check", 50, true),
-				_act("frame", "Frame selection", "focus", 40),
-				_act("panel", "Rig panel", "panel-right", 30),
+				_act("panel", "Materials panel", "palette", 70, false, true),
 			]
 		"animate":
 			return [
@@ -964,22 +1083,120 @@ func _context_actions(id: String) -> Array:
 				_act("fit", "Fit", "focus", 70),
 				_act("stage_toggle", "Timeline", "panel-bottom", 65, true, true),
 			]
-		"render":
-			return [
-				_act("render", "Render", "clapperboard", 100, true),
-				_act("select", "Select", "tool-select", 98, false, true),
-				_act("move", "Move", "tool-move", 97, false, true),
-				_act("rotate", "Rotate", "tool-rotate", 96, false, true),
-				_act("scale", "Scale", "tool-scale", 95, false, true),
-				_act("preview", "Preview", "eye", 90),
-				_act("still", "Still", "image", 80),
-				_act("panel", "Render panel", "panel-right", 70),
-				_act("camera_view", "Camera", "camera", 60),
-				_act("frame", "Frame selection", "focus", 50),
-				_act("grid", "Grid", "grid-3x3", 40, false, true),
-				_act("view", "View", "orbit", 30),
-			]
 	return []
+
+
+func _resolve_tool_context() -> String:
+	if _workspace != "scene" or _look_through or _render_mode:
+		return ""
+	if _studio_mode == "model":
+		return "model"
+	if _rig_float != null and _rig_float.is_open():
+		return "rig"
+	if doc != null:
+		var sel_ids: Array = doc.get_selected_ids()
+		if sel_ids.size() > 1:
+			return "multi"
+		if doc.selected_id != "":
+			var obj: Dictionary = doc.get_selected_object()
+			var kind := str(obj.get("kind", ""))
+			if kind == "group":
+				return "group"
+			if kind == "camera":
+				return "camera"
+			if kind == "light":
+				return "light"
+			var pcfg: Variant = obj.get("physics", {})
+			var phys_on := pcfg is Dictionary and bool((pcfg as Dictionary).get("enabled", false))
+			if kind in ["particle", "cloth", "force_field"] or phys_on:
+				return "physics"
+			return "object"
+	if _timeline_expanded:
+		return "timeline"
+	return ""
+
+
+func _contextual_actions_for(ctx: String) -> Array:
+	var out: Array = []
+	match ctx:
+		"model":
+			out = [
+				_act("model_obj", "Obj", "", 100, true, true, 54.0, "model_sel"),
+				_act("model_vert", "Vert", "", 98, true, true, 54.0, "model_sel"),
+				_act("model_edge", "Edge", "", 96, true, true, 54.0, "model_sel"),
+				_act("model_face", "Face", "", 94, true, true, 54.0, "model_sel"),
+				_act("model_extrude", "Extrude", "", 90, true, false, 68.0),
+				_act("model_inset", "Inset", "", 88, true, false, 56.0),
+				_act("model_bevel", "Bevel", "", 86, true, false, 56.0),
+				_act("model_subdivide", "Subdiv", "", 84, true, false, 62.0),
+				_act("modeling_panel", "Tools", "sliders-horizontal", 80, false, true),
+				_act("animate_mode", "Done", "check", 75, true, false, 64.0),
+			]
+		"rig":
+			out = [
+				_act("pose", "Pose", "", 100, true, true, 58.0, "rig_mode"),
+				_act("edit", "Edit", "", 96, true, true, 54.0, "rig_mode"),
+				_act("rig_rotate", "Rotate", "tool-rotate", 92, false, true),
+				_act("rig_move", "Move", "tool-move", 90, false, true),
+				_act("rig_axis", "Free", "", 86, true, false, 56.0),
+				_act("rig_add", "Bone", "plus", 82, true, false, 70.0),
+				_act("rig_reset", "Reset", "rotate-ccw", 78),
+				_act("rig_done", "Done", "check", 74, true, false, 64.0),
+			]
+		"multi":
+			out = [
+				_act("group", "Group", "layers", 100, true, false, 76.0),
+				_act("duplicate", "Duplicate", "copy", 90),
+				_act("delete", "Delete", "trash-2", 80),
+				_act("frame", "Frame", "focus", 70),
+			]
+		"group":
+			out = [
+				_act("ungroup", "Ungroup", "package-open", 100, true, false, 88.0),
+				_act("duplicate", "Duplicate", "copy", 90),
+				_act("delete", "Delete", "trash-2", 80),
+				_act("frame", "Frame", "focus", 70),
+			]
+		"camera":
+			out = [
+				_act("camera_view", "Look", "camera", 100, true, false, 72.0),
+				_act("duplicate", "Duplicate", "copy", 90),
+				_act("delete", "Delete", "trash-2", 80),
+				_act("frame", "Frame", "focus", 70),
+			]
+		"light":
+			out = [
+				_act("light_props", "Light", "lightbulb", 100, true, false, 74.0),
+				_act("duplicate", "Duplicate", "copy", 90),
+				_act("delete", "Delete", "trash-2", 80),
+				_act("frame", "Frame", "focus", 70),
+			]
+		"physics":
+			out = [
+				_act("physics_sim", "Sim", "play", 100, true, true, 66.0),
+				_act("physics_reset", "Reset", "restart", 92),
+				_act("physics_bake", "Bake", "sparkles", 88, true, false, 68.0),
+				_act("physics_menu", "Physics", "gauge", 84),
+				_act("delete", "Delete", "trash-2", 78),
+			]
+		"object":
+			out = [
+				_act("model_mode", "Model", "box", 100, true, false, 74.0),
+				_act("rig_open", "Rig", "bone", 94),
+				_act("duplicate", "Duplicate", "copy", 90),
+				_act("delete", "Delete", "trash-2", 80),
+				_act("frame", "Frame", "focus", 70),
+			]
+	if _timeline_expanded and ctx != "model" and ctx != "rig":
+		out.append(_act("clip", "Clip", "film", 62, true, false, 72.0))
+		out.append(_act("loop", "Loop", "repeat", 60, false, true))
+		out.append(_act("fit", "Fit", "maximize", 58))
+		out.append(_act("fps", "30 fps", "", 56, true, false, 64.0))
+		out.append(_act("duration", "5 s", "", 54, true, false, 76.0))
+	for entry in out:
+		if str(entry.get("id", "")) == "delete":
+			entry["danger"] = true
+	return out
 
 
 func _sync_context_actions(force := false) -> void:
@@ -995,6 +1212,7 @@ func _sync_context_actions(force := false) -> void:
 ## Reads the document and the shell back into the row. It never changes either;
 ## hidden controls keep their real disabled state for the overflow popup.
 func _sync_context_state() -> void:
+	_sync_contextual_tools()
 	if _context_bar == null:
 		return
 	for tool in ["select", "move", "rotate", "scale"]:
@@ -1011,6 +1229,8 @@ func _sync_context_state() -> void:
 	if _view != null:
 		_context_bar.set_action_active("grid", _view.grid_enabled())
 	_context_bar.set_action_active("render_preview", _render_mode)
+	if _render_float != null and _render_float.has_method("set_header_action_active"):
+		_render_float.call("set_header_action_active", "render_preview", _render_mode)
 	var panel_mode: int = _workspace_panel.mode() if _workspace_panel != null \
 		else WorkspacePanelScript.Mode.HIDDEN
 	var panel_overlay: bool = panel_mode == WorkspacePanelScript.Mode.OVERLAY
@@ -1024,17 +1244,41 @@ func _sync_context_state() -> void:
 		(docked and not _scene_workspace.panel_hidden("inspector"))
 		or (not docked and panel_overlay
 			and _workspace_panel.content() == _inspector_panel))
+	if _workspace_bar != null and _workspace_bar.has_method("set_scene_action_active"):
+		_workspace_bar.call("set_scene_action_active", "scene_tree", outliner_visible)
+		_workspace_bar.call("set_scene_action_active", "inspector", inspector_visible)
+		_workspace_bar.call("set_scene_action_active", "render", _render_float != null and _render_float.is_open())
+		_workspace_bar.call("set_scene_action_active", "panel", outliner_visible or inspector_visible)
+	if _scene_workspace != null and _scene_workspace.has_method("set_narrow_panel_active"):
+		_scene_workspace.call("set_narrow_panel_active", outliner_visible or inspector_visible)
 	_context_bar.set_action_active("scene_tree", outliner_visible)
 	_context_bar.set_action_active("inspector", inspector_visible)
+	_context_bar.set_action_active("model_mode", _studio_mode == "model")
+	if _workspace == "graph" and _graph_workspace != null:
+		var tracks_on := false
+		var graphs_on := false
+		var gov: Control = _graph_workspace.call("workspace_overlay") if _graph_workspace.has_method("workspace_overlay") else null
+		var gov_open := gov != null and int(gov.call("mode")) == WorkspacePanelScript.Mode.OVERLAY
+		var tp: Control = _graph_workspace.call("tracks_panel") if _graph_workspace.has_method("tracks_panel") else null
+		var lp: Control = _graph_workspace.call("saved_graphs_panel") if _graph_workspace.has_method("saved_graphs_panel") else null
+		if gov_open and gov != null:
+			tracks_on = gov.call("content") == tp
+			graphs_on = gov.call("content") == lp
+		else:
+			tracks_on = tp != null and tp.visible
+			graphs_on = lp != null and lp.visible
+		_context_bar.set_action_active("tracks", tracks_on)
+		_context_bar.set_action_active("graphs", graphs_on)
 	match _context_key():
 		"material":
 			var lib_open := false
-			if size.x < 600.0 and _material_workspace != null \
+			if _material_workspace != null \
 					and _material_workspace.has_method("workspace_overlay"):
 				var mat_overlay: Control = _material_workspace.call("workspace_overlay")
-				lib_open = mat_overlay != null \
-					and mat_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY
-			elif _shading_panel != null and _shading_panel.has_method("library_expanded"):
+				if mat_overlay != null and mat_overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY:
+					lib_open = true
+			if not lib_open and size.x >= 1024.0 and _shading_panel != null \
+					and _shading_panel.has_method("library_expanded"):
 				lib_open = bool(_shading_panel.call("library_expanded"))
 			_context_bar.set_action_enabled("panel", true)
 			_context_bar.set_action_active("panel", lib_open)
@@ -1068,54 +1312,110 @@ func _sync_context_state() -> void:
 		_context_bar.set_action_enabled(tool_id, selected != "",
 			"Select an object to transform.")
 
-	# The Scene top strip keeps the document-level controls. Channel choice,
-	# delete and segment stepping live in the timeline transport now.
-	if _workspace == "scene" and _timeline != null:
-		_context_bar.set_action_active("loop", _timeline.loop_enabled())
-		_context_bar.set_action_active("snap", _timeline.snap_enabled())
-		var fps_action: Button = _context_bar.action_button("fps")
-		if fps_action != null:
-			fps_action.text = _timeline.fps_text()
-			fps_action.tooltip_text = "Frame rate: " + _timeline.fps_text()
-		var duration_action: Button = _context_bar.action_button("duration")
-		if duration_action != null:
-			duration_action.text = _timeline.duration_text()
-			duration_action.tooltip_text = "Clip duration: " + _timeline.duration_text()
-		var has_animation: bool = doc != null and doc.animation_system != null
-		_context_bar.set_action_enabled("clip", has_animation,
-			"Open a project with an animation system.")
 
-	var rig_id := ""
-	var imported := false
-	var has_skeleton := false
-	var mode := "pose"
-	var transform_mode := "rotate"
-	var axis := "free"
-	if doc != null and doc.rig_system != null:
-		rig_id = doc.rig_system.active_rig_id()
-		if rig_id != "":
-			imported = bool(doc.rig_system.get_rig(rig_id).get("imported", false))
-			has_skeleton = doc.rig_system.skeleton_for_object(rig_id) != null
-	if _rig_overlay != null:
-		mode = _rig_overlay.mode()
-		transform_mode = _rig_overlay.transform_mode()
-		axis = _rig_overlay.axis_mode()
-	_context_bar.set_action_active("pose", mode == "pose")
-	_context_bar.set_action_active("edit", mode == "edit")
-	_context_bar.set_action_active("rig_rotate", transform_mode == "rotate")
-	_context_bar.set_action_active("rig_move", transform_mode == "move")
-	var edit_enabled := rig_id != "" and not imported and has_skeleton
-	var edit_reason := "Imported skeleton: rest editing is locked." if imported \
-		else "There is no rig in this project."
-	_context_bar.set_action_enabled("edit", edit_enabled, edit_reason)
-	for id in ["rig_rotate", "rig_move", "rig_axis", "rig_add", "rig_reset", "rig_done"]:
-		_context_bar.set_action_enabled(id, rig_id != "", "There is no rig in this project.")
-	if imported:
-		_context_bar.set_action_enabled("rig_add", false,
-			"Imported rig: bone structure is locked. Pose and IK remain editable.")
-	var axis_button: Button = _context_bar.action_button("rig_axis")
-	if axis_button != null:
-		axis_button.text = "Free" if axis == "free" else axis.to_upper()
+func _sync_contextual_tools(force := false) -> void:
+	var ctx := _resolve_tool_context()
+	var selected := doc.selected_id if doc != null else ""
+	var has_sel := selected != "" or (doc != null and doc.get_selected_ids().size() > 0)
+	if _tool_rail != null:
+		for tid in ["select", "move", "rotate", "scale"]:
+			_tool_rail.call("set_action_active", tid, _tool == tid)
+			_tool_rail.call("set_action_enabled", tid, has_sel, "Select an object to transform.")
+		if _timeline != null:
+			_tool_rail.call("set_action_active", "snap", _timeline.snap_enabled())
+	if _contextual_strip == null:
+		return
+	var ctx_key := "%s|%s" % [ctx, "1" if _timeline_expanded else "0"]
+	if force or _tool_context_key != ctx_key:
+		_tool_context_key = ctx_key
+		_contextual_strip.call("set_actions", _contextual_actions_for(ctx))
+	var label_map := {
+		"model": "Model",
+		"rig": "Rig",
+		"multi": "Multi",
+		"group": "Group",
+		"camera": "Cam",
+		"light": "Light",
+		"physics": "Sim",
+		"object": "",
+		"timeline": "Time",
+	}
+	_contextual_strip.call("set_context_label", str(label_map.get(ctx, "")))
+	if ctx == "model":
+		var msel := str(_view.get("modeling_select_mode")) if _view != null else "object"
+		_contextual_strip.call("set_action_active", "model_obj", msel == "object")
+		_contextual_strip.call("set_action_active", "model_vert", msel == "vertex")
+		_contextual_strip.call("set_action_active", "model_edge", msel == "edge")
+		_contextual_strip.call("set_action_active", "model_face", msel == "face")
+		_contextual_strip.call("set_action_active", "modeling_panel",
+			_modeling_panel != null and _modeling_panel.is_visible_in_tree())
+	elif ctx == "rig":
+		var rig_id := ""
+		var imported := false
+		var has_skeleton := false
+		var mode := "pose"
+		var transform_mode := "rotate"
+		var axis := "free"
+		if doc != null and doc.rig_system != null:
+			rig_id = doc.rig_system.active_rig_id()
+			if rig_id != "":
+				imported = bool(doc.rig_system.get_rig(rig_id).get("imported", false))
+				has_skeleton = doc.rig_system.skeleton_for_object(rig_id) != null
+		if _rig_overlay != null:
+			mode = _rig_overlay.mode()
+			transform_mode = _rig_overlay.transform_mode()
+			axis = _rig_overlay.axis_mode()
+		_contextual_strip.call("set_action_active", "pose", mode == "pose")
+		_contextual_strip.call("set_action_active", "edit", mode == "edit")
+		_contextual_strip.call("set_action_active", "rig_rotate", transform_mode == "rotate")
+		_contextual_strip.call("set_action_active", "rig_move", transform_mode == "move")
+		var edit_enabled := rig_id != "" and not imported and has_skeleton
+		var edit_reason := "Imported skeleton: rest editing is locked." if imported else "There is no rig in this project."
+		_contextual_strip.call("set_action_enabled", "edit", edit_enabled, edit_reason)
+		for rid in ["rig_rotate", "rig_move", "rig_axis", "rig_add", "rig_reset", "rig_done"]:
+			_contextual_strip.call("set_action_enabled", rid, rig_id != "", "There is no rig in this project.")
+		if imported:
+			_contextual_strip.call("set_action_enabled", "rig_add", false,
+				"Imported rig: bone structure is locked. Pose and IK remain editable.")
+		var axis_btn: Button = _contextual_strip.call("action_button", "rig_axis")
+		if axis_btn != null:
+			axis_btn.text = "Free" if axis == "free" else axis.to_upper()
+	elif ctx == "physics":
+		var sim_active: bool = doc != null and doc.physics_system != null and doc.physics_system.is_simulating()
+		_contextual_strip.call("set_action_active", "physics_sim", sim_active)
+		var sim_btn: Button = _contextual_strip.call("action_button", "physics_sim")
+		if sim_btn != null:
+			Kit.set_icon(sim_btn, "stop" if sim_active else "play")
+			sim_btn.text = "Stop" if sim_active else "Sim"
+	elif ctx == "camera":
+		_contextual_strip.call("set_action_active", "camera_view", _look_through)
+	if _timeline_expanded and _timeline != null:
+		_contextual_strip.call("set_action_active", "loop", _timeline.loop_enabled())
+		var fps_btn: Button = _contextual_strip.call("action_button", "fps")
+		if fps_btn != null:
+			fps_btn.text = _timeline.fps_text()
+		var dur_btn: Button = _contextual_strip.call("action_button", "duration")
+		if dur_btn != null:
+			dur_btn.text = _timeline.duration_text()
+	if _scene_workspace != null and _scene_workspace.has_method("_layout_stage_hud"):
+		_scene_workspace.call("_layout_stage_hud")
+
+
+func _action_anchor(id: String) -> Control:
+	if _contextual_strip != null and _contextual_strip.visible:
+		var cbtn: Button = _contextual_strip.call("action_button", id)
+		if cbtn != null:
+			return cbtn
+	if _context_bar != null and _context_bar.visible:
+		var btn: Button = _context_bar.action_button(id)
+		if btn != null:
+			return btn
+	if _workspace_bar != null:
+		var sbtn: Button = _workspace_bar.call("scene_button", id)
+		if sbtn != null and sbtn.is_visible_in_tree():
+			return sbtn
+		return _workspace_bar.action_button("menu")
+	return null
 
 
 func _on_context_action(id: String) -> void:
@@ -1125,20 +1425,98 @@ func _on_context_action(id: String) -> void:
 		"add":
 			_open_add_sheet()
 		"camera_view":
+			if doc != null and doc.selected_id != "":
+				var sel_obj := doc.get_selected_object()
+				if str(sel_obj.get("kind", "")) == "camera":
+					if _look_through:
+						_exit_look_through()
+					else:
+						_enter_camera_view(doc.selected_id)
+					_sync_context_state()
+					return
 			_open_camera_menu()
 		"scene_tree":
 			_toggle_scene_panel("scene")
 		"inspector":
 			_toggle_scene_panel("inspector")
+		"light_props":
+			if _scene_workspace != null and _scene_workspace.right_column_docked():
+				_scene_workspace.set_panel_hidden("inspector", false)
+				if _inspector != null and _inspector.collapsed:
+					_set_section_collapsed("inspector", false)
+			elif _workspace_panel != null and not (_workspace_panel_is_open() and _workspace_panel.content() == _inspector_panel):
+				_toggle_scene_panel("inspector")
 		"frame":
 			_focus_selection()
+		"duplicate":
+			if doc != null:
+				doc.duplicate_selected()
+		"delete":
+			if doc != null:
+				doc.delete_selected()
+		"group":
+			if doc != null and doc.get_selected_ids().size() >= 2:
+				doc.group_objects(doc.get_selected_ids())
+		"ungroup":
+			if doc != null and doc.selected_id != "":
+				doc.ungroup_object(doc.selected_id)
+		"rig_open":
+			open_rig_float()
+		"physics_sim":
+			_on_physics_menu_row("run")
+		"physics_reset":
+			_on_physics_menu_row("reset")
+		"physics_bake":
+			_on_physics_menu_row("bake")
+		"physics_menu":
+			_open_physics_menu(_action_anchor("physics_menu"))
+		"model_mode":
+			if doc != null and doc.selected_id != "":
+				var sel_obj := doc.get_selected_object()
+				if str(sel_obj.get("kind", "")) == "mesh":
+					doc.convert_to_editable_mesh(doc.selected_id)
+			set_studio_mode("model" if _studio_mode != "model" else "animate")
+		"animate_mode":
+			set_studio_mode("animate")
+		"model_obj":
+			if _modeling_panel != null:
+				_modeling_panel.call("set_select_mode", "object")
+		"model_vert":
+			if _modeling_panel != null:
+				_modeling_panel.call("set_select_mode", "vertex")
+		"model_edge":
+			if _modeling_panel != null:
+				_modeling_panel.call("set_select_mode", "edge")
+		"model_face":
+			if _modeling_panel != null:
+				_modeling_panel.call("set_select_mode", "face")
+		"model_extrude":
+			_ensure_modeling_panel()
+			_modeling_panel.call("apply_extrude", 0.25)
+		"model_inset":
+			_ensure_modeling_panel()
+			_modeling_panel.call("apply_inset", 0.20)
+		"model_bevel":
+			_ensure_modeling_panel()
+			_modeling_panel.call("apply_bevel", 0.12)
+		"model_subdivide":
+			_ensure_modeling_panel()
+			_modeling_panel.call("apply_subdivide")
+		"modeling_panel":
+			_toggle_modeling_overlay()
 		"render_preview":
 			set_render_preview(not _render_mode)
 		"grid":
 			if _view != null:
 				_view.toggle_grid()
 		"view":
-			_open_view_menu(_context_bar.action_button("view"))
+			_open_view_menu(_action_anchor("view"))
+		"tracks":
+			if _graph_workspace != null and _graph_workspace.has_method("toggle_tracks_panel"):
+				_graph_workspace.call("toggle_tracks_panel")
+		"graphs":
+			if _graph_workspace != null and _graph_workspace.has_method("toggle_graphs_panel"):
+				_graph_workspace.call("toggle_graphs_panel")
 		"panel":
 			match _context_key():
 				"material":
@@ -1154,7 +1532,9 @@ func _on_context_action(id: String) -> void:
 		"material_new":
 			_on_shading_new_material()
 		"light_add":
-			_open_light_menu(_context_bar.action_button("light_add"))
+			_open_light_menu(_action_anchor("light_add"))
+		"physics":
+			_open_physics_menu(_action_anchor("physics"))
 		"pose", "edit", "rig_rotate", "rig_move", "rig_axis", "rig_add", "rig_reset", "rig_done":
 			_on_rig_context_action(id)
 		"preview":
@@ -1171,10 +1551,10 @@ func _on_context_action(id: String) -> void:
 				_timeline.toggle_snap()
 		"clip":
 			if _timeline != null:
-				_timeline.open_clip_menu(_context_bar.action_button("clip"))
+				_timeline.open_clip_menu(_action_anchor("clip"))
 		"fps":
 			if _timeline != null:
-				_timeline.open_fps_menu(_context_bar.action_button("fps"))
+				_timeline.open_fps_menu(_action_anchor("fps"))
 		"duration":
 			if _timeline != null:
 				if not _timeline_expanded:
@@ -1186,9 +1566,9 @@ func _on_context_action(id: String) -> void:
 			set_workspace("graph")
 		"channel":
 			if _timeline != null:
-				_timeline.open_channel_menu(_context_bar.action_button("channel"))
+				_timeline.open_channel_menu(_action_anchor("channel"))
 		"component":
-			_open_graph_component_menu(_context_bar.action_button("component"))
+			_open_graph_component_menu(_action_anchor("component"))
 		"ease", "value", "speed":
 			if _timeline != null and _timeline.segment_graph() != null:
 				_timeline.segment_graph().set_tab(id)
@@ -1282,12 +1662,82 @@ func _open_light_menu(anchor: Control) -> void:
 		"omni", "Omni light", "circle-dot", "Omni light",
 		false, true, "", 44.0
 	)
+	_light_menu.add_row(
+		"spot", "Spot light", "cone", "Focused cone light",
+		false, true, "", 44.0
+	)
+	_light_menu.add_row(
+		"area", "Area light", "lightbulb", "Soft studio panel light",
+		false, true, "", 44.0
+	)
 
 
 func _on_light_menu_row(id: String) -> void:
-	if id != "directional" and id != "omni":
+	if not (id in ["directional", "omni", "spot", "area"]):
 		return
 	_on_add_light(id)
+	_sync_context_state()
+
+
+func _on_outliner_multi_select(enabled: bool) -> void:
+	if _view != null and _view.has_method("set_multi_select_mode"):
+		_view.call("set_multi_select_mode", enabled)
+
+
+func _on_physics_bake_finished(result: Dictionary) -> void:
+	if not bool(result.get("ok", false)):
+		_overlay.toast(str(result.get("reason", "Physics bake failed.")),
+			"triangle-alert", Kit.DANGER)
+		return
+	_overlay.toast("Baked %d keys on %d bodies" % [
+		int(result.get("keys", 0)), int(result.get("baked_objects", 0))
+	], "check", Kit.SUCCESS)
+	_sync_context_state()
+
+
+func _open_physics_menu(anchor: Control) -> void:
+	if _physics_menu == null or doc == null:
+		return
+	var simulating: bool = doc.physics_system != null \
+		and doc.physics_system.is_simulating()
+	var has_dynamic := false
+	if doc.physics_system != null:
+		for obj in doc.objects:
+			var cfg: Dictionary = doc.physics_system.normalize_physics(obj.get("physics", {}))
+			if bool(cfg.get("enabled", false)) \
+					and str(cfg.get("body_type", "dynamic")) == "dynamic":
+				has_dynamic = true
+				break
+	_physics_menu.set_layout_mode(layout_mode())
+	_physics_menu.set_empty_text("")
+	_physics_menu.open_menu(anchor, "Physics", "Simulation controls",
+		layout_mode() != "desktop")
+	_physics_menu.add_row("run", "Stop simulation" if simulating else "Simulate",
+		"stop" if simulating else "play",
+		"Advance real physics bodies on the live clock.", simulating, true, "", 44.0)
+	_physics_menu.add_row("reset", "Reset simulation", "restart",
+		"Return every body to its authored transform.", false, true, "", 44.0)
+	_physics_menu.add_row("bake", "Bake to keyframes", "sparkles",
+		"Sample the simulation into one keyframe track per body.",
+		false, has_dynamic,
+		"Enable dynamic physics on at least one object first.", 44.0)
+
+
+func _on_physics_menu_row(id: String) -> void:
+	if doc == null or doc.physics_system == null:
+		return
+	match id:
+		"run":
+			if doc.physics_system.is_simulating():
+				doc.physics_system.stop_simulation(true)
+			elif not doc.physics_system.start_simulation():
+				_overlay.toast("Physics needs a document inside the scene tree.",
+					"triangle-alert", Kit.DANGER)
+		"reset":
+			doc.physics_system.reset_simulation()
+		"bake":
+			doc.physics_system.bake_to_keyframes(0.0, doc.duration)
+			_overlay.toast("Baking physics…", "sparkles", Kit.TEXT_MUTED)
 	_sync_context_state()
 
 
@@ -1366,7 +1816,7 @@ func _on_rig_context_action(id: String) -> void:
 			if _rig_overlay != null:
 				_rig_overlay.set_transform_mode("move")
 		"rig_axis":
-			_open_rig_axis_menu(_context_bar.action_button("rig_axis"))
+			_open_rig_axis_menu(_action_anchor("rig_axis"))
 		"rig_add":
 			_on_rig_add_bone()
 		"rig_reset":
@@ -1441,19 +1891,22 @@ func _fit_animate_pane() -> void:
 
 func _visible_shell_action_ids() -> PackedStringArray:
 	var ids := PackedStringArray()
-	for bar in [_workspace_bar, _context_bar, _transport_bar]:
+	for bar in [_workspace_bar, _context_bar, _transport_bar, _tool_rail, _contextual_strip]:
 		if bar == null or not bar.visible:
 			continue
-		for id in bar.visible_action_ids():
-			ids.append(id)
+		if bar.has_method("visible_action_ids"):
+			for id in bar.call("visible_action_ids"):
+				ids.append(id)
 	return ids
 
 
 func _shell_action_icon(id: String) -> String:
-	for bar in [_workspace_bar, _context_bar, _transport_bar]:
+	for bar in [_workspace_bar, _context_bar, _transport_bar, _tool_rail, _contextual_strip]:
 		if bar == null:
 			continue
-		var button: Button = bar.action_button(id)
+		var button: Button = bar.call("action_button", id) if bar.has_method("action_button") else null
+		if button == null and bar == _workspace_bar and bar.has_method("scene_button"):
+			button = bar.call("scene_button", id)
 		if button != null:
 			return str(button.get_meta("action_icon", ""))
 	return ""
@@ -1466,8 +1919,7 @@ func _open_camera_menu() -> void:
 		return
 	_camera_menu.set_layout_mode(layout_mode())
 	_camera_menu.set_empty_text("")
-	var anchor: Control = _context_bar.action_button("camera_view") \
-		if _context_bar != null else _workspace_bar.action_button("menu")
+	var anchor: Control = _action_anchor("camera_view")
 	_camera_menu.open_menu(anchor, "CAMERA", "", layout_mode() != "desktop")
 	var cameras: Array = []
 	for obj in doc.objects:
@@ -1653,32 +2105,55 @@ func _nearest_assign_segment(object_id: String, channel: String, time: float) ->
 	var best: Dictionary = {}
 	var best_distance := INF
 	var best_start := INF
+	var best_is_record := false
+	var candidates: Array = []
 	for raw in doc.segments_for(object_id, channel):
-		if not raw is Dictionary:
+		if raw is Dictionary:
+			var record: Dictionary = raw
+			candidates.append({
+				"object": object_id,
+				"channel": channel,
+				"start": float(record.get("start", 0.0)),
+				"end": float(record.get("end", 0.0)),
+				"kind": "record",
+				"record": record.duplicate(true),
+			})
+	var keys: Array = doc.get_channel_keys(object_id, channel)
+	for i in range(keys.size() - 1):
+		var k0 := float(keys[i]["time"])
+		var k1 := float(keys[i + 1]["time"])
+		if k1 <= k0 + 0.000001:
 			continue
-		var record: Dictionary = raw
-		var start := float(record.get("start", 0.0))
-		var end := float(record.get("end", 0.0))
+		var mid := (k0 + k1) * 0.5
+		if not doc.curve_segment_at(object_id, channel, mid).is_empty():
+			continue
+		candidates.append({
+			"object": object_id,
+			"channel": channel,
+			"start": k0,
+			"end": k1,
+			"kind": "plain",
+		})
+	for candidate in candidates:
+		var start := float(candidate.get("start", 0.0))
+		var end := float(candidate.get("end", 0.0))
+		var is_record := str(candidate.get("kind", "")) == "record"
 		var distance := 0.0
 		if time < start:
 			distance = start - time
 		elif time > end:
 			distance = time - end
 		var take := best.is_empty() or distance < best_distance - 0.000001
-		if not take and absf(distance - best_distance) <= 0.000001 \
-				and start < best_start - 0.000001:
-			take = true
+		if not take and absf(distance - best_distance) <= 0.000001:
+			if is_record != best_is_record:
+				take = is_record
+			elif start < best_start - 0.000001:
+				take = true
 		if take:
-			best = {
-				"object": object_id,
-				"channel": channel,
-				"start": start,
-				"end": end,
-				"kind": "record",
-				"record": record.duplicate(true),
-			}
+			best = candidate
 			best_distance = distance
 			best_start = start
+			best_is_record = is_record
 	return best
 
 
@@ -2017,6 +2492,11 @@ func _adopt_document(document: Node3D) -> void:
 		_view.set_document(doc)
 		_view.set_tool(_tool)
 	_outliner.setup(doc)
+	if not _outliner.multi_select_toggled.is_connected(_on_outliner_multi_select):
+		_outliner.multi_select_toggled.connect(_on_outliner_multi_select)
+	if doc.physics_system != null \
+			and not doc.physics_system.bake_finished.is_connected(_on_physics_bake_finished):
+		doc.physics_system.bake_finished.connect(_on_physics_bake_finished)
 	_inspector.setup(doc)
 	_timeline.setup(doc)
 	if _graph_workspace != null and _graph_workspace.has_method("setup"):
@@ -2024,6 +2504,8 @@ func _adopt_document(document: Node3D) -> void:
 		if _graph_workspace.has_method("clear_context"):
 			_graph_workspace.call("clear_context")
 	_rig_panel.setup(doc)
+	if _modeling_panel != null:
+		_modeling_panel.call("setup", doc, _view)
 	_shading_panel.setup(doc)
 	# Existing tests inspect the embedded children through these aliases; they
 	# are the only material library and editor instances.
@@ -2036,6 +2518,8 @@ func _adopt_document(document: Node3D) -> void:
 	if _rig_overlay != null:
 		_rig_overlay.setup(doc, _view, doc.rig_system)
 	doc.scene_changed.connect(_on_document_scene_changed)
+	if not doc.object_changed.is_connected(_on_document_object_changed):
+		doc.object_changed.connect(_on_document_object_changed)
 	if not doc.rigs_changed.is_connected(_on_document_rigs_changed):
 		doc.rigs_changed.connect(_on_document_rigs_changed)
 	if not doc.rig_selection_changed.is_connected(_on_document_rig_selection_changed):
@@ -2043,6 +2527,8 @@ func _adopt_document(document: Node3D) -> void:
 	if not doc.rig_adopted.is_connected(_on_rig_adopted):
 		doc.rig_adopted.connect(_on_rig_adopted)
 	doc.selection_changed.connect(_on_document_selection_changed)
+	if doc.has_signal("multi_selection_changed") and not doc.multi_selection_changed.is_connected(_on_document_multi_selection_changed):
+		doc.multi_selection_changed.connect(_on_document_multi_selection_changed)
 	doc.dirty_changed.connect(_on_document_dirty_changed)
 	doc.history_changed.connect(_on_document_history_changed)
 	if not doc.graph_library_changed.is_connected(_sync_assign_state):
@@ -2088,8 +2574,16 @@ func _on_document_scene_changed() -> void:
 	_sync_transport_state()
 	_guard_camera_view()
 	_sync_graph_edit_state()
+	_sync_context_state()
 	if _render_panel != null:
 		_render_panel.refresh()
+
+
+func _on_document_object_changed(id: String) -> void:
+	if doc == null:
+		return
+	if id == "" or id == doc.selected_id or doc.get_selected_ids().has(id):
+		_sync_context_state()
 
 
 ## A deleted or hidden camera must never leave the editor stuck in a view whose
@@ -2199,7 +2693,21 @@ func _on_graphics_changed() -> void:
 		doc.apply_graphics()
 	_sync_preset_buttons()
 
-func _on_document_selection_changed(_id: String) -> void:
+func _on_document_multi_selection_changed(_ids: Array) -> void:
+	_sync_context_state()
+
+
+func _on_document_selection_changed(id: String) -> void:
+	if doc != null and doc.rig_system != null and id != "":
+		if doc.rig_system.get_rig(id).is_empty() and doc.nodes.has(id):
+			var sel_obj: Dictionary = doc.get_object(id)
+			if str(sel_obj.get("kind", "")) == "import":
+				doc.rig_system.adopt_imported_skeleton(id, doc.nodes[id])
+		if not doc.rig_system.get_rig(id).is_empty() and doc.rig_system.active_rig_id() != id:
+			doc.rig_system.set_active_rig(id)
+			if _rig_panel != null:
+				_rig_panel.refresh()
+			_sync_rig_overlay()
 	_update_history_buttons()
 	_sync_transport_state()
 	if _workspace == "graph" and doc != null and _timeline != null:
@@ -2835,7 +3343,7 @@ func update_saved_graph() -> Dictionary:
 	var record := _graph_target_record(target)
 	if record.is_empty():
 		return _graph_edit_failure("Only cubic or preset segments can be saved as graphs.")
-	if str(record.get("family", "")) != "cubic":
+	if str(record.get("family", "")) == "baked":
 		return _graph_edit_failure(GRAPH_EDIT_BAKED)
 	var result: Dictionary = doc.update_curve_graph(_graph_edit_id,
 		str(target.get("object", "")), str(target.get("channel", "")),
@@ -2867,7 +3375,7 @@ func save_saved_graph_as(graph_name: String) -> Dictionary:
 	var record := _graph_target_record(target)
 	if record.is_empty():
 		return _graph_edit_failure("Only cubic or preset segments can be saved as graphs.")
-	if str(record.get("family", "")) != "cubic":
+	if str(record.get("family", "")) == "baked":
 		return _graph_edit_failure(GRAPH_EDIT_BAKED)
 	var result: Dictionary = doc.save_curve_graph(graph_name,
 		str(target.get("object", "")), str(target.get("channel", "")),
@@ -2928,7 +3436,7 @@ func _sync_graph_edit_state() -> void:
 		var record := _graph_target_record(target)
 		if record.is_empty():
 			update_reason = "Only cubic or preset segments can be saved as graphs."
-		elif str(record.get("family", "")) != "cubic":
+		elif str(record.get("family", "")) == "baked":
 			update_reason = GRAPH_EDIT_BAKED
 		else:
 			update_ok = true
@@ -3202,11 +3710,19 @@ func _apply_shell() -> void:
 	_workspace_bar.set_layout_mode(layout_mode())
 	_workspace_bar.set_available_width(size.x)
 	_workspace_bar.set_workspace(_workspace)
+	if _workspace_bar.has_method("set_scene_toggles_visible"):
+		_workspace_bar.call("set_scene_toggles_visible", scene and not _look_through)
+	if _workspace_bar.has_method("set_compact_drawer_mode"):
+		_workspace_bar.call("set_compact_drawer_mode", size.x < 640.0)
 	_context_bar.set_layout_mode(layout_mode())
 	# The merged strip scrolls; its own More overflow would hide tools behind a
 	# second menu. An unbounded budget keeps every action in the scroll row.
 	_context_bar.set_available_width(-1.0)
 	_transport_bar.set_layout_mode(layout_mode())
+	if _tool_rail != null and _tool_rail.has_method("set_touch_mode"):
+		_tool_rail.call("set_touch_mode", layout_mode() != "desktop" or DisplayServer.is_touchscreen_available())
+	if _contextual_strip != null and _contextual_strip.has_method("set_touch_mode"):
+		_contextual_strip.call("set_touch_mode", layout_mode() != "desktop" or DisplayServer.is_touchscreen_available())
 	_instrumentation.visible = _instrumentation_visible and layout_mode() == "desktop"
 	if _overlay != null:
 		_overlay.set_layout_mode(layout_mode())
@@ -3224,13 +3740,16 @@ func _apply_shell() -> void:
 	_scene_workspace.visible = scene
 	_graph_workspace.visible = _workspace == "graph"
 	_material_workspace.visible = _workspace == "material"
+	var modeling := scene and _studio_mode == "model"
 	if _timeline_panel != null:
-		_timeline_panel.visible = scene
+		_timeline_panel.visible = scene and not modeling
 	_apply_workspace_mounts(scene)
 	if scene:
-		_scene_workspace.set_timeline_expanded(_timeline_expanded)
+		_scene_workspace.set_timeline_expanded(_timeline_expanded and not modeling)
 
-	var docked := scene and size.x >= RIGHT_COLUMN_MIN_WIDTH
+	var docked := scene and _drawer_pinned and size.x >= RIGHT_COLUMN_MIN_WIDTH
+	if not docked and _drawer_pinned:
+		_drawer_pinned = false
 	if docked and not _graph_picker_open:
 		_workspace_panel_open = false
 		_hide_workspace_panel()
@@ -3248,6 +3767,10 @@ func _apply_shell() -> void:
 		_workspace_bar.set_camera_mode(_camera_name(_look_camera_id))
 		_context_bar.visible = false
 		_transport_bar.visible = false
+		if _scene_workspace != null and _scene_workspace.has_method("set_hud_visible"):
+			_scene_workspace.call("set_hud_visible", false)
+		if _view != null and _view.has_method("set_hud_right_inset"):
+			_view.call("set_hud_right_inset", 0.0)
 		if _timeline_panel != null:
 			_timeline_panel.visible = false
 		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
@@ -3262,9 +3785,13 @@ func _apply_shell() -> void:
 		return
 
 	_workspace_bar.set_camera_mode("")
-	_context_bar.visible = true
+	_context_bar.visible = not scene
+	if _scene_workspace != null and _scene_workspace.has_method("set_hud_visible"):
+		_scene_workspace.call("set_hud_visible", scene)
 	# The expanded Scene band owns its one transport row inside the Timeline.
-	_transport_bar.visible = scene and not _timeline_expanded
+	_transport_bar.visible = scene and not _timeline_expanded and not modeling
+	if modeling:
+		_timeline.visible = false
 	_update_workspace_panel()
 	_sync_context_actions()
 	_sync_transport_state()
@@ -3288,7 +3815,19 @@ func _dock_scene_panels(docked: bool) -> void:
 	_scene_workspace.set_right_column_docked(docked)
 	var column: VBoxContainer = _scene_workspace.right_column()
 	if column == null or not docked:
+		if _modeling_panel != null and is_instance_valid(_modeling_panel):
+			_modeling_panel.visible = (_studio_mode == "model" and _workspace_panel != null and _workspace_panel.content() == _modeling_panel)
 		return
+	var modeling := _studio_mode == "model"
+	if modeling:
+		_ensure_modeling_panel()
+		if _modeling_panel.get_parent() != column:
+			if _modeling_panel.get_parent() != null:
+				_modeling_panel.get_parent().remove_child(_modeling_panel)
+			column.add_child(_modeling_panel)
+		_modeling_panel.visible = true
+	elif _modeling_panel != null and is_instance_valid(_modeling_panel):
+		_modeling_panel.visible = false
 	for id in ["outliner", "inspector"]:
 		var panel: PanelContainer = _outliner_panel if id == "outliner" \
 			else _inspector_panel
@@ -3298,19 +3837,66 @@ func _dock_scene_panels(docked: bool) -> void:
 			if panel.get_parent() != null:
 				panel.get_parent().remove_child(panel)
 			column.add_child(panel)
-		panel.visible = not _scene_workspace.panel_hidden(id)
+		panel.visible = (not modeling) and (not _scene_workspace.panel_hidden(id))
+
+
+func _toggle_modeling_overlay() -> void:
+	if _workspace != "scene" or _workspace_panel == null:
+		return
+	_ensure_modeling_panel()
+	if _scene_workspace.right_column_docked():
+		# The docked column always owns the Modeling panel while this mode is
+		# active; there is nothing to toggle without hiding the mode itself.
+		return
+	if _workspace_panel_is_open() and _workspace_panel.content() == _modeling_panel:
+		_workspace_panel_open = false
+		_hide_workspace_panel()
+	else:
+		_workspace_panel.set_content(_modeling_panel)
+		_workspace_panel.set_title("Modeling")
+		_workspace_panel.set_badge("")
+		_modeling_panel.visible = true
+		_workspace_panel_open = true
+	_apply_shell()
 
 
 ## One overlay host for the Scene tree and Inspector below 1024 dp. Shading is
 ## mounted in the Material workspace; Rig and Render are floats.
 func _update_workspace_panel() -> void:
 	var mode := WorkspacePanelScript.Mode.HIDDEN
+	var right_inset := 0.0
 	if _workspace == "scene" \
 			and (_workspace_panel_open or _graph_picker_open) \
 			and _workspace_panel.content() != null:
 		mode = WorkspacePanelScript.Mode.OVERLAY
 		_scene_workspace.apply_overlay_width(size.x)
+		if _workspace_panel.has_method("set_scrim_enabled"):
+			_workspace_panel.call("set_scrim_enabled", size.x < 600.0 or _graph_picker_open)
+		var content: Control = _workspace_panel.content()
+		var is_scene_drawer: bool = (content == _outliner_panel or content == _inspector_panel) and not _graph_picker_open
+		if _workspace_panel.has_method("set_tabs"):
+			if is_scene_drawer:
+				_drawer_tab = "outliner" if content == _outliner_panel else "inspector"
+				_workspace_panel.call("set_tabs", [
+					{"id": "outliner", "label": "Tree"},
+					{"id": "inspector", "label": "Props"},
+				], _drawer_tab)
+			else:
+				_workspace_panel.call("set_tabs", [], "")
+		if _workspace_panel.has_method("set_pin_visible"):
+			_workspace_panel.call("set_pin_visible",
+				size.x >= RIGHT_COLUMN_MIN_WIDTH and not _graph_picker_open, _drawer_pinned)
+		right_inset = minf(maxf(0.0, size.x - 16.0), 320.0)
+	else:
+		if _workspace_panel.has_method("set_tabs"):
+			_workspace_panel.call("set_tabs", [], "")
+		if _workspace_panel.has_method("set_pin_visible"):
+			_workspace_panel.call("set_pin_visible", false, false)
 	_workspace_panel.set_mode(mode)
+	if _view != null and _view.has_method("set_hud_right_inset"):
+		_view.call("set_hud_right_inset", right_inset)
+	if _scene_workspace != null and _scene_workspace.has_method("set_hud_right_inset"):
+		_scene_workspace.call("set_hud_right_inset", right_inset)
 	_update_rig_badge()
 
 
@@ -3321,20 +3907,22 @@ func _update_workspace_panel() -> void:
 func _toggle_scene_panel(kind := "scene") -> void:
 	if _workspace != "scene" or _workspace_panel == null:
 		return
-	var id := "outliner" if kind == "scene" else "inspector"
+	var id := "outliner" if kind == "scene" or kind == "outliner" else "inspector"
+	_drawer_tab = id
 	if _scene_workspace.right_column_docked():
 		# Docked panels hide completely and release their width.
 		_scene_workspace.set_panel_hidden(id,
 			not _scene_workspace.panel_hidden(id))
+		if _scene_workspace.panel_hidden("outliner") and _scene_workspace.panel_hidden("inspector"):
+			_drawer_pinned = false
 	else:
-		# The narrow window keeps the one-slot overlay behaviour. The persisted
-		# flag mirrors what the user can actually see.
+		# The floating drawer keeps the one-slot toggle behaviour.
 		_scene_workspace.toggle_panel(id)
 		var target: PanelContainer = _outliner_panel if id == "outliner" \
 			else _inspector_panel
 		var showing: bool = _workspace_panel_is_open() \
 			and _workspace_panel.content() == target
-		_scene_workspace.set_panel_hidden(id, not showing)
+		_scene_workspace.set_panel_hidden(id, not showing, false)
 	_workspace_panel_open = _workspace_panel.mode() == \
 		WorkspacePanelScript.Mode.OVERLAY
 	_apply_shell()
@@ -3434,8 +4022,8 @@ func _apply_hidden_sections() -> void:
 	if _scene_workspace == null or not _scene_workspace.has_method("set_panel_hidden"):
 		return
 	for section in ["outliner", "inspector"]:
-		_scene_workspace.set_panel_hidden(section,
-			bool(Prefs.get_value("ui.scene.%s_hidden" % section, false)), false)
+		var hidden := true if not _drawer_pinned else bool(Prefs.get_value("ui.scene.%s_hidden" % section, false))
+		_scene_workspace.set_panel_hidden(section, hidden, false)
 
 
 func _set_section_collapsed(section: String, collapsed: bool, persist: bool = true) -> void:
@@ -3486,6 +4074,20 @@ func _on_chrome_action(action: String) -> void:
 			_save_project(true)
 		"menu":
 			_open_project_menu(_workspace_bar.action_button("menu"))
+		"add":
+			_open_add_sheet()
+		"scene_tree":
+			_toggle_scene_panel("scene")
+		"inspector":
+			_toggle_scene_panel("inspector")
+		"panel":
+			_toggle_scene_panel(_drawer_tab)
+		"render":
+			if _render_float != null and _render_float.is_open():
+				close_render_float()
+			else:
+				open_render_float()
+			_sync_context_state()
 
 
 ## A shrink that would delete keys asks first. The timeline has already left
@@ -3519,8 +4121,7 @@ func _select_tool(tool_id: String) -> void:
 	_tool = tool_id
 	if _view != null:
 		_view.set_tool(_tool)
-	if _context_bar != null:
-		_sync_context_state()
+	_sync_context_state()
 
 func _focus_selection() -> void:
 	if _view != null:
@@ -3621,6 +4222,8 @@ func _open_add_sheet() -> void:
 	geometry.add_child(_sheet_button("Cone", "cone", _add_primitive.bind("cone")))
 	geometry.add_child(_sheet_button("Torus", "torus", _add_primitive.bind("torus")))
 	geometry.add_child(_sheet_button("Plane", "square", _add_primitive.bind("plane")))
+	geometry.add_child(_sheet_button("3D Text", "type", _add_text.bind(true)))
+	geometry.add_child(_sheet_button("Text", "type", _add_text.bind(false)))
 
 	body.add_child(Kit.vsep())
 	body.add_child(Kit.section_label("Scene"))
@@ -3633,7 +4236,14 @@ func _open_add_sheet() -> void:
 	scene_grid.add_child(_sheet_button("Camera", "camera", _add_camera))
 	scene_grid.add_child(_sheet_button("Key light", "sun", _add_directional_light))
 	scene_grid.add_child(_sheet_button("Omni light", "circle-dot", _add_omni_light))
+	scene_grid.add_child(_sheet_button("Spot light", "cone", _add_spot_light))
+	scene_grid.add_child(_sheet_button("Area light", "lightbulb", _add_area_light))
 	scene_grid.add_child(_sheet_button("Rig", "bone", _add_rig))
+	scene_grid.add_child(_sheet_button("Group", "folder", _add_group))
+	scene_grid.add_child(_sheet_button("Editable Mesh", "box", _add_editable_mesh))
+	scene_grid.add_child(_sheet_button("Particle System", "sparkles", _add_particle))
+	scene_grid.add_child(_sheet_button("Cloth", "layers", _add_cloth))
+	scene_grid.add_child(_sheet_button("Force Field", "gauge", _add_force_field))
 
 	body.add_child(Kit.vsep())
 	body.add_child(Kit.section_label("Assets"))
@@ -3643,12 +4253,13 @@ func _open_add_sheet() -> void:
 	asset_grid.add_theme_constant_override("v_separation", 5)
 	body.add_child(asset_grid)
 	asset_grid.add_child(_sheet_button("Import 3D model", "upload", _pick_model))
+	asset_grid.add_child(_sheet_button("Sky HDRI", "sun", _pick_sky_hdri))
 	asset_grid.add_child(_sheet_button("Audio", "audio-wave", _add_audio_entry))
 	asset_grid.add_child(_sheet_button("Video reference", "video", _add_video_reference_entry))
 
-	_overlay.show_modal("Add object", "Scene elements are independent and can be keyed immediately. Primitives are placed on the ground at the center of the current view.", body, [
+	_overlay.show_sheet("Add object", "Scene elements are independent and can be keyed immediately. Primitives are placed on the ground at the center of the current view.", body, [
 		{"text": "Close", "compact": true},
-	])
+	], {"max_height": 640.0})
 
 func _sheet_button(text_value: String, icon_name: String, action: Callable) -> Button:
 	var button := Kit.text_button(text_value, icon_name, false, true)
@@ -3681,6 +4292,49 @@ func _add_empty() -> void:
 	doc.add_empty(_spawn_point())
 	_overlay.toast("Empty added", "check", Kit.SUCCESS)
 
+
+func _add_group() -> void:
+	if doc == null:
+		return
+	doc.add_group("Group", _spawn_point())
+	_overlay.toast("Group added", "folder", Kit.SUCCESS)
+
+
+func _add_editable_mesh() -> void:
+	if doc == null:
+		return
+	var at := _spawn_point()
+	at.y = 0.5
+	doc.add_editable_mesh("box", at)
+	_overlay.toast("Editable mesh added", "box", Kit.SUCCESS)
+
+
+func _add_particle() -> void:
+	if doc == null:
+		return
+	var at := _spawn_point()
+	at.y = 0.2
+	doc.add_particle("fire", at)
+	_overlay.toast("Particle system added", "sparkles", Kit.SUCCESS)
+
+
+func _add_cloth() -> void:
+	if doc == null:
+		return
+	var at := _spawn_point()
+	at.y = 2.0
+	doc.add_cloth(at)
+	_overlay.toast("Cloth added", "layers", Kit.SUCCESS)
+
+
+func _add_force_field() -> void:
+	if doc == null:
+		return
+	var at := _spawn_point()
+	at.y = 1.0
+	doc.add_force_field("wind", at)
+	_overlay.toast("Force field added", "gauge", Kit.SUCCESS)
+
 func _add_camera() -> void:
 	if doc == null:
 		return
@@ -3699,6 +4353,25 @@ func _add_omni_light() -> void:
 		return
 	doc.add_light("omni", _spawn_point() + Vector3(1.4, 2.4, 1.2))
 	_overlay.toast("Omni light added", "circle-dot", Kit.SUCCESS)
+
+func _add_spot_light() -> void:
+	if doc == null:
+		return
+	doc.add_light("spot", _spawn_point() + Vector3(1.6, 3.0, 1.8))
+	_overlay.toast("Spot light added", "cone", Kit.SUCCESS)
+
+func _add_area_light() -> void:
+	if doc == null:
+		return
+	doc.add_light("area", _spawn_point() + Vector3(-1.8, 2.6, 2.2))
+	_overlay.toast("Area light added", "lightbulb", Kit.SUCCESS)
+
+func _add_text(is_3d: bool) -> void:
+	if doc == null:
+		return
+	var at := _spawn_point() + Vector3(0.0, 0.8, 0.0)
+	doc.add_text(is_3d, at)
+	_overlay.toast("3D Text added" if is_3d else "Text added", "type", Kit.SUCCESS)
 
 func _add_rig() -> void:
 	if doc == null:
@@ -3782,7 +4455,7 @@ func _pick_model() -> void:
 
 static func model_picker_filters() -> PackedStringArray:
 	return PackedStringArray([
-		"*.glb, *.gltf, *.obj, *.fbx;3D models;model/gltf-binary,model/gltf+json,application/octet-stream",
+		"*.glb, *.gltf, *.fbx, *.tscn, *.scn, *.obj;3D models & scenes;model/gltf-binary,model/gltf+json,application/octet-stream,text/plain",
 	])
 
 
@@ -3851,9 +4524,6 @@ func _on_model_selected(status: bool, paths: PackedStringArray, _filter_index: i
 	if not status or paths.is_empty() or doc == null:
 		return
 	var uri := paths[0]
-	if uri.get_extension().to_lower() == "fbx":
-		_show_fbx_conversion_sheet()
-		return
 	var result: Dictionary = Store.import_model(uri, doc.project_dir, "Model")
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The model could not be imported")), "triangle-alert", Kit.DANGER)
@@ -3882,6 +4552,47 @@ func _open_import_sheet() -> void:
 	_pick_model()
 
 
+func _pick_sky_hdri() -> void:
+	if doc == null:
+		return
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		var filters := PackedStringArray(["*.hdr, *.exr, *.png, *.jpg, *.jpeg, *.webp;Sky HDRI & Panoramas"])
+		var err := DisplayServer.file_dialog_show(
+			"Import Sky HDRI", "", "", false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+			filters, _on_sky_hdri_selected
+		)
+		if err != OK:
+			_overlay.toast("The file picker could not be opened", "triangle-alert", Kit.DANGER)
+	else:
+		_overlay.toast("This platform has no native file picker", "triangle-alert", Kit.WARNING)
+
+
+func _on_sky_hdri_selected(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
+	if not status or paths.is_empty():
+		return
+	import_sky_hdri_file(str(paths[0]))
+
+
+func import_sky_hdri_file(uri: String) -> bool:
+	if doc == null:
+		return false
+	if doc.project_dir == "":
+		_save_project(false)
+	var result: Dictionary = Store.import_sky_hdri(uri, doc.project_dir, "Sky")
+	if not bool(result.get("ok", false)):
+		if _overlay != null:
+			_overlay.toast(str(result.get("error", "The sky HDRI could not be imported")), "triangle-alert", Kit.DANGER)
+		return false
+	doc.set_sky_hdri(str(result.get("rel_path", "")))
+	_save_project(false)
+	if _overlay != null:
+		_overlay.toast("Sky HDRI imported: %s" % str(result.get("name", "sky")), "sun", Kit.SUCCESS)
+	if _settings_panel != null and is_instance_valid(_settings_panel) and _settings_panel.has_method("_rebuild"):
+		_settings_panel.call("_rebuild")
+	return true
+
+
 ## Every capture entry point shares this guard. A still or sequence must not
 ## start while another render or a media export owns the probe renderer:
 ## overlapping captures would interleave their chrome suppression and their
@@ -3901,6 +4612,8 @@ func _quick_still() -> void:
 		_set_render_progress(0.0, "The still could not be captured.")
 		_overlay.toast("The still could not be captured", "triangle-alert", Kit.DANGER)
 		return
+	if doc.compositor != null and doc.compositor.is_active():
+		image = doc.compositor.composite_frame(image, doc.current_time, doc.media_system, image.get_width(), image.get_height(), doc.project_dir)
 	_save_still_internal(image)
 	_set_render_progress(1.0, "Still captured at %d px." % _render_resolution)
 
@@ -3924,25 +4637,38 @@ func _start_render_still() -> void:
 func _export_glb(options: Dictionary) -> void:
 	if doc == null or _render_panel == null:
 		return
+	var fmt := str(options.get("format", "glb")).to_lower()
+	if fmt not in ["glb", "gltf", "tscn"]:
+		fmt = "glb"
 	var desktop := OS.get_name() in ["Windows", "macOS", "Linux", "FreeBSD"] \
 		and DisplayServer.get_name() != "headless"
 	if desktop and DisplayServer.has_method("file_dialog_show"):
 		_pending_glb_options = options.duplicate(true)
-		var suggested := "Kinema_%s.glb" % _glb_project_slug()
+		_pending_glb_options["format"] = fmt
+		var ext := fmt
+		var title := "Export GLB"
+		if fmt == "gltf":
+			title = "Export glTF"
+		elif fmt == "tscn":
+			title = "Export Godot Scene (.tscn)"
+		var suggested := "Kinema_%s.%s" % [_glb_project_slug(), ext]
 		DisplayServer.file_dialog_show(
-			"Export GLB", "", suggested, false,
+			title, "", suggested, false,
 			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
-			PackedStringArray(["*.glb"]), _on_glb_path_selected)
+			PackedStringArray(["*.%s" % ext]), _on_glb_path_selected)
 		return
-	_export_glb_to(_default_glb_path(), options)
+	_export_glb_to(_default_glb_path(fmt), options)
 
 
 func _on_glb_path_selected(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
 	if not status or paths.is_empty():
 		return
 	var path := str(paths[0])
-	if path.get_extension().to_lower() != "glb":
-		path += ".glb"
+	var fmt := str(_pending_glb_options.get("format", "glb")).to_lower()
+	if fmt not in ["glb", "gltf", "tscn"]:
+		fmt = "glb"
+	if path.get_extension().to_lower() not in ["glb", "gltf", "tscn"]:
+		path += "." + fmt
 	_export_glb_to(path, _pending_glb_options)
 
 
@@ -3953,27 +4679,36 @@ func _export_glb_to(path: String, options: Dictionary) -> void:
 	var dir := resolved.get_base_dir()
 	if dir != "" and not DirAccess.dir_exists_absolute(dir):
 		DirAccess.make_dir_recursive_absolute(dir)
+	var ext := resolved.get_extension().to_lower()
+	var label := "GLB"
+	if ext == "gltf":
+		label = "glTF"
+	elif ext == "tscn":
+		label = "TSCN"
 	_render_panel.set_export_status("Exporting…")
 	var exporter = GlbExportScript.new()
 	var result: Dictionary = exporter.export_scene(doc, resolved, options)
 	if bool(result.get("ok", false)):
 		_render_panel.set_export_result(result)
 		if _overlay != null:
-			_overlay.toast("GLB exported", "check", Kit.SUCCESS)
+			_overlay.toast("%s exported" % label, "check", Kit.SUCCESS)
 	else:
-		var reason := str(result.get("error", "The GLB export failed."))
+		var reason := str(result.get("error", "The %s export failed." % label))
 		_render_panel.set_export_status(reason)
 		if _overlay != null:
 			_overlay.toast(reason, "triangle-alert", Kit.DANGER)
 
 
-func _default_glb_path() -> String:
+func _default_glb_path(fmt: String = "glb") -> String:
+	var ext := fmt.to_lower()
+	if ext not in ["glb", "gltf", "tscn"]:
+		ext = "glb"
 	var now := Time.get_datetime_dict_from_system()
 	var stamp := "%04d%02d%02d_%02d%02d%02d" % [
 		int(now.get("year", 0)), int(now.get("month", 1)), int(now.get("day", 1)),
 		int(now.get("hour", 0)), int(now.get("minute", 0)), int(now.get("second", 0)),
 	]
-	return "user://exports/Kinema_%s_%s.glb" % [_glb_project_slug(), stamp]
+	return "user://exports/Kinema_%s_%s.%s" % [_glb_project_slug(), stamp, ext]
 
 
 func _glb_project_slug() -> String:
@@ -4167,9 +4902,9 @@ func _export_mp4(options: Dictionary) -> void:
 			if not bool(track.get("muted", false)):
 				audio.append(track)
 	var manifest_input: Dictionary = mp4_manifest_options(options)
-	manifest_input["project_dir"] = doc.project_dir
+	manifest_input["project_dir"] = ProjectSettings.globalize_path(doc.project_dir) if doc.project_dir != "" else ""
 	manifest_input["frame_count"] = int(result.get("frame_count", 0))
-	manifest_input["frame_dir"] = frames_dir
+	manifest_input["frame_dir"] = ProjectSettings.globalize_path(frames_dir)
 	manifest_input["audio"] = audio
 	var manifest: Dictionary = backend.build_manifest(manifest_input)
 	var output := str(options.get("output_path", ""))
@@ -4177,11 +4912,12 @@ func _export_mp4(options: Dictionary) -> void:
 		output = "user://export.mp4"
 	elif not output.ends_with(".mp4"):
 		output = output.get_basename() + ".mp4"
-	if not _ensure_output_dir(output):
+	var resolved_output := ProjectSettings.globalize_path(output)
+	if not _ensure_output_dir(resolved_output):
 		_clean_dir(frames_dir)
 		_export_failed("The MP4 output folder could not be created.")
 		return
-	var started: Dictionary = backend.encode(manifest, output)
+	var started: Dictionary = backend.encode(manifest, resolved_output)
 	if not bool(started.get("ok", false)):
 		_clean_dir(frames_dir)
 		_export_failed(str(started.get("error", AndroidVideo.REASON)))
@@ -4212,14 +4948,14 @@ func _export_mp4(options: Dictionary) -> void:
 			return
 		await get_tree().create_timer(0.05).timeout
 	_clean_dir(frames_dir)
-	var verified: Dictionary = backend.verify(output, not audio.is_empty(), int(frame_options["fps"]), float(frame_options["end"]) - float(frame_options["start"]))
+	var verified: Dictionary = backend.verify(resolved_output, not audio.is_empty(), int(frame_options["fps"]), float(frame_options["end"]) - float(frame_options["start"]))
 	if not bool(verified.get("ok", false)):
 		_export_failed(str(verified.get("error", "The MP4 file could not be verified.")))
 		return
 	var duration: float = float(frame_options["end"]) - float(frame_options["start"])
 	if _media_export != null:
 		_media_export.set_progress("done")
-		_media_export.set_result(output, _file_size(output), duration, "%d audio tracks" % audio.size() if not audio.is_empty() else "no audio")
+		_media_export.set_result(resolved_output, _file_size(resolved_output), duration, "%d audio tracks" % audio.size() if not audio.is_empty() else "no audio")
 	_overlay.toast("MP4 exported", "check", Kit.SUCCESS)
 
 func _export_camera(options: Dictionary) -> void:
@@ -4375,11 +5111,17 @@ func is_look_through() -> bool:
 
 ## The Scene toolbar's realtime-render toggle. It is the one user path into
 ## and out of render mode; the old floating HUD buttons are gone.
+func _on_render_preview_header_pressed() -> void:
+	set_render_preview(not _render_mode)
+
+
 func set_render_preview(enabled: bool) -> void:
 	if enabled:
 		_enter_render_mode()
 	else:
 		_exit_render_mode()
+	if _render_float != null and _render_float.has_method("set_header_action_active"):
+		_render_float.call("set_header_action_active", "render_preview", _render_mode)
 	_sync_context_state()
 
 
@@ -4535,6 +5277,8 @@ func _set_render_chrome_hidden() -> void:
 		_render_float.visible = false
 	if _workspace_panel != null:
 		_workspace_panel.set_mode(WorkspacePanelScript.Mode.HIDDEN)
+	if _scene_workspace != null and _scene_workspace.has_method("set_hud_visible"):
+		_scene_workspace.call("set_hud_visible", false)
 	_scene_workspace.visible = true
 	_graph_workspace.visible = false
 	_material_workspace.visible = false
@@ -4796,6 +5540,15 @@ func _open_project_menu(anchor: Control) -> void:
 		_project_menu.add_action("redo", "Redo", "redo-2",
 			doc.can_redo(), "Nothing to redo.")
 		_project_menu.add_separator()
+	_project_menu.add_action("physics", "Physics simulation", "gauge")
+	_project_menu.add_action("rig", "Rigging & poses", "bone")
+	_project_menu.add_action("render_preview",
+		"Exit live preview" if _render_mode else "Live render preview", "clapperboard")
+	_project_menu.add_action("grid",
+		"Hide grid" if (_view != null and _view.grid_enabled()) else "Show grid", "grid-3x3")
+	_project_menu.add_action("frame", "Frame selection", "focus")
+	_project_menu.add_action("media", "Audio & video reference", "film")
+	_project_menu.add_separator()
 	_project_menu.add_action("settings", "Project settings", "sliders-horizontal")
 	_project_menu.add_action("import", "Import 3D model", "upload")
 	_project_menu.add_action("graphics", "Graphics and performance", "gauge")
@@ -4818,6 +5571,20 @@ func _on_project_menu_row(id: String) -> void:
 			_undo()
 		"redo":
 			_redo()
+		"physics":
+			_open_physics_menu(_workspace_bar.action_button("menu"))
+		"rig":
+			open_rig_float()
+		"render_preview":
+			set_render_preview(not _render_mode)
+		"grid":
+			if _view != null:
+				_view.toggle_grid()
+			_sync_context_state()
+		"frame":
+			_focus_selection()
+		"media":
+			_open_settings("media")
 		"settings":
 			_open_settings()
 		"import":
@@ -4870,6 +5637,11 @@ func _reset_layout() -> void:
 		_rig_float.reset_layout()
 	if _render_float != null and _render_float.has_method("reset_layout"):
 		_render_float.reset_layout()
+	_drawer_pinned = false
+	_workspace_panel_open = false
+	_hide_workspace_panel()
+	if _tool_rail != null and _tool_rail.has_method("set_collapsed"):
+		_tool_rail.call("set_collapsed", false)
 	if _scene_workspace != null:
 		if _scene_workspace.has_method("set_column_width"):
 			_scene_workspace.set_column_width(240.0, false)
@@ -4980,6 +5752,38 @@ func _open_project_settings() -> void:
 	body.add_child(note)
 
 	body.add_child(Kit.vsep())
+	body.add_child(Kit.section_label("Sky HDRI"))
+	var sky_status_text := "Procedural studio sky"
+	if doc.sky_mode == "hdri" and doc.sky_hdri_path != "":
+		sky_status_text = doc.sky_hdri_path.get_file()
+	var sky_status := Kit.mono_label(sky_status_text, 10, Kit.TEXT_MUTED)
+	sky_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	body.add_child(sky_status)
+	var sky_actions := HBoxContainer.new()
+	sky_actions.add_theme_constant_override("separation", 8)
+	body.add_child(sky_actions)
+	var sky_import_btn := Kit.text_button("Import HDRI", "sun", true, false)
+	sky_import_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sky_actions.add_child(sky_import_btn)
+	var sky_clear_btn := Kit.text_button("Clear", "x", false, false)
+	sky_clear_btn.disabled = doc.sky_mode != "hdri" or doc.sky_hdri_path == ""
+	sky_actions.add_child(sky_clear_btn)
+	sky_import_btn.pressed.connect(func() -> void:
+		if _overlay != null:
+			_overlay.close_modal()
+		_pick_sky_hdri()
+	)
+	sky_clear_btn.pressed.connect(func() -> void:
+		if doc != null:
+			doc.clear_sky_hdri()
+			_save_project(false)
+			sky_status.text = "Procedural studio sky"
+			sky_clear_btn.disabled = true
+	)
+	var sky_exposure_field = _number_row(body, "Sky exposure", "EV", 0.05, 8.0, 0.05, doc.sky_hdri_exposure, 46)
+	var sky_rotation_field = _number_row(body, "Sky rotation", "DEG", -180.0, 180.0, 5.0, doc.sky_hdri_rotation, 46)
+
+	body.add_child(Kit.vsep())
 	var stats := Kit.mono_label("%d objects · %d keys" % [doc.objects.size(), _total_keys()], 9, Kit.TEXT_DIM)
 	body.add_child(stats)
 
@@ -4992,6 +5796,7 @@ func _open_project_settings() -> void:
 		doc.set_fps(int(round(_settings_fps_field.value)))
 		doc.set_duration(_settings_duration_field.value)
 		doc.set_interpolation(_settings_interp)
+		doc.set_sky_properties(sky_exposure_field.value, sky_rotation_field.value)
 		doc.end_edit()
 		_save_project(false)
 		_overlay.toast("Project settings updated", "check", Kit.SUCCESS)
@@ -5263,6 +6068,15 @@ func _graphics_lighting(parent: Control, unavailable: String) -> void:
 		{"label": "High", "value": 2},
 		{"label": "Ultra", "value": 3},
 	], Gfx.ssao_quality, func(value: Variant) -> void: Gfx.set_option("ssao_quality", value))
+	_graphics_choice(parent, "Global illumination", "SDFGI / VoxelGI", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.gi_enabled, func(value: Variant) -> void: Gfx.set_option("gi_enabled", value))
+	_graphics_choice(parent, "GI mode", "", [
+		{"label": "Auto", "value": "auto"},
+		{"label": "SDFGI", "value": "sdfgi"},
+		{"label": "VoxelGI", "value": "voxel"},
+	], Gfx.gi_mode, func(value: Variant) -> void: Gfx.set_option("gi_mode", value))
 	_graphics_choice(parent, "Indirect lighting", unavailable, [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
@@ -5271,6 +6085,14 @@ func _graphics_lighting(parent: Control, unavailable: String) -> void:
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.ssr, func(value: Variant) -> void: Gfx.set_option("ssr", value))
+	_graphics_choice(parent, "SSR quality", "", [
+		{"label": "Low", "value": 0},
+		{"label": "High", "value": 1},
+	], Gfx.ssr_quality, func(value: Variant) -> void: Gfx.set_option("ssr_quality", value))
+	_graphics_choice(parent, "Reflection probe", "env", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.reflection_probe, func(value: Variant) -> void: Gfx.set_option("reflection_probe", value))
 	_graphics_choice(parent, "Glow", "", [
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
@@ -5279,6 +6101,19 @@ func _graphics_lighting(parent: Control, unavailable: String) -> void:
 		{"label": "Off", "value": false},
 		{"label": "On", "value": true},
 	], Gfx.volumetric_fog, func(value: Variant) -> void: Gfx.set_option("volumetric_fog", value))
+	_graphics_choice(parent, "Light shafts", "anisotropy", [
+		{"label": "Soft", "value": 0.25},
+		{"label": "Crisp", "value": 0.65},
+		{"label": "Strong", "value": 0.85},
+	], Gfx.volumetric_fog_anisotropy, func(value: Variant) -> void: Gfx.set_option("volumetric_fog_anisotropy", value))
+	_graphics_choice(parent, "Depth fog", "", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.depth_fog, func(value: Variant) -> void: Gfx.set_option("depth_fog", value))
+	_graphics_choice(parent, "Volumetric clouds", "sky", [
+		{"label": "Off", "value": false},
+		{"label": "On", "value": true},
+	], Gfx.clouds_enabled, func(value: Variant) -> void: Gfx.set_option("clouds_enabled", value))
 
 func _graphics_shadows(parent: Control) -> void:
 	parent.add_child(Kit.section_label("Shadows"))
@@ -5506,6 +6341,114 @@ func _delete_material(material_id: String) -> void:
 		_overlay.toast("Material deleted", "trash-2", Kit.TEXT_MUTED)
 
 
+var _pending_export_material_id := ""
+
+
+func _pick_import_material() -> void:
+	if doc == null or doc.material_system == null:
+		return
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		var filters := PackedStringArray([
+			"*.gdshader, *.gdshaderinc, *.shader, *.tres, *.res, *.glsl, *.frag, *.blend, *.glb, *.gltf, *.mtlx, *.kmat, *.json;Shaders & Materials (Godot, Blender, glTF, MaterialX)",
+			"*.gdshader, *.gdshaderinc, *.shader, *.tres, *.res;Godot Shaders & Resources",
+			"*.blend;Blender Scene Materials (.blend)",
+			"*.glsl, *.frag;GLSL / Shadertoy Fragment Shaders",
+			"*.glb, *.gltf, *.mtlx, *.kmat, *.json;Standard PBR Materials (glTF, MaterialX, Kinema)",
+		])
+		var err := DisplayServer.file_dialog_show(
+			"Import Shader or Material", "", "", false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+			filters, _on_import_material_selected
+		)
+		if err != OK:
+			_overlay.toast("The file picker could not be opened", "triangle-alert", Kit.DANGER)
+	else:
+		_overlay.toast("This platform has no native file picker", "triangle-alert", Kit.WARNING)
+
+
+func _on_import_material_selected(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
+	if not status or paths.is_empty():
+		return
+	import_material_file(str(paths[0]))
+
+
+func import_material_file(uri: String) -> String:
+	if doc == null or doc.material_system == null:
+		return ""
+	if doc.project_dir == "":
+		_save_project(false)
+	doc.begin_edit("Import material")
+	var res: Dictionary = MaterialExchangeScript.import_material(doc.material_system, uri, doc.project_dir)
+	doc.end_edit()
+	if not bool(res.get("ok", false)):
+		if _overlay != null:
+			_overlay.toast(str(res.get("error", "Material import failed")), "triangle-alert", Kit.DANGER)
+		return ""
+	var mid := str(res.get("material_id", ""))
+	if _shading_panel != null:
+		_shading_panel.refresh()
+		if mid != "":
+			_shading_panel.select_material(mid)
+	_on_material_sheet_changed(mid)
+	if _overlay != null:
+		var fmt := str(res.get("format", "")).to_upper()
+		var cnt := int(res.get("count", 1))
+		var msg := "Imported %d materials (%s): %s" % [cnt, fmt, str(res.get("name", "Material"))] if cnt > 1 else "Imported (%s): %s" % [fmt, str(res.get("name", "Material"))]
+		_overlay.toast(msg, "check", Kit.SUCCESS)
+	return mid
+
+
+func _pick_export_material(material_id: String) -> void:
+	if doc == null or doc.material_system == null or material_id == "":
+		return
+	var record: Dictionary = doc.material_system.get_material(material_id)
+	if record.is_empty():
+		return
+	_pending_export_material_id = material_id
+	var slug := str(record.get("name", "material")).strip_edges().to_snake_case()
+	if slug == "":
+		slug = "material"
+	var desktop := OS.get_name() in ["Windows", "macOS", "Linux", "FreeBSD"] and DisplayServer.get_name() != "headless"
+	if desktop and DisplayServer.has_method("file_dialog_show"):
+		var filters := PackedStringArray([
+			"*.glb;glTF Binary Material Sphere",
+			"*.gltf;glTF JSON Material Sphere",
+			"*.mtlx;MaterialX Standard Surface",
+			"*.kmat;Kinema Node Graph Material",
+			"*.gdshader;Godot 4 Spatial Shader",
+		])
+		DisplayServer.file_dialog_show(
+			"Export Material", "", "%s.glb" % slug, false,
+			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
+			filters, _on_export_material_selected
+		)
+		return
+	export_material_file(material_id, "user://exports/materials/%s.glb" % slug)
+
+
+func _on_export_material_selected(status: bool, paths: PackedStringArray, filter_index: int) -> void:
+	if not status or paths.is_empty() or _pending_export_material_id == "":
+		return
+	var path := str(paths[0])
+	if path.get_extension().to_lower() == "":
+		var exts := ["glb", "gltf", "mtlx", "kmat", "gdshader"]
+		var idx := clampi(filter_index, 0, exts.size() - 1)
+		path += "." + exts[idx]
+	export_material_file(_pending_export_material_id, path)
+
+
+func export_material_file(material_id: String, dest_path: String) -> Dictionary:
+	if doc == null or doc.material_system == null:
+		return {"ok": false, "error": "No material library"}
+	var res: Dictionary = MaterialExchangeScript.export_material(doc.material_system, material_id, dest_path)
+	if _overlay != null:
+		if bool(res.get("ok", false)):
+			_overlay.toast("Material exported (%s)" % str(res.get("format", "")).to_upper(), "check", Kit.SUCCESS)
+		else:
+			_overlay.toast(str(res.get("error", "Material export failed")), "triangle-alert", Kit.DANGER)
+	return res
+
+
 # -------------------------------------------------------------------------
 # Color sheet
 # -------------------------------------------------------------------------
@@ -5715,7 +6658,7 @@ func _show_help() -> void:
 	body.add_child(Kit.section_label("Render and import"))
 	body.add_child(_help_row("Render and export", "Still images and PNG frame sequences"))
 	body.add_child(_help_row("Still", "Capture now at the selected size and MSAA"))
-	body.add_child(_help_row("Import model", "glTF/GLB and OBJ; FBX must be converted first"))
+	body.add_child(_help_row("Import model", "glTF/GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ"))
 	body.add_child(_help_row("Android SAF", "An OBJ may not read sibling MTL/texture files"))
 	body.add_child(_help_row("MP4", "Not available; sequences are ZIP files of PNG frames"))
 	body.add_child(Kit.section_label("Hardware keyboard"))
@@ -5757,7 +6700,7 @@ func _show_about() -> void:
 	var note := Kit.label("Projects and imported models stay in on-device app storage. Stills are real PNG captures at the selected size and MSAA. Sequences are real PNG frames packaged as a ZIP; MP4 encoding is not included.", 9, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(note)
-	var limits := Kit.label("Import: glTF/GLB and OBJ. Binary FBX must be converted to GLB or OBJ first because Godot's FBX importer is editor-only. On Android, SAF may prevent an OBJ from reading sibling MTL/texture files.", 9, Kit.TEXT_DIM)
+	var limits := Kit.label("Import: glTF/GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ. On Android, SAF may prevent an OBJ from reading sibling MTL/texture files.", 9, Kit.TEXT_DIM)
 	limits.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(limits)
 	var licenses := Kit.label("Engine: Godot (MIT). Fonts: IBM Plex Sans and IBM Plex Mono (SIL OFL). Icons: Lucide (ISC). Full notices are bundled with this build.", 9, Kit.TEXT_DIM)

@@ -61,6 +61,8 @@ func _ready() -> void:
 	await _test_adoption()
 	await _test_material_ui()
 	await _test_material_workspace()
+	await _test_node_graph_and_exchange()
+	await _test_shader_and_blend_import()
 	_finish()
 
 
@@ -1175,37 +1177,35 @@ func _test_material_workspace() -> void:
 		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 300.0) <= 1.0,
 			">=1024 dp docks the material library at 300 dp")
 		await _resize_material_shell(main, 915, 412)
-		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 280.0) <= 1.0,
-			"768-1023 dp docks the material library at 280 dp")
+		await _resize_material_shell(main, 915, 412)
+		_check(not library_panel.visible, "915 dp (<1024 dp) collapses the material library into toggle overlay")
 		await _resize_material_shell(main, 680, 800)
-		_check(library_panel.is_visible_in_tree() and absf(library_panel.size.x - 240.0) <= 1.0,
-			"600-767 dp docks the material library at 240 dp")
+		_check(not library_panel.visible, "680 dp (<1024 dp) collapses the material library into toggle overlay")
 
 		await _resize_material_shell(main, 412, 915)
 		var narrow_bar: Control = material.call("narrow_bar") if material.has_method("narrow_bar") else null
-		var mat_btn: Button = material.call("materials_button") if material.has_method("materials_button") else null
+		var panel_action: Button = editor._context_bar.action_button("panel")
 		var overlay: Control = material.call("workspace_overlay") if material.has_method("workspace_overlay") else null
-		_check(narrow_bar != null and narrow_bar.visible, "<600 dp shows the narrow library bar")
-		_check(not library_panel.visible, "<600 dp hides the docked library panel")
-		_check(mat_btn != null and mat_btn.custom_minimum_size.y >= 44.0,
-			"<600 dp Materials trigger keeps 44 dp touch height")
-		if mat_btn != null and overlay != null:
-			var panel_action: Button = editor._context_bar.action_button("panel")
+		_check(narrow_bar != null and not narrow_bar.visible, "Material hides the redundant NarrowBar row")
+		_check(not library_panel.visible, "<1024 dp hides the docked library panel")
+		_check(panel_action != null and panel_action.custom_minimum_size.y >= 44.0,
+			"<1024 dp Materials toggle keeps 44 dp touch height")
+		if panel_action != null and overlay != null:
 			var lib_header: Control = library_panel.find_child("Header", true, false) as Control
 			var lib_chevron: Button = library_panel.find_child("Chevron", true, false) as Button
-			_check(panel_action != null and not panel_action.button_pressed,
-				"<600 dp panel toggle starts inactive while overlay is closed")
-			mat_btn.pressed.emit()
+			_check(not panel_action.button_pressed,
+				"<1024 dp panel toggle starts inactive while overlay is closed")
+			panel_action.pressed.emit()
 			await get_tree().process_frame
 			_check(overlay.call("mode") == WorkspacePanelScript.Mode.OVERLAY,
-				"<600 dp opens the library in the single overlay")
-			_check(overlay.call("scrim").visible, "<600 dp overlay shows a scrim")
+				"<1024 dp opens the library in the single overlay")
+			_check(overlay.call("scrim").visible, "<1024 dp overlay shows a scrim")
 			_check(overlay.call("content") == library_panel,
-				"<600 dp overlay hosts the real LibraryPanel")
-			_check(panel_action != null and panel_action.button_pressed,
-				"<600 dp MaterialsButton updates the top-bar panel toggle to active")
+				"<1024 dp overlay hosts the real LibraryPanel")
+			_check(panel_action.button_pressed,
+				"Materials toggle updates the top-bar panel toggle to active")
 			_check(lib_header != null and not lib_header.is_visible_in_tree(),
-				"<600 dp overlay hides the docked library header")
+				"<1024 dp overlay hides the docked library header")
 			if lib_chevron != null:
 				lib_chevron.pressed.emit()
 				await get_tree().process_frame
@@ -1214,23 +1214,23 @@ func _test_material_workspace() -> void:
 				_check(Prefs.get_value("ui.material_library_expanded", true) == true,
 					"overlay mode does not corrupt ui.material_library_expanded")
 			var overlay_close: Button = overlay.call("close_button")
-			_check(overlay_close != null, "<600 dp overlay exposes its Close button")
+			_check(overlay_close != null, "<1024 dp overlay exposes its Close button")
 			if overlay_close != null:
 				overlay_close.pressed.emit()
 				await get_tree().process_frame
 				_check(overlay.call("mode") == WorkspacePanelScript.Mode.HIDDEN,
-					"overlay Close button closes the <600 dp library overlay")
-				_check(panel_action != null and not panel_action.button_pressed,
+					"overlay Close button closes the <1024 dp library overlay")
+				_check(not panel_action.button_pressed,
 					"overlay Close button syncs the top-bar panel toggle to inactive")
-			mat_btn.pressed.emit()
+			panel_action.pressed.emit()
 			await get_tree().process_frame
-			_check(panel_action != null and panel_action.button_pressed,
-				"reopening via MaterialsButton syncs the top-bar panel toggle to active")
+			_check(panel_action.button_pressed,
+				"reopening via top-bar toggle syncs active state")
 			editor.handle_back()
 			await get_tree().process_frame
 			_check(overlay.call("mode") == WorkspacePanelScript.Mode.HIDDEN and editor.workspace() == "material",
 				"Back closes the Material library overlay before leaving workspace")
-			_check(panel_action != null and not panel_action.button_pressed,
+			_check(not panel_action.button_pressed,
 				"Back closing the overlay syncs the top-bar panel toggle to inactive")
 
 		await _resize_material_shell(main, 1280, 800)
@@ -1286,3 +1286,253 @@ func _test_material_workspace() -> void:
 
 	remove_child(main)
 	main.free()
+
+
+func _test_node_graph_and_exchange() -> void:
+	print("MATERIALS STEP: node graph & exchange")
+	var doc := DocumentScript.new()
+	add_child(doc)
+	doc.new_project("Exchange Test")
+	doc.project_dir = _project_dir
+	var ms = doc.material_system
+	var mid: String = ms.create_material("Marble Node", "satin")
+	var graph: Dictionary = ms.ensure_node_graph(ms.get_material(mid))
+	_check(Array(graph.get("nodes", [])).size() >= 3, "default node graph contains UV, BSDF and Output")
+	var mat_pbr: Material = ms.viewport_material_for(mid)
+	_check(mat_pbr is BaseMaterial3D, "simple PBR graph reuses BaseMaterial3D")
+
+	# Wire a Noise Texture -> Color Ramp -> Principled BSDF Base Color
+	var nodes: Array = graph.get("nodes", [])
+	nodes.append({"id": "noise_1", "type": "noise_texture", "title": "Noise Texture", "pos": [120, 40], "params": {"scale": 8.0, "detail": 4, "contrast": 1.4}})
+	nodes.append({"id": "ramp_1", "type": "color_ramp", "title": "Color Ramp", "pos": [300, 40], "params": {"color_a": "#10141C", "color_b": "#E4EAF0", "pos_a": 0.2, "pos_b": 0.8}})
+	graph["nodes"] = nodes
+	var links: Array = graph.get("links", [])
+	links.append({"from": "noise_1", "from_port": "Fac", "to": "ramp_1", "to_port": "Fac"})
+	links.append({"from": "ramp_1", "from_port": "Color", "to": "bsdf_1", "to_port": "Base Color"})
+	graph["links"] = links
+	ms.update_material(mid, {"node_graph": graph, "roughness": 0.18, "clearcoat": 0.6})
+	var mat_proc: Material = ms.viewport_material_for(mid)
+	_check(mat_proc is ShaderMaterial, "procedural node graph compiles to live ShaderMaterial")
+
+	var Exchange = preload("res://src/core/material_exchange.gd")
+	var glb_path := _tmp_dir.path_join("marble.glb")
+	var mtlx_path := _tmp_dir.path_join("marble.mtlx")
+	var kmat_path := _tmp_dir.path_join("marble.kmat")
+	_check(bool(Exchange.export_material(ms, mid, glb_path).get("ok", false)), "GLB material sphere exports")
+	_check(bool(Exchange.export_material(ms, mid, mtlx_path).get("ok", false)), "MaterialX .mtlx exports")
+	_check(bool(Exchange.export_material(ms, mid, kmat_path).get("ok", false)), "Kinema .kmat node material exports")
+	_check(bool(Exchange.import_material(ms, glb_path, _project_dir).get("ok", false)), "GLB material imports back")
+	_check(bool(Exchange.import_material(ms, mtlx_path, _project_dir).get("ok", false)), "MaterialX .mtlx imports back")
+	var kmat_res: Dictionary = Exchange.import_material(ms, kmat_path, _project_dir)
+	_check(bool(kmat_res.get("ok", false)), "Kinema .kmat node material imports back")
+	var restored_id := str(kmat_res.get("material_id", ""))
+	if restored_id != "":
+		_check(ms.viewport_material_for(restored_id) is ShaderMaterial,
+			"imported .kmat restores procedural node graph compilation")
+	doc.queue_free()
+
+
+func _test_shader_and_blend_import() -> void:
+	print("MATERIALS STEP: godot shader, tres, visual shader, glsl & blend import")
+	var doc := DocumentScript.new()
+	add_child(doc)
+	doc.new_project("Shader Import Test")
+	doc.project_dir = _project_dir
+	var ms = doc.material_system
+	var Exchange = preload("res://src/core/material_exchange.gd")
+
+	# 1. .gdshader + #include .gdshaderinc + uniform parsing & live editing
+	var inc_path := _tmp_dir.path_join("rim_helper.gdshaderinc")
+	var f_inc := FileAccess.open(inc_path, FileAccess.WRITE)
+	f_inc.store_string("float kinema_rim(vec3 n, vec3 v, float p) { return pow(1.0 - clamp(dot(n, v), 0.0, 1.0), p); }\n")
+	f_inc.close()
+
+	var sh_path := _tmp_dir.path_join("neon_rim.gdshader")
+	var f_sh := FileAccess.open(sh_path, FileAccess.WRITE)
+	f_sh.store_string("""shader_type spatial;
+#include "rim_helper.gdshaderinc"
+uniform vec4 rim_color : source_color = vec4(0.2, 0.8, 1.0, 1.0);
+uniform float rim_power : hint_range(0.5, 8.0) = 3.0;
+uniform bool active = true;
+void fragment() {
+	float r = active ? kinema_rim(NORMAL, VIEW, rim_power) : 0.0;
+	ALBEDO = rim_color.rgb * r;
+}
+""")
+	f_sh.close()
+
+	var sh_res: Dictionary = Exchange.import_material(ms, sh_path, _project_dir)
+	_check(bool(sh_res.get("ok", false)), ".gdshader with #include imports")
+	var sh_id := str(sh_res.get("material_id", ""))
+	var sh_rec: Dictionary = ms.get_material(sh_id)
+	_check(str(sh_rec.get("custom_shader_code", "")).contains("kinema_rim("), "#include .gdshaderinc is resolved cleanly")
+	_check(Array(sh_rec.get("custom_shader_meta", [])).size() == 3, ".gdshader uniform metadata extracts color, float and bool")
+	var sh_mat: Material = ms.viewport_material_for(sh_id)
+	_check(sh_mat is ShaderMaterial, "imported .gdshader builds live ShaderMaterial")
+	if sh_mat is ShaderMaterial:
+		var sm := sh_mat as ShaderMaterial
+		_check(is_equal_approx(float(sm.get_shader_parameter("rim_power")), 3.0), "ShaderMaterial applies default uniform values")
+		_check(bool(sm.get_shader_parameter("active")), "ShaderMaterial applies bool uniform")
+
+	var out_gd := _tmp_dir.path_join("exported.gdshader")
+	_check(bool(Exchange.export_material(ms, sh_id, out_gd).get("ok", false)), ".gdshader export succeeds")
+
+	# 2. Legacy Godot 3 .shader migration
+	var legacy_path := _tmp_dir.path_join("legacy.shader")
+	var f_leg := FileAccess.open(legacy_path, FileAccess.WRITE)
+	f_leg.store_string("shader_type spatial;\nuniform vec4 tint : hint_albedo = vec4(1.0);\nvoid fragment() { ALBEDO = tint.rgb; }\n")
+	f_leg.close()
+	var leg_res: Dictionary = Exchange.import_material(ms, legacy_path, _project_dir)
+	_check(bool(leg_res.get("ok", false)), "legacy Godot 3 .shader migrates cleanly")
+	var leg_code := str(ms.get_material(str(leg_res.get("material_id", ""))).get("custom_shader_code", ""))
+	_check(leg_code.contains("source_color"), "hint_albedo upgrades to source_color")
+
+	# 3. Godot native .tres (StandardMaterial3D, Shader, ShaderMaterial, VisualShader)
+	var std_mat := StandardMaterial3D.new()
+	std_mat.resource_name = "GoldTres"
+	std_mat.albedo_color = Color(0.95, 0.78, 0.25)
+	std_mat.metallic = 1.0
+	std_mat.roughness = 0.22
+	var std_tres := _tmp_dir.path_join("gold.tres")
+	ResourceSaver.save(std_mat, std_tres)
+	var std_res: Dictionary = Exchange.import_material(ms, std_tres, _project_dir)
+	_check(bool(std_res.get("ok", false)), "StandardMaterial3D .tres imports")
+
+	var vs := VisualShader.new()
+	vs.set_mode(Shader.MODE_SPATIAL)
+	var cp := VisualShaderNodeColorParameter.new()
+	cp.parameter_name = "tint"
+	cp.default_value_enabled = true
+	cp.default_value = Color(0.3, 0.7, 0.9, 1.0)
+	vs.add_node(VisualShader.TYPE_FRAGMENT, cp, Vector2(0, 0), 2)
+	vs.connect_nodes(VisualShader.TYPE_FRAGMENT, 2, 0, 0, 0)
+	var vs_tres := _tmp_dir.path_join("vs_tint.tres")
+	ResourceSaver.save(vs, vs_tres)
+	var vs_res: Dictionary = Exchange.import_material(ms, vs_tres, _project_dir)
+	_check(bool(vs_res.get("ok", false)), "VisualShader .tres imports natively")
+	var vs_id := str(vs_res.get("material_id", ""))
+	_check(str(ms.get_material(vs_id).get("custom_shader_res", "")) != "", "VisualShader .tres saves into project shaders/")
+	_check(ms.viewport_material_for(vs_id) is ShaderMaterial, "VisualShader .tres compiles to ShaderMaterial")
+
+	# 4. GLSL / Shadertoy fragment wrapper
+	var glsl_path := _tmp_dir.path_join("plasma.glsl")
+	var f_gl := FileAccess.open(glsl_path, FileAccess.WRITE)
+	f_gl.store_string("void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(fragCoord.x * 0.001, 0.5, 0.8, 1.0); }\n")
+	f_gl.close()
+	var gl_res: Dictionary = Exchange.import_material(ms, glsl_path, _project_dir)
+	_check(bool(gl_res.get("ok", false)), "Shadertoy .glsl adapts to Godot spatial shader")
+
+	# 5. Synthetic minimal uncompressed .blend SDNA Material test
+	var blend_path := _tmp_dir.path_join("cube_mat.blend")
+	_write_minimal_blend(blend_path, "CopperBlend", Color(0.85, 0.45, 0.25, 1.0), 0.25, 0.9)
+	var bl_res: Dictionary = Exchange.import_material(ms, blend_path, _project_dir)
+	_check(bool(bl_res.get("ok", false)), "Blender .blend binary Material SDNA imports")
+	if bool(bl_res.get("ok", false)):
+		var b_rec: Dictionary = ms.get_material(str(bl_res.get("material_id", "")))
+		_check(str(b_rec.get("name", "")) == "CopperBlend", ".blend strips MA prefix from material name")
+		_check(_approx(float(b_rec.get("metallic", 0.0)), 0.9, 0.02), ".blend preserves metallic")
+		_check(_approx(float(b_rec.get("roughness", 0.0)), 0.25, 0.02), ".blend preserves roughness")
+
+	doc.queue_free()
+
+
+func _write_minimal_blend(path: String, mat_name: String, col: Color, rough: float, metal: float) -> void:
+	var spb := StreamPeerBuffer.new()
+	spb.big_endian = false
+	# Header: BLENDER_v306
+	spb.put_data("BLENDER_v306".to_ascii_buffer())
+
+	# Material struct data (ID.name[66], r,g,b,a, roughness, metallic, spec, use_nodes(int), nodetree(uint32))
+	var ma := StreamPeerBuffer.new()
+	ma.big_endian = false
+	var id_buf := PackedByteArray()
+	id_buf.resize(66)
+	var full_name := ("MA" + mat_name).to_ascii_buffer()
+	for i in range(mini(full_name.size(), 65)):
+		id_buf[i] = full_name[i]
+	ma.put_data(id_buf)
+	ma.put_float(col.r)
+	ma.put_float(col.g)
+	ma.put_float(col.b)
+	ma.put_float(col.a)
+	ma.put_float(rough)
+	ma.put_float(metal)
+	ma.put_float(0.5)
+	ma.put_32(0)
+	ma.put_u32(0)
+	while ma.data_array.size() % 4 != 0:
+		ma.put_u8(0)
+
+	# BHead4 for MA block (sdna_nr = 1 -> Material)
+	spb.put_data(PackedByteArray([77, 65, 0, 0]))
+	spb.put_32(ma.data_array.size())
+	spb.put_u32(0x1000)
+	spb.put_32(1)
+	spb.put_32(1)
+	spb.put_data(ma.data_array)
+
+	# DNA1 block: ID (0) and Material (1)
+	var dna := StreamPeerBuffer.new()
+	dna.big_endian = false
+	dna.put_data("SDNA".to_ascii_buffer())
+	dna.put_data("NAME".to_ascii_buffer())
+	var fnames := ["name[66]", "id", "r", "g", "b", "a", "roughness", "metallic", "spec", "use_nodes", "*nodetree"]
+	dna.put_32(fnames.size())
+	for n in fnames:
+		dna.put_data(str(n).to_ascii_buffer())
+		dna.put_u8(0)
+	while dna.data_array.size() % 4 != 0:
+		dna.put_u8(0)
+	dna.put_data("TYPE".to_ascii_buffer())
+	var types := ["char", "float", "int", "void", "ID", "Material"]
+	dna.put_32(types.size())
+	for t in types:
+		dna.put_data(str(t).to_ascii_buffer())
+		dna.put_u8(0)
+	while dna.data_array.size() % 4 != 0:
+		dna.put_u8(0)
+	dna.put_data("TLEN".to_ascii_buffer())
+	var tlens := [1, 4, 4, 0, 66, 102]
+	for l in tlens:
+		dna.put_u16(l)
+	while dna.data_array.size() % 4 != 0:
+		dna.put_u8(0)
+	dna.put_data("STRC".to_ascii_buffer())
+	dna.put_32(2)
+	# Struct 0: ID (type 4, 1 field: name[66] -> char(0), name(0))
+	dna.put_u16(4)
+	dna.put_u16(1)
+	dna.put_u16(0)
+	dna.put_u16(0)
+	# Struct 1: Material (type 5, 10 fields: id + 9 fields)
+	dna.put_u16(5)
+	dna.put_u16(10)
+	dna.put_u16(4); dna.put_u16(1) # ID id
+	dna.put_u16(1); dna.put_u16(2) # float r
+	dna.put_u16(1); dna.put_u16(3) # float g
+	dna.put_u16(1); dna.put_u16(4) # float b
+	dna.put_u16(1); dna.put_u16(5) # float a
+	dna.put_u16(1); dna.put_u16(6) # float roughness
+	dna.put_u16(1); dna.put_u16(7) # float metallic
+	dna.put_u16(1); dna.put_u16(8) # float spec
+	dna.put_u16(2); dna.put_u16(9) # int use_nodes
+	dna.put_u16(3); dna.put_u16(10) # void *nodetree
+	while dna.data_array.size() % 4 != 0:
+		dna.put_u8(0)
+
+	spb.put_data("DNA1".to_ascii_buffer())
+	spb.put_32(dna.data_array.size())
+	spb.put_u32(0)
+	spb.put_32(0)
+	spb.put_32(1)
+	spb.put_data(dna.data_array)
+
+	spb.put_data("ENDB".to_ascii_buffer())
+	spb.put_32(0)
+	spb.put_u32(0)
+	spb.put_32(0)
+	spb.put_32(0)
+
+	var wf := FileAccess.open(path, FileAccess.WRITE)
+	wf.store_buffer(spb.data_array)
+	wf.close()

@@ -59,6 +59,7 @@ func _ready() -> void:
 	await _test_frustum()
 	await _test_directional_light()
 	await _test_omni_light()
+	await _test_spot_area_and_text_objects()
 	await _test_picking()
 	await _test_inspector_action()
 	await _test_look_through()
@@ -378,7 +379,7 @@ func _test_directional_light() -> void:
 	_check(_v_near(hit.get("point", Vector3.ZERO), Vector3(0.0, 0.0, 2.0), SHORT_EPS), "the document light endpoint is the analytic ground point")
 	_check(_v_near(_view.arrow_endpoint(_light_id), hit.get("point", Vector3.ZERO), 0.02), "the arrow endpoint uses the ground-hit helper")
 	var segments: Array = _view.light_arrow_segments(_light_id)
-	_check(segments.size() >= 15, "the sun helper includes a disk, spokes, a shaft, an arrowhead and dashed ground segments")
+	_check(segments.size() >= 6, "the sun helper includes a disk ring, shaft, arrowhead and ground cross")
 	var origin_screen: Vector2 = _view.world_to_screen(node.global_position)
 	var hit_screen: Vector2 = _view.world_to_screen(hit.get("point", Vector3.ZERO))
 	var shaft := _find_segment(segments, origin_screen, hit_screen, 1.5)
@@ -428,6 +429,39 @@ func _test_omni_light() -> void:
 	_check(not _view.footprint_visible(_omni_id), "the footprint hides when the range sphere is fully below the ground plane")
 	_check(_view.footprint_segments(_omni_id).is_empty(), "no footprint geometry is drawn for a fully buried sphere")
 	_doc.set_object_transform(_omni_id, saved, node.quaternion, node.scale, false)
+
+
+func _test_spot_area_and_text_objects() -> void:
+	print("OBJECT VISUALS STEP: spot, area lights, text & 3D text")
+	var spot_id: String = _doc.add_light("spot", Vector3(1.0, 3.0, 1.0))
+	var spot_node: Node3D = _doc.nodes.get(spot_id)
+	_check(spot_node != null and spot_node.get_node_or_null("Light") is SpotLight3D, "spot light spawns SpotLight3D")
+	_check(not _view.spot_helper_segments(spot_id).is_empty(), "spot light generates cone helper segments")
+
+	var area_id: String = _doc.add_light("area", Vector3(-1.0, 3.0, 1.0))
+	var area_node: Node3D = _doc.nodes.get(area_id)
+	_check(area_node != null and area_node.get_node_or_null("Light") is SpotLight3D, "area softbox spawns soft wide SpotLight3D")
+	_check(not _view.area_helper_segments(area_id).is_empty(), "area light generates panel helper segments")
+
+	var t3d_id: String = _doc.add_text(true, Vector3(0.0, 1.0, 0.0))
+	var t3d_node: Node3D = _doc.nodes.get(t3d_id)
+	var t3d_mi := t3d_node.get_node_or_null("Mesh") as MeshInstance3D if t3d_node != null else null
+	_check(t3d_mi != null and t3d_mi.mesh is TextMesh, "3D Text spawns MeshInstance3D with TextMesh")
+	_doc.set_text_property(t3d_id, "text_content", "Hello 3D")
+	_doc.set_text_property(t3d_id, "text_depth", 0.25)
+	_check(t3d_mi != null and (t3d_mi.mesh as TextMesh).text == "Hello 3D" and _near((t3d_mi.mesh as TextMesh).depth, 0.25), "3D Text updates content and depth")
+
+	var txt_id: String = _doc.add_text(false, Vector3(0.0, 2.0, 0.0))
+	var txt_node: Node3D = _doc.nodes.get(txt_id)
+	var txt_lbl := txt_node.get_node_or_null("Label") as Label3D if txt_node != null else null
+	_check(txt_lbl != null, "Text spawns Label3D")
+	_doc.set_text_property(txt_id, "text_content", "Caption")
+	_doc.set_text_property(txt_id, "text_billboard", 1)
+	_check(txt_lbl != null and txt_lbl.text == "Caption" and txt_lbl.billboard == BaseMaterial3D.BILLBOARD_ENABLED, "Text updates content and billboard")
+
+	for tmp_id in [spot_id, area_id, t3d_id, txt_id]:
+		_doc.delete_object(tmp_id)
+	await _refresh()
 	await _refresh()
 
 
@@ -632,8 +666,9 @@ func _test_look_through() -> void:
 	_editor.set_workspace("rig")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var pose_button: Button = _editor._context_bar.action_button("pose")
-	var add_bone: Button = _editor._context_bar.action_button("rig_add")
+	var rig_strip: Control = _editor.call("contextual_strip")
+	var pose_button: Button = rig_strip.call("action_button", "pose") if rig_strip != null else null
+	var add_bone: Button = rig_strip.call("action_button", "rig_add") if rig_strip != null else null
 	_check(pose_button != null and pose_button.is_visible_in_tree(),
 		"the Pose control is reachable on the Rig workspace before look-through")
 	_check(add_bone != null and add_bone.is_visible_in_tree(),
@@ -672,7 +707,7 @@ func _test_look_through() -> void:
 	_check(not _view._gizmo.visible, "the transform gizmo hides in look-through")
 	if _has(_view, "editing_chrome_visible"):
 		_check(not _view.editing_chrome_visible(), "selection and editing chrome are suppressed in look-through")
-	_check(not _editor._context_bar.visible, "the context row hides in look-through")
+	_check(not _editor._context_bar.visible and (rig_strip == null or not rig_strip.is_visible_in_tree()), "the context tools hide in look-through")
 	_check(_editor._workspace_bar.workspace_chip().text.begins_with("Camera:"),
 		"the top bar chip names the camera in look-through")
 	_check(_editor._workspace_bar.action_button("exit_camera").visible,
@@ -689,8 +724,8 @@ func _test_look_through() -> void:
 		"the Scene timeline keeps its state in look-through")
 	_check(video_overlay != null and not video_overlay.visible, "the rotoscope hides in look-through")
 	_check(rig_overlay != null and not rig_overlay.is_enabled(), "the rig overlay disables in look-through")
-	_check(not pose_button.is_visible_in_tree(), "Pose is not reachable on the clean look-through view")
-	_check(not add_bone.is_visible_in_tree(), "Add bone is not reachable in look-through")
+	_check(rig_strip == null or not rig_strip.is_visible_in_tree() or rig_strip.call("action_button", "pose") == null, "Pose is not reachable on the clean look-through view")
+	_check(rig_strip == null or not rig_strip.is_visible_in_tree() or rig_strip.call("action_button", "rig_add") == null, "Add bone is not reachable in look-through")
 
 	# Orbit and pan gestures are ignored, and _process must not overwrite the
 	# copied camera with the orbit target.
@@ -732,7 +767,7 @@ func _test_look_through() -> void:
 	_check(_view._nav_gizmo.visible == saved_nav, "exiting restores the navigation gizmo")
 	_check(video_overlay != null and video_overlay.visible, "exiting restores the rotoscope")
 	_check(rig_overlay != null and rig_overlay.is_enabled(), "exiting restores the rig overlay")
-	_check(_editor._context_bar.visible, "exiting restores the context row")
+	_check(rig_strip != null and rig_strip.is_visible_in_tree(), "exiting restores the Rig contextual strip")
 	_check(_editor._transport_bar.visible == transport_visible, "exiting restores the transport")
 	_check(_editor._workspace_panel.mode() == _editor._workspace_panel.Mode.HIDDEN,
 		"exiting keeps the overlay host hidden")
@@ -743,7 +778,9 @@ func _test_look_through() -> void:
 		"exiting leaves the Scene timeline state alone")
 	_check(not _editor._workspace_bar.workspace_chip().visible,
 		"exiting hides the camera chip")
-	_check(pose_button.is_visible_in_tree() and add_bone.is_visible_in_tree(),
+	pose_button = rig_strip.call("action_button", "pose") if rig_strip != null else null
+	add_bone = rig_strip.call("action_button", "rig_add") if rig_strip != null else null
+	_check(pose_button != null and pose_button.is_visible_in_tree() and add_bone != null and add_bone.is_visible_in_tree(),
 		"exiting makes the Rig controls reachable again")
 	if exit_button != null:
 		_check(not exit_button.visible, "the Exit camera control hides when look-through ends")

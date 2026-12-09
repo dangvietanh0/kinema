@@ -1673,6 +1673,35 @@ func _test_imported_glb_skeleton() -> void:
 		"the reloaded rig resolves its nested skeleton")
 	_check(node2 != null and node2.get_node_or_null("Model/Skeleton3D") is Skeleton3D,
 		"the reloaded import keeps the nested skeleton")
+
+	# Also verify articulated hierarchical Node3D joints without a skin get a joint_proxy rig
+	var joint_glb := _tmp_dir.path_join("models/robot_joints.glb")
+	var jr := Node3D.new()
+	jr.name = "RobotRoot"
+	var torso := MeshInstance3D.new()
+	torso.name = "Torso"
+	torso.mesh = BoxMesh.new()
+	torso.position = Vector3(0, 1.0, 0)
+	jr.add_child(torso)
+	var arm := MeshInstance3D.new()
+	arm.name = "UpperArm"
+	arm.mesh = BoxMesh.new()
+	arm.position = Vector3(0.6, 0.4, 0)
+	torso.add_child(arm)
+	var hand := MeshInstance3D.new()
+	hand.name = "Hand"
+	hand.mesh = BoxMesh.new()
+	hand.position = Vector3(0.5, 0.0, 0)
+	arm.add_child(hand)
+	var j_state := GLTFState.new()
+	var j_gltf := GLTFDocument.new()
+	if j_gltf.append_from_scene(jr, j_state) == OK and j_gltf.write_to_filesystem(j_state, joint_glb) == OK:
+		var jid: String = doc.add_imported("models/robot_joints.glb", "Robot")
+		var jrig: Dictionary = rs.get_rig(jid)
+		_check(not jrig.is_empty() and bool(jrig.get("joint_proxy", false)), "articulated glTF hierarchy without skin creates a joint_proxy rig")
+		_check(rs.skeleton_for_object(jid) != null and (jrig.get("bones", []) as Array).size() >= 3, "joint_proxy exposes all joint bones")
+	jr.free()
+
 	doc.queue_free()
 	doc2.queue_free()
 
@@ -1885,33 +1914,18 @@ func _find_mesh_instance(node: Node) -> MeshInstance3D:
 # -------------------------------------------------------------------------
 
 func _test_fbx_and_adoption() -> void:
-	print("RIG STEP: FBX and adoption notice")
-	var copy: Dictionary = EditorAppScript.fbx_conversion_copy()
-	_check(str(copy.get("title", "")) == "FBX needs a conversion", "the FBX sheet title is exact")
-	_check(str(copy.get("body", "")) == "Godot's FBX importer only exists in the editor, so it cannot run on Android. Convert the model to glTF 2.0 first.", "the FBX sheet body is exact")
-	var steps: Array = copy.get("steps", [])
-	_check(steps == [
-		"Open the model in Blender.",
-		"File → Export → glTF 2.0.",
-		"Choose glTF Binary (.glb).",
-		"Import the .glb in Kinema.",
-	], "the FBX sheet lists the four conversion steps")
-	var actions: Array = copy.get("actions", [])
-	_check(actions.size() == 2, "the FBX sheet has two actions")
-	if actions.size() == 2:
-		_check(str((actions[0] as Dictionary).get("text", "")) == "Choose another file" and bool((actions[0] as Dictionary).get("primary", false)), "Choose another file is the primary FBX action")
-		_check(str((actions[1] as Dictionary).get("text", "")) == "Cancel" and not bool((actions[1] as Dictionary).get("primary", true)), "Cancel closes the FBX sheet")
-
+	print("RIG STEP: FBX (ufbx) and adoption notice")
 	var filters: PackedStringArray = EditorAppScript.model_picker_filters()
 	var joined := " ".join(filters)
-	_check(joined.contains("*.fbx"), "the model picker offers .fbx for the conversion sheet")
+	_check(joined.contains("*.fbx"), "the model picker offers .fbx for runtime ufbx import")
+	_check(joined.contains("*.tscn"), "the model picker offers .tscn for Godot native scene import")
 	_check(joined.contains("*.glb") and joined.contains("*.gltf") and joined.contains("*.obj"), "the model picker keeps glTF and OBJ")
 
-	var fbx_path := _tmp_dir.path_join("x.fbx")
-	_write_bytes(fbx_path, "Kaydara FBX Binary  \n".to_utf8_buffer())
-	var fbx: Dictionary = Store.import_model(fbx_path, _tmp_dir, "Fbx")
-	_check(not bool(fbx.get("ok", true)), "Store.import_model still refuses FBX")
-	_check(str(fbx.get("error", "")) == "FBX needs an editor-side importer that Godot only ships in the editor. Export the model as GLB or OBJ instead.", "the FBX refusal keeps its existing reason")
+	var bad_fbx_path := _tmp_dir.path_join("corrupt.fbx")
+	_write_bytes(bad_fbx_path, "Kaydara FBX Binary  \n".to_utf8_buffer())
+	var bad_fbx: Dictionary = Store.import_model(bad_fbx_path, _tmp_dir, "BadFbx")
+	_check(not bool(bad_fbx.get("ok", true)), "Store.import_model rejects corrupt FBX files cleanly")
+	_check(str(bad_fbx.get("error", "")) != "", "a corrupt FBX returns a clear parse error")
 
 	_check(EditorAppScript.rig_adopted_toast(7) == "Skeleton detected · 7 bones · Pose mode is ready.", "the adoption toast copy is exact")
 
@@ -2267,8 +2281,9 @@ func _test_rig_toolbar() -> void:
 	_check(editor.workspace() == "scene" and editor._rig_float.visible,
 		"legacy Rig opens the float over the Scene workspace")
 
-	var pose_button: Button = editor._context_bar.action_button("pose")
-	var edit_button: Button = editor._context_bar.action_button("edit")
+	var rig_strip: Control = editor.call("contextual_strip")
+	var pose_button: Button = rig_strip.call("action_button", "pose") if rig_strip != null else null
+	var edit_button: Button = rig_strip.call("action_button", "edit") if rig_strip != null else null
 	_check(pose_button != null and edit_button != null,
 		"the context row has Pose and Edit segments")
 	if pose_button != null and edit_button != null:
@@ -2291,8 +2306,8 @@ func _test_rig_toolbar() -> void:
 			and not edit_button.has_theme_stylebox_override("normal"),
 			"Pose moves the rig-mode toggle fill back")
 
-	var rotate_button: Button = editor._context_bar.action_button("rig_rotate")
-	var move_button: Button = editor._context_bar.action_button("rig_move")
+	var rotate_button: Button = rig_strip.call("action_button", "rig_rotate") if rig_strip != null else null
+	var move_button: Button = rig_strip.call("action_button", "rig_move") if rig_strip != null else null
 	_check(rotate_button != null and move_button != null,
 		"the context row has Rotate and Move transform modes")
 	if rotate_button != null and move_button != null:
@@ -2309,7 +2324,7 @@ func _test_rig_toolbar() -> void:
 		_check(editor._rig_overlay.transform_mode() == "rotate",
 			"Rotate switches the overlay transform mode back")
 
-	var axis_button: Button = editor._context_bar.action_button("rig_axis")
+	var axis_button: Button = rig_strip.call("action_button", "rig_axis") if rig_strip != null else null
 	_check(axis_button != null, "the context row has the axis control")
 	if axis_button != null:
 		_check(editor._rig_overlay.transform_mode() == "rotate",
@@ -2337,8 +2352,8 @@ func _test_rig_toolbar() -> void:
 		_check(editor._rig_overlay.axis_mode() == "free" and axis_button.text == "Free",
 			"Free restores the free rotation axis")
 
-	var add_button: Button = editor._context_bar.action_button("rig_add")
-	var done_button: Button = editor._context_bar.action_button("rig_done")
+	var add_button: Button = rig_strip.call("action_button", "rig_add") if rig_strip != null else null
+	var done_button: Button = rig_strip.call("action_button", "rig_done") if rig_strip != null else null
 	_check(add_button != null and done_button != null,
 		"the context row has Add bone and Done")
 	if add_button != null:
@@ -2398,6 +2413,7 @@ func _test_rig_toolbar() -> void:
 func _test_rig_float() -> void:
 	print("RIG STEP: rig float, geometry, persistence, back, reset layout, imported guard")
 	var original_window := get_window().size
+	Prefs.clear_value("display.layout")
 	Prefs.clear_value("ui.rig_float.rect")
 	Prefs.clear_value("ui.render_float.rect")
 	Prefs.clear_value("ui.rig_float.expanded")
@@ -2429,20 +2445,21 @@ func _test_rig_float() -> void:
 	editor.set_workspace("scene")
 	editor.open_rig_float()
 	await get_tree().process_frame
+	var rig_strip: Control = editor.call("contextual_strip")
 	_check(editor._rig_float.visible, "the Rig float opens")
-	_check(editor._context_bar.visible_action_ids().has("pose"),
-		"the context bar switches to Rig actions")
+	_check(rig_strip != null and rig_strip.call("visible_action_ids").has("pose"),
+		"the contextual strip switches to Rig actions")
 	_check(not editor._render_float.visible, "opening Rig closes Render")
 	editor._rig_float.set_expanded(false)
 	await get_tree().process_frame
 	_check(not editor._rig_float.expanded() and editor._rig_float.size.y <= 44.5,
 		"collapsing the float keeps its 44 dp header")
-	_check(editor._context_bar.visible_action_ids().has("pose"),
+	_check(rig_strip != null and rig_strip.call("visible_action_ids").has("pose"),
 		"collapsing the float keeps Rig actions until closed")
 	editor.close_rig_float()
 	await get_tree().process_frame
 	_check(editor.workspace() == "scene", "closing the Rig float stays in Scene")
-	_check(not editor._context_bar.visible_action_ids().has("pose"),
+	_check(rig_strip != null and not rig_strip.call("visible_action_ids").has("pose"),
 		"closing the Rig float returns to Scene actions")
 
 	editor.open_rig_float()
@@ -2566,6 +2583,7 @@ func _test_rig_float() -> void:
 		await get_tree().process_frame
 	editor = main._editor
 	doc = editor.doc
+	rig_strip = editor.call("contextual_strip")
 	editor.open_rig_float()
 	await get_tree().process_frame
 	_check(absf(editor._rig_float.size.x - 410.0) <= 1.0 and absf(editor._rig_float.size.y - 330.0) <= 1.0,
@@ -2583,7 +2601,7 @@ func _test_rig_float() -> void:
 		skel_node.free()
 	editor._sync_context_state()
 	await get_tree().process_frame
-	var edit_btn: Button = editor._context_bar.action_button("edit")
+	var edit_btn: Button = rig_strip.call("action_button", "edit") if rig_strip != null else null
 	_check(edit_btn != null and edit_btn.disabled,
 		"imported rig without runtime Skeleton3D disables Edit")
 	_check(edit_btn != null and edit_btn.tooltip_text == "Imported skeleton: rest editing is locked.",

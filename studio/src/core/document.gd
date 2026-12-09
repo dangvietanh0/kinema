@@ -8,6 +8,7 @@ extends Node3D
 
 signal scene_changed
 signal selection_changed(id: String)
+signal multi_selection_changed(ids: PackedStringArray)
 signal object_changed(id: String)
 ## Emitted when only the transform of an object changed. Listeners that need
 ## live values (preview, inspector values, gizmo) use this; listeners that
@@ -31,6 +32,8 @@ signal graph_library_changed
 ## Emitted when the selected import part changes. An empty id/path pair means
 ## the part highlight was cleared; the import root stays selected either way.
 signal part_selection_changed(object_id: String, part_path: String)
+## Emitted when the document's sky HDRI or atmosphere parameters change.
+signal sky_changed
 
 const CHANNELS := ["position", "rotation", "scale"]
 const CHANNEL_LABELS := {
@@ -49,6 +52,11 @@ const AnimationSystemScript = preload("res://src/core/animation_system.gd")
 const MediaSystemScript = preload("res://src/core/media_system.gd")
 const RigSystemScript = preload("res://src/core/rig_system.gd")
 const MaterialSystemScript = preload("res://src/core/material_system.gd")
+const PhysicsSystemScript = preload("res://src/core/physics_system.gd")
+const ParticleSystemScript = preload("res://src/core/particle_system.gd")
+const ClothSystemScript = preload("res://src/core/cloth_system.gd")
+const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
+const VideoCompositorScript = preload("res://src/core/video_compositor.gd")
 const TRACK_TYPES := {
 	"position": Animation.TYPE_POSITION_3D,
 	"rotation": Animation.TYPE_ROTATION_3D,
@@ -70,7 +78,12 @@ var loop := true
 var interpolation := "linear"
 var autokey := false
 var snap := true
+var sky_mode := "studio" # "studio" | "hdri"
+var sky_hdri_path := ""
+var sky_hdri_exposure := 1.0
+var sky_hdri_rotation := 0.0
 var selected_id := ""
+var selected_ids: Array[String] = []
 ## The selected part belongs to the selected import root; the inspector still
 ## edits the root transform.
 var selected_part_object_id := ""
@@ -87,6 +100,10 @@ var animation_system
 var media_system
 var rig_system
 var material_system
+var physics_system
+var particle_system
+var cloth_system
+var compositor
 
 var _dirty := false
 var _edit_snapshot: Dictionary = {}
@@ -115,6 +132,13 @@ func _init() -> void:
 	rig_system.setup(self)
 	material_system = MaterialSystemScript.new()
 	material_system.setup(self)
+	physics_system = PhysicsSystemScript.new()
+	physics_system.setup(self)
+	particle_system = ParticleSystemScript.new()
+	particle_system.setup(self)
+	cloth_system = ClothSystemScript.new()
+	cloth_system.setup(self)
+	compositor = VideoCompositorScript.new()
 	imported_scene_ready.connect(animation_system.on_imported_scene)
 	imported_scene_ready.connect(rig_system.adopt_imported_skeleton)
 	imported_scene_ready.connect(_on_imported_scene_materials)
@@ -138,19 +162,40 @@ func _process(delta: float) -> void:
 		elif absf(current_time - _last_emitted_time) > 0.0005:
 			_last_emitted_time = current_time
 			playback_changed.emit(current_time, true)
+		# Particle and cloth systems follow the sequence clock in clip mode so a
+		# frame rendered at sequence time T matches the same seek. The clip-local
+		# time would restart the simulation on every clip boundary.
+		if particle_system != null:
+			particle_system.evaluate_all(animation_system.sequence_time())
+		if cloth_system != null:
+			cloth_system.evaluate_all(animation_system.sequence_time())
 		rig_system.advance(delta)
 		media_system.advance(delta)
 		return
 	if is_playing:
 		if anim_player.is_playing():
 			current_time = anim_player.current_animation_position
+			_apply_curve_overrides(current_time)
 			if absf(current_time - _last_emitted_time) > 0.0005:
 				_last_emitted_time = current_time
 				playback_changed.emit(current_time, true)
 		else:
 			is_playing = false
 			current_time = clampf(anim_player.current_animation_position, 0.0, duration)
+			_apply_curve_overrides(current_time)
 			playback_changed.emit(current_time, false)
+	if physics_system != null and physics_system.is_simulating():
+		physics_system.advance(delta)
+	if particle_system != null:
+		var p_time: float = current_time
+		if physics_system != null and physics_system.is_simulating():
+			p_time += physics_system.simulation_time()
+		particle_system.evaluate_all(p_time)
+	if cloth_system != null:
+		var c_time: float = current_time
+		if physics_system != null and physics_system.is_simulating():
+			c_time += physics_system.simulation_time()
+		cloth_system.evaluate_all(c_time)
 	animation_system.advance(delta)
 	rig_system.advance(delta)
 	media_system.advance(delta)
@@ -171,6 +216,7 @@ func _on_animation_finished(_anim_name: StringName) -> void:
 		return
 	is_playing = false
 	current_time = duration
+	_apply_curve_overrides(current_time)
 	playback_changed.emit(current_time, false)
 
 # -------------------------------------------------------------------------
@@ -187,9 +233,14 @@ func new_project(p_title: String = "Untitled", template: String = "blank") -> vo
 	interpolation = "linear"
 	autokey = false
 	snap = true
+	sky_mode = "studio"
+	sky_hdri_path = ""
+	sky_hdri_exposure = 1.0
+	sky_hdri_rotation = 0.0
 	_next_id = 1
 	objects.clear()
 	selected_id = ""
+	selected_ids.clear()
 	selected_part_object_id = ""
 	selected_part_path = ""
 	_clear_runtime()
@@ -238,6 +289,7 @@ func load_project(data: Dictionary, p_project_dir: String = "") -> bool:
 	dirty_changed.emit(false)
 	history_changed.emit()
 	scene_changed.emit()
+	sky_changed.emit()
 	selection_changed.emit(selected_id)
 	seek(current_time, true)
 	return true
@@ -266,6 +318,8 @@ func to_data() -> Dictionary:
 	var rig_data: Dictionary = rig_system.to_data() if rig_system != null else {}
 	var media_data: Dictionary = media_system.to_data() if media_system != null else {}
 	var material_data: Dictionary = material_system.to_data() if material_system != null else {}
+	var physics_data: Dictionary = physics_system.to_data() if physics_system != null else {}
+	var compositor_data: Dictionary = compositor.to_data() if compositor != null else {}
 	var clips: Array = anim_data.get("clips", [])
 	var data := {
 		"format": FORMAT_VERSION,
@@ -276,10 +330,23 @@ func to_data() -> Dictionary:
 		"interpolation": interpolation,
 		"current_time": current_time,
 		"selected_id": selected_id,
+		"selected_ids": selected_ids.duplicate(),
 		"selected_part_object_id": selected_part_object_id,
 		"selected_part_path": selected_part_path,
 		"autokey": autokey,
 		"snap": snap,
+		"sky": {
+			"mode": sky_mode,
+			"hdri_path": sky_hdri_path,
+			"hdri_exposure": sky_hdri_exposure,
+			"hdri_rotation": sky_hdri_rotation,
+		},
+		# Top-level mirrors keep older project readers and the atmosphere suite
+		# able to read the active sky without walking the nested block.
+		"sky_mode": sky_mode,
+		"sky_hdri_path": sky_hdri_path,
+		"sky_hdri_exposure": sky_hdri_exposure,
+		"sky_hdri_rotation": sky_hdri_rotation,
 		"objects": json_objects,
 		"clips": clips,
 		"layers": anim_data.get("layers", []),
@@ -288,6 +355,9 @@ func to_data() -> Dictionary:
 		"rigs": rig_data.get("rigs", []),
 		"media": media_data.get("media", {}),
 		"materials": material_data.get("materials", []),
+		"physics_world": physics_data.get("physics_world", {}),
+		"physics_joints": physics_data.get("physics_joints", []),
+		"compositor": compositor_data,
 	}
 	if anim_data.has("active_clip"):
 		data["active_clip"] = anim_data["active_clip"]
@@ -312,8 +382,31 @@ func _apply_data(data: Dictionary) -> void:
 	interpolation = str(data.get("interpolation", "linear"))
 	autokey = bool(data.get("autokey", false))
 	snap = bool(data.get("snap", true))
+	var sky_data: Variant = data.get("sky", {})
+	if sky_data is Dictionary:
+		var s: Dictionary = sky_data
+		sky_mode = str(s.get("mode", data.get("sky_mode", "studio")))
+		sky_hdri_path = str(s.get("hdri_path", data.get("sky_hdri_path", "")))
+		sky_hdri_exposure = clampf(float(s.get("hdri_exposure",
+			data.get("sky_hdri_exposure", 1.0))), 0.05, 8.0)
+		sky_hdri_rotation = float(s.get("hdri_rotation",
+			data.get("sky_hdri_rotation", 0.0)))
+	else:
+		sky_mode = str(data.get("sky_mode", "studio"))
+		sky_hdri_path = str(data.get("sky_hdri_path", ""))
+		sky_hdri_exposure = clampf(float(data.get("sky_hdri_exposure", 1.0)), 0.05, 8.0)
+		sky_hdri_rotation = float(data.get("sky_hdri_rotation", 0.0))
+	if sky_mode != "studio" and sky_mode != "procedural" and sky_mode != "hdri":
+		sky_mode = "studio"
 	current_time = clampf(float(data.get("current_time", 0.0)), 0.0, duration)
 	selected_id = str(data.get("selected_id", ""))
+	selected_ids.clear()
+	var raw_sel_ids: Variant = data.get("selected_ids", [])
+	if raw_sel_ids is Array:
+		for raw_sid in raw_sel_ids:
+			var sid := str(raw_sid)
+			if sid != "" and not selected_ids.has(sid):
+				selected_ids.append(sid)
 	selected_part_object_id = str(data.get("selected_part_object_id", ""))
 	selected_part_path = str(data.get("selected_part_path", ""))
 	_next_id = 1
@@ -333,6 +426,7 @@ func _apply_data(data: Dictionary) -> void:
 	_create_animation()
 	for obj in objects:
 		_spawn_object(obj)
+	_apply_object_hierarchy()
 
 	var anim_data: Dictionary = data.get("animation", {})
 	if not anim_data.is_empty():
@@ -341,6 +435,10 @@ func _apply_data(data: Dictionary) -> void:
 	animation_system.load_data(data, nodes)
 	rig_system.load_data(data, nodes)
 	media_system.load_data(data, project_dir)
+	if physics_system != null:
+		physics_system.load_data(data)
+	if compositor != null:
+		compositor.load_data(data.get("compositor", {}))
 	var active: Animation = animation_system.active_animation()
 	if active != null:
 		animation = active
@@ -359,11 +457,22 @@ func _object_to_json(obj: Dictionary) -> Dictionary:
 	copy["position"] = _value_to_json(obj.get("position", Vector3.ZERO))
 	copy["rotation"] = _value_to_json(obj.get("rotation", Quaternion.IDENTITY))
 	copy["scale"] = _value_to_json(obj.get("scale", Vector3.ONE))
+	if copy.has("physics"):
+		copy["physics"] = PhysicsSystemScript.physics_to_json(copy["physics"])
+	if str(copy.get("kind", "")) == "particle" and copy.has("particle"):
+		copy["particle"] = ParticleSystemScript.particle_to_json(copy["particle"])
+	if str(copy.get("kind", "")) == "cloth" and copy.has("cloth"):
+		copy["cloth"] = ClothSystemScript.cloth_to_json(copy["cloth"])
+	if str(copy.get("kind", "")) == "editable_mesh" and copy.has("editable_mesh"):
+		copy["editable_mesh"] = EditableMeshScript.to_json(copy["editable_mesh"])
+	if copy.has("part_transforms"):
+		copy["part_transforms"] = _part_transforms_to_json(copy["part_transforms"])
 	return copy
 
 func _normalize_object(raw: Dictionary) -> Dictionary:
 	var kind := str(raw.get("kind", "mesh"))
 	var obj := _base_object(str(raw.get("id", str(_next_id * 7))), str(raw.get("name", "Object")), kind)
+	obj["parent_id"] = str(raw.get("parent_id", ""))
 	obj["primitive"] = str(raw.get("primitive", "box"))
 	obj["visible"] = bool(raw.get("visible", true))
 	obj["position"] = _json_to_vec3(raw.get("position", [0, 0, 0]))
@@ -376,13 +485,37 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	obj["light_energy"] = float(raw.get("light_energy", 1.2))
 	obj["light_color"] = str(raw.get("light_color", "#F0F0F0"))
 	obj["light_range"] = float(raw.get("light_range", 8.0))
+	obj["light_attenuation"] = clampf(float(raw.get("light_attenuation", 2.0)), 0.25, 4.0)
+	obj["light_spot_angle"] = clampf(float(raw.get("light_spot_angle", 38.0)), 5.0, 85.0)
+	obj["light_spot_attenuation"] = clampf(float(raw.get("light_spot_attenuation", 1.2)), 0.1, 4.0)
+	obj["light_area_width"] = clampf(float(raw.get("light_area_width", 1.8)), 0.2, 8.0)
+	obj["light_area_height"] = clampf(float(raw.get("light_area_height", 1.2)), 0.2, 8.0)
 	obj["light_shadow"] = bool(raw.get("light_shadow", true))
+	obj["light_shadow_opacity"] = clampf(float(raw.get("light_shadow_opacity", 1.0)), 0.0, 1.0)
+	obj["light_volumetric"] = clampf(float(raw.get("light_volumetric", 1.5)), 0.0, 16.0)
+	obj["text_content"] = str(raw.get("text_content", "Kinema"))
+	obj["text_depth"] = clampf(float(raw.get("text_depth", 0.14)), 0.01, 1.5)
+	obj["text_size"] = clampf(float(raw.get("text_size", 0.48)), 0.1, 4.0)
+	obj["text_align"] = clampi(int(raw.get("text_align", 1)), 0, 2)
+	obj["text_billboard"] = clampi(int(raw.get("text_billboard", 0)), 0, 2)
+	obj["text_outline"] = clampi(int(raw.get("text_outline", 4)), 0, 24)
 	obj["camera_fov"] = float(raw.get("camera_fov", 45.0))
 	obj["model"] = str(raw.get("model", ""))
 	obj["part_visibility"] = _normalize_part_visibility(raw.get("part_visibility", {}))
+	obj["part_transforms"] = _normalize_part_transforms(raw.get("part_transforms", {}))
 	obj["material_id"] = str(raw.get("material_id", "")) if raw.get("material_id", "") is String else ""
 	obj["part_materials"] = _normalize_assignment_map(raw.get("part_materials", {}))
 	obj["part_surface_materials"] = _normalize_assignment_map(raw.get("part_surface_materials", {}))
+	if raw.has("physics"):
+		obj["physics"] = PhysicsSystemScript.normalize_physics(raw.get("physics", {}))
+	if kind == "particle":
+		obj["particle"] = ParticleSystemScript.normalize_particle(raw.get("particle", {}))
+	if kind == "cloth":
+		obj["cloth"] = ClothSystemScript.normalize_cloth(raw.get("cloth", {}))
+	if kind == "force_field":
+		obj["force_field"] = PhysicsSystemScript.normalize_force_field(raw.get("force_field", {}))
+	if kind == "editable_mesh":
+		obj["editable_mesh"] = EditableMeshScript.normalize(raw.get("editable_mesh", {}))
 	return obj
 
 
@@ -414,11 +547,49 @@ func _normalize_part_visibility(raw: Variant) -> Dictionary:
 	return result
 
 
+## Imported empty parts carry their own local transform overrides. The record
+## stays runtime-typed (Vector3/Quaternion) like every other object field;
+## `_object_to_json` is the one place that turns it into JSON arrays.
+func _normalize_part_transforms(raw: Variant) -> Dictionary:
+	var result := {}
+	if not (raw is Dictionary):
+		return result
+	for key in raw.keys():
+		if not (key is String):
+			continue
+		var value: Variant = raw[key]
+		if not (value is Dictionary):
+			continue
+		result[str(key)] = {
+			"position": _json_to_vec3(value.get("position", [0, 0, 0])),
+			"rotation": _json_to_quat(value.get("rotation", [0, 0, 0, 1])),
+			"scale": _json_to_vec3(value.get("scale", [1, 1, 1])),
+		}
+	return result
+
+
+func _part_transforms_to_json(raw: Variant) -> Dictionary:
+	var result := {}
+	if not (raw is Dictionary):
+		return result
+	for key in raw.keys():
+		var value: Variant = raw[key]
+		if not (value is Dictionary):
+			continue
+		result[str(key)] = {
+			"position": _value_to_json(value.get("position", Vector3.ZERO)),
+			"rotation": _value_to_json(value.get("rotation", Quaternion.IDENTITY)),
+			"scale": _value_to_json(value.get("scale", Vector3.ONE)),
+		}
+	return result
+
+
 func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 	return {
 		"id": id,
 		"name": p_name,
 		"kind": kind,
+		"parent_id": "",
 		"primitive": "box",
 		"visible": true,
 		"position": Vector3.ZERO,
@@ -431,13 +602,28 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 		"light_energy": 1.2,
 		"light_color": "#F0F0F0",
 		"light_range": 8.0,
+		"light_attenuation": 2.0,
+		"light_spot_angle": 38.0,
+		"light_spot_attenuation": 1.2,
+		"light_area_width": 1.8,
+		"light_area_height": 1.2,
 		"light_shadow": true,
+		"light_shadow_opacity": 1.0,
+		"light_volumetric": 1.5,
+		"text_content": "Kinema",
+		"text_depth": 0.14,
+		"text_size": 0.48,
+		"text_align": 1,
+		"text_billboard": 0,
+		"text_outline": 4,
 		"camera_fov": 45.0,
 		"model": "",
 		"part_visibility": {},
+		"part_transforms": {},
 		"material_id": "",
 		"part_materials": {},
 		"part_surface_materials": {},
+		"physics": PhysicsSystemScript.default_physics(),
 	}
 
 func _build_blank() -> void:
@@ -453,6 +639,7 @@ func _build_blank() -> void:
 	_spawn_refresh(str(fill["id"]))
 	var cube := _add_primitive_data("Cube", "box", Vector3(0.0, 0.5, 0.0), false)
 	selected_id = str(cube["id"])
+	selected_ids = [selected_id]
 	_add_default_keys_for_cube(str(cube["id"]))
 	_sync_sun_sky_mode()
 
@@ -491,6 +678,7 @@ func _build_study() -> void:
 	base["roughness"] = 0.68
 	_spawn_refresh(str(base["id"]))
 	selected_id = str(ring["id"])
+	selected_ids = [selected_id]
 	_animate_study(str(ring["id"]), str(sphere["id"]))
 
 func _animate_study(ring_id: String, sphere_id: String) -> void:
@@ -524,8 +712,15 @@ func _queue_all_object_ui_updates() -> void:
 		object_changed.emit(str(obj["id"]))
 
 func _ensure_valid_selection() -> void:
+	var valid_ids: Array[String] = []
+	for sid in selected_ids:
+		if sid != "" and nodes.has(sid) and not valid_ids.has(sid):
+			valid_ids.append(sid)
+	selected_ids = valid_ids
 	if selected_id != "" and not nodes.has(selected_id):
 		selected_id = ""
+	if selected_id == "" and not selected_ids.is_empty():
+		selected_id = selected_ids[selected_ids.size() - 1]
 	if selected_id == "" and not objects.is_empty():
 		for obj in objects:
 			if str(obj.get("kind", "")) != "camera":
@@ -533,6 +728,43 @@ func _ensure_valid_selection() -> void:
 				break
 		if selected_id == "":
 			selected_id = str(objects[0]["id"])
+	if selected_id != "" and not selected_ids.has(selected_id):
+		selected_ids = [selected_id]
+
+
+func _apply_object_hierarchy() -> void:
+	for obj in objects:
+		var id := str(obj.get("id", ""))
+		var pid := str(obj.get("parent_id", ""))
+		var node: Node3D = nodes.get(id) as Node3D
+		if node == null:
+			continue
+		var target_parent: Node = self
+		if pid != "" and pid != id and nodes.has(pid) and not _would_cycle_parent(id, pid):
+			target_parent = nodes[pid] as Node3D
+		else:
+			obj["parent_id"] = ""
+		if node.get_parent() != target_parent:
+			if node.get_parent() != null:
+				node.get_parent().remove_child(node)
+			target_parent.add_child(node)
+			node.position = _as_vec3(obj.get("position", Vector3.ZERO))
+			node.quaternion = _as_quat(obj.get("rotation", Quaternion.IDENTITY))
+			node.scale = _as_vec3(obj.get("scale", Vector3.ONE))
+
+
+func _would_cycle_parent(child_id: String, candidate_parent_id: String) -> bool:
+	var cur := candidate_parent_id
+	var guard := 0
+	while cur != "" and guard < 64:
+		if cur == child_id:
+			return true
+		var obj := get_object(cur)
+		if obj.is_empty():
+			break
+		cur = str(obj.get("parent_id", ""))
+		guard += 1
+	return false
 
 # -------------------------------------------------------------------------
 # Runtime scene construction
@@ -549,6 +781,14 @@ func _clear_runtime() -> void:
 		rig_system.reset()
 	if material_system != null:
 		material_system.reset()
+	if physics_system != null:
+		physics_system.reset()
+	if particle_system != null:
+		particle_system.reset()
+	if cloth_system != null:
+		cloth_system.reset()
+	if compositor != null:
+		compositor.reset()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -585,10 +825,27 @@ func _spawn_object(obj: Dictionary) -> void:
 	match kind:
 		"mesh":
 			_build_mesh_visual(node, obj)
+		"editable_mesh":
+			_build_editable_mesh_visual(node, obj)
+		"group":
+			_add_marker(node, _make_empty_marker())
+		"particle":
+			if particle_system != null:
+				particle_system.build_emitter_node(obj, node)
+			_add_marker(node, _make_empty_marker())
+		"cloth":
+			if cloth_system != null:
+				cloth_system.build_cloth_node(obj, node)
+		"force_field":
+			_add_marker(node, _make_empty_marker())
 		"camera":
 			_build_camera_visual(node, obj)
 		"light":
 			_build_light_visual(node, obj)
+		"text":
+			_build_text_visual(node, obj)
+		"text3d":
+			_build_text3d_visual(node, obj)
 		"empty":
 			_build_empty_visual(node, obj)
 		"import":
@@ -599,6 +856,7 @@ func _spawn_object(obj: Dictionary) -> void:
 		# Reapply the saved overrides after the model loads, on fresh imports and
 		# on project load / undo alike.
 		_apply_import_part_visibility(node, obj)
+		_apply_import_part_transforms(node, obj)
 	if kind == "light":
 		_sync_sun_sky_mode()
 	if rig_system != null:
@@ -632,6 +890,20 @@ func _build_mesh_visual(node: Node3D, obj: Dictionary) -> void:
 	mesh_instance.material_override = material
 	node.add_child(mesh_instance)
 
+
+func _build_editable_mesh_visual(node: Node3D, obj: Dictionary) -> void:
+	var mesh_instance := MeshInstance3D.new()
+	mesh_instance.name = "Mesh"
+	mesh_instance.mesh = EditableMeshScript.to_array_mesh(obj.get("editable_mesh", {}))
+	var material := StandardMaterial3D.new()
+	material.albedo_color = _hex_color(str(obj.get("color", "#AAB2BF")))
+	material.roughness = clampf(float(obj.get("roughness", 0.48)), 0.0, 1.0)
+	material.metallic = clampf(float(obj.get("metallic", 0.0)), 0.0, 1.0)
+	material.metallic_specular = 0.5
+	material.rim_enabled = false
+	mesh_instance.material_override = material
+	node.add_child(mesh_instance)
+
 func _build_camera_visual(node: Node3D, obj: Dictionary) -> void:
 	var camera := Camera3D.new()
 	camera.name = "Camera"
@@ -647,19 +919,87 @@ func _build_light_visual(node: Node3D, obj: Dictionary) -> void:
 	if light_type == "omni":
 		var omni := OmniLight3D.new()
 		omni.omni_range = float(obj.get("light_range", 8.0))
-		omni.omni_attenuation = 1.1
+		omni.omni_attenuation = clampf(float(obj.get("light_attenuation", 2.0)), 0.25, 4.0)
 		omni.omni_shadow_mode = OmniLight3D.SHADOW_CUBE
+		omni.light_size = 0.12
 		light = omni
+	elif light_type == "spot":
+		var spot := SpotLight3D.new()
+		spot.spot_range = float(obj.get("light_range", 10.0))
+		spot.spot_attenuation = clampf(float(obj.get("light_attenuation", 2.0)), 0.25, 4.0)
+		spot.spot_angle = clampf(float(obj.get("light_spot_angle", 38.0)), 5.0, 85.0)
+		spot.spot_angle_attenuation = clampf(float(obj.get("light_spot_attenuation", 1.2)), 0.1, 4.0)
+		spot.light_size = 0.14
+		light = spot
+	elif light_type == "area":
+		var area := SpotLight3D.new()
+		var w := clampf(float(obj.get("light_area_width", 1.8)), 0.2, 8.0)
+		var h := clampf(float(obj.get("light_area_height", 1.2)), 0.2, 8.0)
+		area.spot_range = float(obj.get("light_range", 12.0))
+		area.spot_attenuation = clampf(float(obj.get("light_attenuation", 1.6)), 0.25, 4.0)
+		area.spot_angle = 82.0
+		area.spot_angle_attenuation = 1.75
+		area.light_size = clampf((w + h) * 0.32, 0.25, 2.5)
+		light = area
 	else:
 		var directional := DirectionalLight3D.new()
 		light = directional
 	light.name = "Light"
 	light.light_energy = float(obj.get("light_energy", 1.2))
 	light.light_color = _hex_color(str(obj.get("light_color", "#F0F0F0")))
-	light.light_specular = 0.55
+	light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.5)), 0.0, 16.0)
+	light.light_specular = 0.75
 	_configure_shadows(light, obj)
 	node.add_child(light)
-	_add_marker(node, _make_light_marker(light_type == "omni"))
+	_add_marker(node, _make_light_marker(light_type))
+
+
+func _build_text_visual(node: Node3D, obj: Dictionary) -> void:
+	var lbl := Label3D.new()
+	lbl.name = "Label"
+	_sync_label3d(lbl, obj)
+	node.add_child(lbl)
+
+
+func _build_text3d_visual(node: Node3D, obj: Dictionary) -> void:
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh"
+	var tm := TextMesh.new()
+	mi.mesh = tm
+	var material := StandardMaterial3D.new()
+	material.albedo_color = _hex_color(str(obj.get("color", "#D6DCE4")))
+	material.roughness = clampf(float(obj.get("roughness", 0.35)), 0.0, 1.0)
+	material.metallic = clampf(float(obj.get("metallic", 0.1)), 0.0, 1.0)
+	material.metallic_specular = 0.55
+	material.rim_enabled = false
+	mi.material_override = material
+	_sync_textmesh(tm, obj)
+	node.add_child(mi)
+
+
+func _sync_label3d(lbl: Label3D, obj: Dictionary) -> void:
+	lbl.text = str(obj.get("text_content", "Kinema"))
+	lbl.font = Kit.font_medium if Kit != null and Kit.font_medium != null else ThemeDB.fallback_font
+	lbl.font_size = 72
+	lbl.pixel_size = 0.006 * (clampf(float(obj.get("text_size", 0.48)), 0.1, 4.0) / 0.48)
+	lbl.modulate = _hex_color(str(obj.get("color", "#F2F4F8")))
+	lbl.outline_size = clampi(int(obj.get("text_outline", 4)), 0, 24)
+	lbl.outline_modulate = Color(0.02, 0.02, 0.03, 0.85)
+	lbl.horizontal_alignment = clampi(int(obj.get("text_align", 1)), 0, 2) as HorizontalAlignment
+	match clampi(int(obj.get("text_billboard", 0)), 0, 2):
+		1: lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		2: lbl.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+		_: lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+
+
+func _sync_textmesh(tm: TextMesh, obj: Dictionary) -> void:
+	tm.text = str(obj.get("text_content", "Kinema"))
+	tm.font = Kit.font_semibold if Kit != null and Kit.font_semibold != null else ThemeDB.fallback_font
+	tm.font_size = 96
+	tm.pixel_size = 0.005 * (clampf(float(obj.get("text_size", 0.48)), 0.1, 4.0) / 0.48)
+	tm.depth = clampf(float(obj.get("text_depth", 0.14)), 0.01, 1.5)
+	tm.curve_step = 0.5
+	tm.horizontal_alignment = clampi(int(obj.get("text_align", 1)), 0, 2) as HorizontalAlignment
 
 func _build_empty_visual(node: Node3D, _obj: Dictionary) -> void:
 	# An empty is a real axis triad at the object origin, not a flat dashed
@@ -678,17 +1018,17 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 		return
 	var effective: Dictionary = profile if not profile.is_empty() else Gfx.safe_forward_plus_profile()
 	light.shadow_enabled = bool(obj.get("light_shadow", true))
-	light.shadow_opacity = 0.55
-	light.shadow_bias = 0.022
-	light.shadow_normal_bias = 0.9
-	light.shadow_blur = 1.05
+	light.shadow_opacity = clampf(float(obj.get("light_shadow_opacity", 1.0)), 0.0, 1.0)
+	light.shadow_bias = 0.012
+	light.shadow_normal_bias = 0.42
+	light.shadow_blur = 0.85
 	if light is DirectionalLight3D:
 		var sun := light as DirectionalLight3D
 		sun.light_angular_distance = 0.55
 		sun.directional_shadow_max_distance = float(effective.get("shadow_distance", Gfx.shadow_distance))
 		sun.directional_shadow_blend_splits = true
-		sun.directional_shadow_fade_start = 0.82
-		sun.directional_shadow_pancake_size = 18.0
+		sun.directional_shadow_fade_start = 0.85
+		sun.directional_shadow_pancake_size = 12.0
 		match int(effective.get("shadow_splits", Gfx.shadow_splits)):
 			1:
 				sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -697,7 +1037,15 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 			_:
 				sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	elif light is OmniLight3D:
-		pass
+		var omni := light as OmniLight3D
+		omni.shadow_bias = 0.03
+		omni.shadow_normal_bias = 0.65
+		omni.shadow_blur = 1.15
+	elif light is SpotLight3D:
+		var spot := light as SpotLight3D
+		spot.shadow_bias = 0.018
+		spot.shadow_normal_bias = 0.48
+		spot.shadow_blur = 1.65 if str(obj.get("light_type", "")) == "area" else 1.15
 
 func apply_graphics(platform: String = "", actual_method: String = "") -> void:
 	var profile: Dictionary = Gfx.safe_forward_plus_profile()
@@ -742,8 +1090,13 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 	var path := project_dir.path_join(rel) if rel != "" else ""
 	var generated: Node = null
 	if path != "" and FileAccess.file_exists(path):
-		if path.get_extension().to_lower() == "obj":
+		var ext := path.get_extension().to_lower()
+		if ext == "obj":
 			generated = ObjImporter.new().build(path)
+		elif ext == "fbx":
+			generated = _load_fbx_scene(path)
+		elif ext == "tscn" or ext == "scn":
+			generated = _load_packed_scene(path)
 		else:
 			var gltf := GLTFDocument.new()
 			var state := GLTFState.new()
@@ -762,8 +1115,43 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 		node.add_child(board)
 		push_warning("Kinema: could not load imported model '%s'." % rel)
 		return
+	_sanitize_imported_cameras(generated)
 	generated.name = "Model"
 	node.add_child(generated)
+
+
+func _load_fbx_scene(path: String) -> Node:
+	if not ClassDB.class_exists(&"FBXDocument") or not ClassDB.class_exists(&"FBXState"):
+		return null
+	var fbx: Variant = ClassDB.instantiate(&"FBXDocument")
+	var state: Variant = ClassDB.instantiate(&"FBXState")
+	if fbx == null or state == null:
+		return null
+	var err: int = fbx.append_from_file(path, state)
+	if err != OK:
+		return null
+	return fbx.generate_scene(state)
+
+
+func _load_packed_scene(path: String) -> Node3D:
+	var res: Resource = ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE)
+	if not (res is PackedScene):
+		return null
+	var instance: Node = (res as PackedScene).instantiate()
+	if instance == null:
+		return null
+	if instance is Node3D:
+		return instance as Node3D
+	var wrapper := Node3D.new()
+	wrapper.add_child(instance)
+	return wrapper
+
+
+func _sanitize_imported_cameras(root: Node) -> void:
+	if root is Camera3D:
+		(root as Camera3D).current = false
+	for child in root.get_children():
+		_sanitize_imported_cameras(child)
 
 func _add_marker(node: Node3D, parts: Array) -> MeshInstance3D:
 	# A marker is one shaded MeshInstance3D named "Marker" so it keeps the
@@ -840,11 +1228,12 @@ func _make_camera_marker() -> Array:
 		_marker_part(glass_mesh, Transform3D(along_z, Vector3(0.0, 0.0, -0.225)), glass),
 	]
 
-func _make_light_marker(omni: bool) -> Array:
+func _make_light_marker(light_type_or_omni: Variant) -> Array:
+	var light_type := ("omni" if bool(light_type_or_omni) else "directional") if light_type_or_omni is bool else str(light_type_or_omni)
 	var housing := Color(0.46, 0.48, 0.51)
 	var nose := Color(0.34, 0.36, 0.39)
 	var bulb := Color(0.74, 0.74, 0.70)
-	if omni:
+	if light_type == "omni":
 		var globe := SphereMesh.new()
 		globe.radius = 0.20
 		globe.height = 0.42
@@ -864,6 +1253,37 @@ func _make_light_marker(omni: bool) -> Array:
 			_marker_part(globe, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.05, 0.0)), bulb),
 			_marker_part(neck, Transform3D(Basis.IDENTITY, Vector3(0.0, -0.20, 0.0)), housing),
 			_marker_part(base, Transform3D(Basis.IDENTITY, Vector3(0.0, -0.30, 0.0)), nose),
+		]
+	if light_type == "spot":
+		var back := CylinderMesh.new()
+		back.top_radius = 0.14
+		back.bottom_radius = 0.14
+		back.height = 0.22
+		back.radial_segments = 24
+		var hood := CylinderMesh.new()
+		hood.top_radius = 0.14
+		hood.bottom_radius = 0.24
+		hood.height = 0.24
+		hood.radial_segments = 24
+		var lens := CylinderMesh.new()
+		lens.top_radius = 0.20
+		lens.bottom_radius = 0.20
+		lens.height = 0.03
+		lens.radial_segments = 24
+		var forward := Basis(Vector3.RIGHT, -PI * 0.5)
+		return [
+			_marker_part(back, Transform3D(forward, Vector3(0.0, 0.0, 0.12)), housing),
+			_marker_part(hood, Transform3D(forward, Vector3(0.0, 0.0, -0.10)), nose),
+			_marker_part(lens, Transform3D(forward, Vector3(0.0, 0.0, -0.22)), bulb),
+		]
+	if light_type == "area":
+		var panel := BoxMesh.new()
+		panel.size = Vector3(0.56, 0.38, 0.08)
+		var diffuser := BoxMesh.new()
+		diffuser.size = Vector3(0.50, 0.32, 0.03)
+		return [
+			_marker_part(panel, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, 0.04)), housing),
+			_marker_part(diffuser, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -0.015)), bulb),
 		]
 	var box := BoxMesh.new()
 	box.size = Vector3(0.36, 0.24, 0.34)
@@ -941,21 +1361,50 @@ func _make_primitive(kind: String) -> Mesh:
 func _apply_visual_properties(node: Node3D, obj: Dictionary) -> void:
 	node.visible = bool(obj.get("visible", true))
 	var kind := str(obj.get("kind", "mesh"))
-	if kind == "mesh":
+	if kind == "mesh" or kind == "text3d" or kind == "editable_mesh":
 		var mi := node.get_node_or_null("Mesh") as MeshInstance3D
+		if mi != null and mi.mesh is TextMesh:
+			_sync_textmesh(mi.mesh as TextMesh, obj)
+		elif kind == "editable_mesh" and mi != null:
+			mi.mesh = EditableMeshScript.to_array_mesh(obj.get("editable_mesh", {}))
 		if mi != null and mi.material_override is StandardMaterial3D:
 			var mat := mi.material_override as StandardMaterial3D
 			mat.albedo_color = _hex_color(str(obj.get("color", "#AAB2BF")))
 			mat.roughness = clampf(float(obj.get("roughness", 0.48)), 0.0, 1.0)
 			mat.metallic = clampf(float(obj.get("metallic", 0.0)), 0.0, 1.0)
 			mat.metallic_specular = 0.5
+	elif kind == "particle" and particle_system != null:
+		particle_system.sync_emitter(obj, node)
+	elif kind == "cloth" and cloth_system != null:
+		cloth_system.sync_cloth(obj, node)
+	elif kind == "text":
+		var lbl := node.get_node_or_null("Label") as Label3D
+		if lbl != null:
+			_sync_label3d(lbl, obj)
 	elif kind == "light":
 		var light := node.get_node_or_null("Light") as Light3D
 		if light != null:
 			light.light_energy = float(obj.get("light_energy", 1.2))
 			light.light_color = _hex_color(str(obj.get("light_color", "#F0F0F0")))
+			light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.5)), 0.0, 16.0)
 			if light is OmniLight3D:
-				(light as OmniLight3D).omni_range = float(obj.get("light_range", 8.0))
+				var omni := light as OmniLight3D
+				omni.omni_range = float(obj.get("light_range", 8.0))
+				omni.omni_attenuation = clampf(float(obj.get("light_attenuation", 2.0)), 0.25, 4.0)
+			elif light is SpotLight3D:
+				var spot := light as SpotLight3D
+				var is_area := str(obj.get("light_type", "")) == "area"
+				spot.spot_range = float(obj.get("light_range", 12.0 if is_area else 10.0))
+				spot.spot_attenuation = clampf(float(obj.get("light_attenuation", 1.6 if is_area else 2.0)), 0.25, 4.0)
+				if is_area:
+					var w := clampf(float(obj.get("light_area_width", 1.8)), 0.2, 8.0)
+					var h := clampf(float(obj.get("light_area_height", 1.2)), 0.2, 8.0)
+					spot.spot_angle = 82.0
+					spot.spot_angle_attenuation = 1.75
+					spot.light_size = clampf((w + h) * 0.32, 0.25, 2.5)
+				else:
+					spot.spot_angle = clampf(float(obj.get("light_spot_angle", 38.0)), 5.0, 85.0)
+					spot.spot_angle_attenuation = clampf(float(obj.get("light_spot_attenuation", 1.2)), 0.1, 4.0)
 			_configure_shadows(light, obj)
 	elif kind == "camera":
 		var camera := node.get_node_or_null("Camera") as Camera3D
@@ -1049,6 +1498,259 @@ func add_empty(at: Vector3 = Vector3.ZERO) -> String:
 	set_selection(str(obj["id"]))
 	return str(obj["id"])
 
+
+func add_group(p_name: String = "Group", at: Vector3 = Vector3.ZERO) -> String:
+	begin_edit("Add Group")
+	var obj := _new_object_data("group", p_name, at)
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func add_particle(preset_id: String = "fire", at: Vector3 = Vector3.ZERO) -> String:
+	var label := preset_id.capitalize() + " Particles"
+	begin_edit("Add Particle System")
+	var obj := _new_object_data("particle", label, at)
+	obj["particle"] = ParticleSystemScript.default_particle(preset_id)
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func add_cloth(at: Vector3 = Vector3(0.0, 2.0, 0.0)) -> String:
+	begin_edit("Add Cloth")
+	var obj := _new_object_data("cloth", "Cloth", at)
+	obj["cloth"] = ClothSystemScript.default_cloth()
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func add_force_field(field_type: String = "wind", at: Vector3 = Vector3(0.0, 1.0, 0.0)) -> String:
+	begin_edit("Add Force Field")
+	var obj := _new_object_data("force_field", field_type.capitalize() + " Field", at)
+	var cfg := PhysicsSystemScript.default_force_field()
+	cfg["field_type"] = field_type if field_type in PhysicsSystemScript.FORCE_FIELD_TYPES else "wind"
+	obj["force_field"] = cfg
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func add_editable_mesh(primitive: String = "box", at: Vector3 = Vector3.ZERO) -> String:
+	begin_edit("Add Editable " + primitive.capitalize())
+	var obj := _new_object_data("editable_mesh", _default_name_for(primitive), at)
+	obj["primitive"] = primitive
+	obj["editable_mesh"] = EditableMeshScript.from_primitive(primitive)
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func convert_to_editable_mesh(id: String) -> bool:
+	var obj := get_object(id)
+	if obj.is_empty():
+		return false
+	var kind := str(obj.get("kind", ""))
+	if kind == "editable_mesh":
+		return true
+	if kind != "mesh":
+		return false
+	begin_edit("Convert to Editable Mesh")
+	var prim := str(obj.get("primitive", "box"))
+	obj["kind"] = "editable_mesh"
+	obj["editable_mesh"] = EditableMeshScript.from_primitive(prim)
+	var node: Node3D = nodes.get(id) as Node3D
+	if node != null:
+		var mi := node.get_node_or_null("Mesh") as MeshInstance3D
+		if mi != null:
+			mi.mesh = EditableMeshScript.to_array_mesh(obj["editable_mesh"])
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+	scene_changed.emit()
+	return true
+
+
+func set_editable_mesh_data(id: String, mesh_data: Dictionary, label: String = "Edit mesh") -> bool:
+	var obj := get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "editable_mesh":
+		return false
+	begin_edit(label)
+	obj["editable_mesh"] = EditableMeshScript.normalize(mesh_data)
+	var node: Node3D = nodes.get(id) as Node3D
+	if node != null:
+		var mi := node.get_node_or_null("Mesh") as MeshInstance3D
+		if mi != null:
+			mi.mesh = EditableMeshScript.to_array_mesh(obj["editable_mesh"])
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+	scene_changed.emit()
+	return true
+
+
+func set_object_physics(id: String, patch: Dictionary) -> void:
+	var obj := get_object(id)
+	if obj.is_empty():
+		return
+	begin_edit("Edit Physics")
+	var cfg := PhysicsSystemScript.normalize_physics(obj.get("physics", {}))
+	for k in patch.keys():
+		cfg[k] = patch[k]
+	obj["physics"] = PhysicsSystemScript.normalize_physics(cfg)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
+
+func set_object_particle(id: String, patch: Dictionary) -> void:
+	var obj := get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "particle":
+		return
+	begin_edit("Edit Particles")
+	var current: Dictionary = ParticleSystemScript.normalize_particle(obj.get("particle", {}))
+	if patch.has("preset") and str(patch["preset"]) != str(current.get("preset", "")) and patch.size() == 1:
+		current = ParticleSystemScript.default_particle(str(patch["preset"]))
+	else:
+		for k in patch.keys():
+			current[k] = patch[k]
+	obj["particle"] = ParticleSystemScript.normalize_particle(current)
+	var node: Node3D = nodes.get(id) as Node3D
+	if node != null and particle_system != null:
+		particle_system.sync_emitter(obj, node)
+		particle_system.evaluate_emitter_at(id, current_time)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
+
+func set_object_cloth(id: String, patch: Dictionary) -> void:
+	var obj := get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "cloth":
+		return
+	begin_edit("Edit Cloth")
+	var current: Dictionary = ClothSystemScript.normalize_cloth(obj.get("cloth", {}))
+	for k in patch.keys():
+		current[k] = patch[k]
+	obj["cloth"] = ClothSystemScript.normalize_cloth(current)
+	var node: Node3D = nodes.get(id) as Node3D
+	if node != null and cloth_system != null:
+		cloth_system.sync_cloth(obj, node)
+		cloth_system.evaluate_cloth_at(id, current_time)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
+
+func set_object_force_field(id: String, patch: Dictionary) -> void:
+	var obj := get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "force_field":
+		return
+	begin_edit("Edit Force Field")
+	var current := PhysicsSystemScript.normalize_force_field(obj.get("force_field", {}))
+	for k in patch.keys():
+		current[k] = patch[k]
+	obj["force_field"] = PhysicsSystemScript.normalize_force_field(current)
+	if particle_system != null:
+		particle_system.invalidate_cache()
+		particle_system.evaluate_all(current_time)
+	if cloth_system != null:
+		cloth_system.invalidate_cache()
+		cloth_system.evaluate_all(current_time)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
+func add_physics_joint(joint_type: String, body_a: String, body_b: String = "",
+		p_name: String = "") -> String:
+	if physics_system == null or body_a == "" or not nodes.has(body_a):
+		return ""
+	begin_edit("Add physics joint")
+	var id: String = physics_system.add_joint(joint_type, body_a, body_b, p_name)
+	end_edit()
+	if id != "":
+		_dirty = true
+		dirty_changed.emit(true)
+		object_changed.emit(body_a)
+		object_changed.emit(body_b)
+	return id
+
+
+func update_physics_joint(joint_id: String, patch: Dictionary) -> bool:
+	if physics_system == null or joint_id == "":
+		return false
+	begin_edit("Edit physics joint")
+	var ok: bool = physics_system.update_joint(joint_id, patch)
+	end_edit()
+	if ok:
+		_dirty = true
+		dirty_changed.emit(true)
+	return ok
+
+
+func delete_physics_joint(joint_id: String) -> bool:
+	if physics_system == null or joint_id == "":
+		return false
+	var record := {}
+	for j in physics_system.joints():
+		if str((j as Dictionary).get("id", "")) == joint_id:
+			record = j
+			break
+	if record.is_empty():
+		return false
+	begin_edit("Delete physics joint")
+	var ok: bool = physics_system.delete_joint(joint_id)
+	end_edit()
+	if ok:
+		_dirty = true
+		dirty_changed.emit(true)
+		object_changed.emit(str(record.get("body_a", "")))
+		object_changed.emit(str(record.get("body_b", "")))
+	return ok
+
+
+func set_physics_world(patch: Dictionary) -> void:
+	if physics_system == null:
+		return
+	begin_edit("Edit physics world")
+	physics_system.set_world_settings(patch)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+
+
 func add_camera(at: Vector3 = Vector3.ZERO) -> String:
 	begin_edit("Add Camera")
 	var obj := _add_camera_data(_unique_name("Camera"), at, Vector3.ZERO, false)
@@ -1072,12 +1774,48 @@ func _add_camera_data(p_name: String, at: Vector3, look_at_target: Vector3, noti
 
 func add_light(kind: String = "directional", at: Vector3 = Vector3(0, 4, 0)) -> String:
 	begin_edit("Add Light")
-	var light_name := "Omni Light" if kind == "omni" else "Key Light"
+	var valid_kind := kind if kind in ["directional", "omni", "spot", "area"] else "directional"
+	var light_name := "Key Light"
+	match valid_kind:
+		"omni": light_name = "Omni Light"
+		"spot": light_name = "Spot Light"
+		"area": light_name = "Area Light"
 	var obj := _new_object_data("light", light_name, at)
-	obj["light_type"] = "omni" if kind == "omni" else "directional"
-	obj["rotation"] = Quaternion(Vector3.RIGHT, deg_to_rad(-40.0)) * Quaternion(Vector3.UP, deg_to_rad(-30.0))
+	obj["light_type"] = valid_kind
+	obj["rotation"] = Quaternion(Vector3.RIGHT, deg_to_rad(-42.0)) * Quaternion(Vector3.UP, deg_to_rad(-28.0))
 	obj["light_color"] = "#F0F0F0"
-	obj["light_energy"] = 1.0 if kind == "omni" else 1.25
+	match valid_kind:
+		"omni":
+			obj["light_energy"] = 1.0
+			obj["light_range"] = 8.0
+		"spot":
+			obj["light_energy"] = 2.4
+			obj["light_range"] = 12.0
+			obj["light_spot_angle"] = 38.0
+			obj["light_spot_attenuation"] = 1.2
+		"area":
+			obj["light_energy"] = 1.8
+			obj["light_range"] = 12.0
+			obj["light_attenuation"] = 1.5
+		_:
+			obj["light_energy"] = 1.25
+	objects.append(obj)
+	_spawn_object(obj)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(str(obj["id"]))
+	return str(obj["id"])
+
+
+func add_text(is_3d: bool = true, at: Vector3 = Vector3.ZERO) -> String:
+	begin_edit("Add 3D Text" if is_3d else "Add Text")
+	var kind := "text3d" if is_3d else "text"
+	var obj := _new_object_data(kind, "3D Text" if is_3d else "Text", at)
+	obj["color"] = "#E2E6EC" if is_3d else "#F4F6FA"
+	obj["roughness"] = 0.35
+	obj["metallic"] = 0.1
 	objects.append(obj)
 	_spawn_object(obj)
 	end_edit()
@@ -1151,31 +1889,64 @@ func delete_object(id: String) -> void:
 		return
 	var obj := get_object(id)
 	begin_edit("Delete " + str(obj.get("name", "object")))
-	var node: Node3D = nodes[id]
-	var prefix := node.name + ":"
-	if animation != null:
-		for i in range(animation.get_track_count() - 1, -1, -1):
-			if str(animation.track_get_path(i)).begins_with(prefix):
-				animation.remove_track(i)
-	objects.erase(obj)
-	nodes.erase(id)
-	remove_child(node)
-	node.queue_free()
-	if selected_id == id:
-		selected_id = ""
-		_ensure_valid_selection()
-	if selected_part_object_id == id:
-		selected_part_object_id = ""
-		selected_part_path = ""
+	_delete_object_raw(id)
+	_ensure_valid_selection()
 	end_edit()
 	_dirty = true
 	dirty_changed.emit(true)
 	scene_changed.emit()
 	selection_changed.emit(selected_id)
+	multi_selection_changed.emit(PackedStringArray(selected_ids))
+
+
+func _delete_object_raw(id: String) -> void:
+	for cid in child_ids(id):
+		_delete_object_raw(cid)
+	if not nodes.has(id):
+		return
+	var obj := get_object(id)
+	var node: Node3D = nodes[id]
+	var prefix := _track_node_path(id) + ":"
+	var short_prefix := str(node.name) + ":"
+	if animation != null:
+		for i in range(animation.get_track_count() - 1, -1, -1):
+			var p := str(animation.track_get_path(i))
+			if p.begins_with(prefix) or p.begins_with(short_prefix):
+				animation.remove_track(i)
+	if particle_system != null:
+		particle_system.remove_emitter(id)
+	if cloth_system != null:
+		cloth_system.remove_cloth(id)
+	objects.erase(obj)
+	nodes.erase(id)
+	if node.get_parent() != null:
+		node.get_parent().remove_child(node)
+	node.queue_free()
+	selected_ids.erase(id)
+	if selected_id == id:
+		selected_id = ""
+	if selected_part_object_id == id:
+		selected_part_object_id = ""
+		selected_part_path = ""
+
 
 func delete_selected() -> void:
-	if selected_id != "":
-		delete_object(selected_id)
+	var targets := selected_ids.duplicate()
+	if targets.is_empty() and selected_id != "":
+		targets = [selected_id]
+	if targets.is_empty():
+		return
+	begin_edit("Delete selection" if targets.size() > 1 else "Delete object")
+	for tid in targets:
+		if nodes.has(str(tid)):
+			_delete_object_raw(str(tid))
+	_ensure_valid_selection()
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	selection_changed.emit(selected_id)
+	multi_selection_changed.emit(PackedStringArray(selected_ids))
 
 func rename_object(id: String, new_name: String) -> void:
 	var obj := get_object(id)
@@ -1221,17 +1992,278 @@ func get_selected_object() -> Dictionary:
 func get_selected_node() -> Node3D:
 	return nodes.get(selected_id) as Node3D
 
-func set_selection(id: String) -> void:
+func set_selection(id: String, additive: bool = false, toggle: bool = false) -> void:
 	if id != "" and not nodes.has(id):
 		return
 	if selected_part_object_id != "" and selected_part_object_id != id:
 		selected_part_object_id = ""
 		selected_part_path = ""
 		part_selection_changed.emit("", "")
-	if selected_id == id:
+	if toggle and id != "":
+		if selected_ids.has(id):
+			selected_ids.erase(id)
+		else:
+			selected_ids.append(id)
+		var next_primary := selected_ids[selected_ids.size() - 1] if not selected_ids.is_empty() else ""
+		var changed_primary := next_primary != selected_id
+		selected_id = next_primary
+		if changed_primary:
+			selection_changed.emit(selected_id)
+		multi_selection_changed.emit(PackedStringArray(selected_ids))
+		return
+	if additive and id != "":
+		if not selected_ids.has(id):
+			selected_ids.append(id)
+		var changed_primary := selected_id != id
+		selected_id = id
+		if changed_primary:
+			selection_changed.emit(selected_id)
+		multi_selection_changed.emit(PackedStringArray(selected_ids))
+		return
+	var next_list: Array[String] = []
+	if id != "":
+		next_list.append(id)
+	if selected_id == id and selected_ids == next_list:
 		return
 	selected_id = id
+	selected_ids = next_list
 	selection_changed.emit(selected_id)
+	multi_selection_changed.emit(PackedStringArray(selected_ids))
+
+
+func set_selected_ids(ids: Array) -> void:
+	var valid: Array[String] = []
+	for raw in ids:
+		var sid := str(raw)
+		if sid != "" and nodes.has(sid) and not valid.has(sid):
+			valid.append(sid)
+	selected_ids = valid
+	var next_primary := valid[valid.size() - 1] if not valid.is_empty() else ""
+	var changed_primary := next_primary != selected_id
+	selected_id = next_primary
+	if selected_part_object_id != "" and selected_part_object_id != selected_id:
+		selected_part_object_id = ""
+		selected_part_path = ""
+		part_selection_changed.emit("", "")
+	if changed_primary:
+		selection_changed.emit(selected_id)
+	multi_selection_changed.emit(PackedStringArray(selected_ids))
+
+
+func get_selected_ids() -> PackedStringArray:
+	return PackedStringArray(selected_ids)
+
+
+func is_selected(id: String) -> bool:
+	return id != "" and (selected_id == id or selected_ids.has(id))
+
+
+func select_all() -> void:
+	var all_ids: Array[String] = []
+	for obj in objects:
+		var oid := str(obj.get("id", ""))
+		if oid != "" and nodes.has(oid):
+			all_ids.append(oid)
+	set_selected_ids(all_ids)
+
+
+# -------------------------------------------------------------------------
+# Hierarchy & Grouping
+# -------------------------------------------------------------------------
+
+func child_ids(parent_id: String) -> Array[String]:
+	var out: Array[String] = []
+	for obj in objects:
+		if str(obj.get("parent_id", "")) == parent_id:
+			out.append(str(obj.get("id", "")))
+	return out
+
+
+func object_depth(id: String) -> int:
+	var depth := 0
+	var cur := id
+	var guard := 0
+	while cur != "" and guard < 32:
+		var obj := get_object(cur)
+		if obj.is_empty():
+			break
+		var pid := str(obj.get("parent_id", ""))
+		if pid == "":
+			break
+		depth += 1
+		cur = pid
+		guard += 1
+	return depth
+
+
+func set_object_parent(id: String, parent_id: String, keep_world: bool = true) -> bool:
+	var obj := get_object(id)
+	if obj.is_empty():
+		return false
+	if parent_id == id:
+		return false
+	if parent_id != "" and (not nodes.has(parent_id) or _would_cycle_parent(id, parent_id)):
+		return false
+	var node: Node3D = nodes.get(id) as Node3D
+	if node == null:
+		return false
+	var old_path := _track_node_path(id)
+	var world_xf := node.global_transform
+	var target_parent: Node = (nodes[parent_id] as Node3D) if parent_id != "" else self
+	if node.get_parent() == target_parent:
+		return true
+	begin_edit("Reparent " + str(obj.get("name", "object")))
+	if node.get_parent() != null:
+		node.get_parent().remove_child(node)
+	target_parent.add_child(node)
+	obj["parent_id"] = parent_id
+	if keep_world:
+		node.global_transform = world_xf
+	_apply_pose_to_node(id, node.position, node.quaternion, node.scale)
+	var new_path := _track_node_path(id)
+	_remap_track_paths(old_path, new_path)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	return true
+
+
+func group_objects(ids: Array, p_name: String = "Group") -> String:
+	var clean_ids: Array[String] = []
+	for raw in ids:
+		var sid := str(raw)
+		if sid != "" and nodes.has(sid) and not clean_ids.has(sid):
+			clean_ids.append(sid)
+	if clean_ids.is_empty():
+		return ""
+	# Drop descendants whose ancestor is also in clean_ids so we move subtrees cleanly.
+	var top_ids: Array[String] = []
+	for sid in clean_ids:
+		var has_selected_ancestor := false
+		var cur := str(get_object(sid).get("parent_id", ""))
+		var guard := 0
+		while cur != "" and guard < 32:
+			if clean_ids.has(cur):
+				has_selected_ancestor = true
+				break
+			cur = str(get_object(cur).get("parent_id", ""))
+			guard += 1
+		if not has_selected_ancestor:
+			top_ids.append(sid)
+	if top_ids.is_empty():
+		return ""
+	var centroid := Vector3.ZERO
+	for sid in top_ids:
+		centroid += (nodes[sid] as Node3D).global_position
+	centroid /= float(top_ids.size())
+	var shared_parent := str(get_object(top_ids[0]).get("parent_id", ""))
+	for sid in top_ids:
+		if str(get_object(sid).get("parent_id", "")) != shared_parent:
+			shared_parent = ""
+			break
+
+	begin_edit("Group objects")
+	var grp := _new_object_data("group", p_name, Vector3.ZERO)
+	grp["parent_id"] = shared_parent
+	objects.append(grp)
+	_spawn_object(grp)
+	var gid := str(grp["id"])
+	var gnode := nodes[gid] as Node3D
+	if shared_parent != "" and nodes.has(shared_parent):
+		var sp := nodes[shared_parent] as Node3D
+		if gnode.get_parent() != sp:
+			gnode.get_parent().remove_child(gnode)
+			sp.add_child(gnode)
+	gnode.global_position = centroid
+	_apply_pose_to_node(gid, gnode.position, gnode.quaternion, gnode.scale)
+	for sid in top_ids:
+		var cnode := nodes[sid] as Node3D
+		var cobj := get_object(sid)
+		var old_path := _track_node_path(sid)
+		var world_xf := cnode.global_transform
+		if cnode.get_parent() != null:
+			cnode.get_parent().remove_child(cnode)
+		gnode.add_child(cnode)
+		cobj["parent_id"] = gid
+		cnode.global_transform = world_xf
+		_apply_pose_to_node(sid, cnode.position, cnode.quaternion, cnode.scale)
+		_remap_track_paths(old_path, _track_node_path(sid))
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selection(gid)
+	return gid
+
+
+func ungroup_object(group_id: String) -> Array[String]:
+	var grp := get_object(group_id)
+	if grp.is_empty() or str(grp.get("kind", "")) != "group":
+		return []
+	var children := child_ids(group_id)
+	var target_parent_id := str(grp.get("parent_id", ""))
+	var target_parent: Node = (nodes[target_parent_id] as Node3D) if target_parent_id != "" and nodes.has(target_parent_id) else self
+	begin_edit("Ungroup")
+	for cid in children:
+		var cnode := nodes.get(cid) as Node3D
+		var cobj := get_object(cid)
+		if cnode == null or cobj.is_empty():
+			continue
+		var old_path := _track_node_path(cid)
+		var world_xf := cnode.global_transform
+		if cnode.get_parent() != null:
+			cnode.get_parent().remove_child(cnode)
+		target_parent.add_child(cnode)
+		cobj["parent_id"] = target_parent_id
+		cnode.global_transform = world_xf
+		_apply_pose_to_node(cid, cnode.position, cnode.quaternion, cnode.scale)
+		_remap_track_paths(old_path, _track_node_path(cid))
+	_delete_object_raw(group_id)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	set_selected_ids(children)
+	return children
+
+
+func _remap_track_paths(old_prefix: String, new_prefix: String) -> void:
+	if old_prefix == "" or new_prefix == "" or old_prefix == new_prefix or animation_system == null:
+		return
+	for clip_id in animation_system.clip_ids():
+		var anim: Animation = animation_system.animation_for(clip_id)
+		if anim == null:
+			continue
+		for ti in range(anim.get_track_count()):
+			var raw := str(anim.track_get_path(ti))
+			if raw.begins_with(old_prefix + ":"):
+				var sub := raw.substr(old_prefix.length())
+				anim.track_set_path(ti, NodePath(new_prefix + sub))
+			elif raw.begins_with(old_prefix + "/"):
+				var rest := raw.substr(old_prefix.length())
+				anim.track_set_path(ti, NodePath(new_prefix + rest))
+
+
+func apply_multi_transform_delta(ids: Array, world_delta_pos: Vector3, world_delta_rot: Quaternion,
+		pivot: Vector3, uniform_scale_vec: Vector3) -> void:
+	var has_rot := world_delta_rot.angle_to(Quaternion.IDENTITY) > 0.0001
+	var has_scale := not _vec3_close(uniform_scale_vec, Vector3.ONE, 0.0001)
+	for raw in ids:
+		var id := str(raw)
+		var node: Node3D = nodes.get(id) as Node3D
+		if node == null:
+			continue
+		var world_pos := node.global_position
+		if has_rot:
+			world_pos = pivot + (world_delta_rot * (world_pos - pivot))
+			node.global_basis = (Basis(world_delta_rot) * node.global_basis).orthonormalized()
+		if has_scale:
+			var rel := world_pos - pivot
+			world_pos = pivot + Vector3(rel.x * uniform_scale_vec.x, rel.y * uniform_scale_vec.y, rel.z * uniform_scale_vec.z)
+			node.scale = node.scale * uniform_scale_vec
+		node.global_position = world_pos + world_delta_pos
+		set_object_transform(id, node.position, node.quaternion, node.scale, true)
 
 func get_object_transform(id: String) -> Dictionary:
 	var node: Node3D = nodes.get(id)
@@ -1364,6 +2396,30 @@ func set_light_property(id: String, property: String, value: Variant) -> void:
 	obj[property] = value
 	var node: Node3D = nodes.get(id)
 	if node != null:
+		if property == "light_type":
+			var old_light := node.get_node_or_null("Light")
+			if old_light != null:
+				node.remove_child(old_light)
+				old_light.queue_free()
+			var old_marker := node.get_node_or_null("Marker")
+			if old_marker != null:
+				node.remove_child(old_marker)
+				old_marker.queue_free()
+			_build_light_visual(node, obj)
+		else:
+			_apply_visual_properties(node, obj)
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
+
+func set_text_property(id: String, property: String, value: Variant) -> void:
+	var obj := get_object(id)
+	if obj.is_empty():
+		return
+	obj[property] = value
+	var node: Node3D = nodes.get(id)
+	if node != null:
 		_apply_visual_properties(node, obj)
 	_dirty = true
 	dirty_changed.emit(true)
@@ -1373,19 +2429,39 @@ func set_light_property(id: String, property: String, value: Variant) -> void:
 # Animation and transport
 # -------------------------------------------------------------------------
 
+func _track_node_path(id: String) -> String:
+	var node: Node3D = nodes.get(id)
+	if node == null:
+		return ""
+	if is_inside_tree() and node.is_inside_tree() and is_ancestor_of(node):
+		return str(get_path_to(node))
+	if node.get_parent() == self or node.get_parent() == null:
+		return str(node.name)
+	var parts: Array[String] = []
+	var cur: Node = node
+	while cur != null and cur != self:
+		parts.push_front(str(cur.name))
+		cur = cur.get_parent()
+	return "/".join(parts)
+
+
 func get_track(id: String, channel: String) -> int:
 	var node: Node3D = nodes.get(id)
 	if node == null or animation == null:
 		return -1
-	return animation.find_track(NodePath("%s:%s" % [node.name, channel]), int(TRACK_TYPES.get(channel, Animation.TYPE_VALUE)))
+	var ttype := int(TRACK_TYPES.get(channel, Animation.TYPE_VALUE))
+	var idx := animation.find_track(NodePath("%s:%s" % [_track_node_path(id), channel]), ttype)
+	if idx < 0 and _track_node_path(id) != str(node.name):
+		idx = animation.find_track(NodePath("%s:%s" % [node.name, channel]), ttype)
+	return idx
 
 func _ensure_track(id: String, channel: String) -> int:
 	var node: Node3D = nodes.get(id)
 	if node == null or animation == null:
 		return -1
-	var path := NodePath("%s:%s" % [node.name, channel])
+	var path := NodePath("%s:%s" % [_track_node_path(id), channel])
 	var ttype := int(TRACK_TYPES.get(channel, Animation.TYPE_VALUE))
-	var index := animation.find_track(path, ttype)
+	var index := get_track(id, channel)
 	if index != -1:
 		return index
 	index = animation.add_track(ttype)
@@ -1784,6 +2860,9 @@ func _apply_key_edits_raw(id: String, channel: String, edits: Array, _label: Str
 	scene_changed.emit()
 	if anim_player != null:
 		anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
+	if anim_player != null:
+		anim_player.seek(current_time, true)
 	return {"ok": true, "error": "", "indices": result_indices}
 
 
@@ -1915,11 +2994,13 @@ func _bake_curve_plan(id: String, channel: String, start: float, end: float) -> 
 
 ## The one shared bake body. Runs inside a caller's transaction and never opens
 ## one of its own, so `move_key` can compose a key move and a re-bake.
-## `fractions` are eased fractions for cubic/family bakes; for family `baked`
-## they are the real sampled values from the live track.
+## For `cubic` and `preset`, interior keys between endpoints are stripped so only
+## the two authored endpoint keyframes remain on the timeline; curves evaluate
+## analytically at runtime and bake only on scene export.
+## For `baked` (legacy engine-ease), `fractions` carries the sampled values.
 func _bake_curve_range_raw(id: String, channel: String, start: float, end: float,
 		fractions: Array, family: String, preset: String,
-		restore_transition: float, handles: Dictionary) -> Dictionary:
+		restore_transition: float, handles: Dictionary, params: Dictionary = {}) -> Dictionary:
 	var plan := _bake_curve_plan(id, channel, start, end)
 	if not bool(plan.get("ok", false)):
 		var reason := str(plan.get("reason", ""))
@@ -1933,26 +3014,26 @@ func _bake_curve_range_raw(id: String, channel: String, start: float, end: float
 		if time > start + 0.000001 and time < end - 0.000001:
 			edits.append({"index": i, "delete": true})
 	edits.append({"index": start_index, "transition": 1.0})
-	var frames: Array = plan["frames"]
 	var inserted := 0
-	for j in range(frames.size()):
-		var time := float(int(frames[j])) / float(fps)
-		if time <= start + 0.000001 or time >= end - 0.000001:
-			continue
-		var value: Variant
-		if family == "baked" and j < fractions.size():
-			value = fractions[j]
-		else:
-			var raw_fraction := (time - start) / maxf(0.000001, end - start)
-			var eased := float(fractions[j]) if j < fractions.size() else raw_fraction
-			value = _curve_value(channel, plan["v0"], plan["v1"], eased)
-		edits.append({
-			"index": -1,
-			"time": time,
-			"value": value,
-			"transition": 1.0,
-		})
-		inserted += 1
+	if family == "baked":
+		var frames: Array = plan["frames"]
+		for j in range(frames.size()):
+			var time := float(int(frames[j])) / float(fps)
+			if time <= start + 0.000001 or time >= end - 0.000001:
+				continue
+			var value: Variant
+			if j < fractions.size():
+				value = fractions[j]
+			else:
+				var raw_fraction := (time - start) / maxf(0.000001, end - start)
+				value = _curve_value(channel, plan["v0"], plan["v1"], raw_fraction)
+			edits.append({
+				"index": -1,
+				"time": time,
+				"value": value,
+				"transition": 1.0,
+			})
+			inserted += 1
 	var channel_records: Array = []
 	for record in segments_for(id, channel):
 		var rstart := float(record.get("start", 0.0))
@@ -1972,6 +3053,10 @@ func _bake_curve_range_raw(id: String, channel: String, start: float, end: float
 		new_record["x2"] = clampf(float(handles.get("x2", 2.0 / 3.0)), 0.0, 1.0)
 		new_record["y2"] = clampf(float(handles.get("y2", 2.0 / 3.0)), -2.0, 3.0)
 	new_record["preset"] = preset
+	if family == "preset" and not params.is_empty():
+		var clean_params: Dictionary = SpeedCurve.sanitize_params(preset, params)
+		if SpeedCurve.has_custom_params(preset, clean_params):
+			new_record["params"] = clean_params
 	new_record["samples"] = inserted
 	new_record["restore_transition"] = clampf(restore_transition, 0.0, 4.0)
 	channel_records.append(new_record)
@@ -1979,7 +3064,8 @@ func _bake_curve_range_raw(id: String, channel: String, start: float, end: float
 	if not bool(result.get("ok", false)):
 		var error := str(result.get("error", ""))
 		return {"ok": false, "inserted": 0, "reason": error, "message": error}
-	var message := "%s baked · %d keys" % [_bake_label(family, preset), inserted]
+	var message := "%s baked · %d keys" % [_bake_label(family, preset), inserted] if family == "baked" \
+		else "%s applied" % _bake_label(family, preset)
 	return {"ok": true, "inserted": inserted, "reason": "", "message": message}
 
 
@@ -1988,19 +3074,20 @@ func _bake_label(family: String, preset: String) -> String:
 		return "Cubic"
 	if family == "baked":
 		return "Engine ease"
-	return "Preset " + preset
+	var label := SpeedCurve.family_label(preset)
+	return ("Preset " + label) if label != "" else ("Preset " + preset)
 
 
 func _bake_curve_range(id: String, channel: String, start: float, end: float,
 		fractions: Array, family: String, preset: String,
-		restore_transition: float, handles: Dictionary) -> Dictionary:
+		restore_transition: float, handles: Dictionary, params: Dictionary = {}) -> Dictionary:
 	var plan := _bake_curve_plan(id, channel, start, end)
 	if not bool(plan.get("ok", false)):
 		var reason := str(plan.get("reason", ""))
 		return {"ok": false, "inserted": 0, "reason": reason, "message": reason}
 	begin_edit("Bake curve")
 	var result := _bake_curve_range_raw(id, channel, start, end, fractions,
-		family, preset, restore_transition, handles)
+		family, preset, restore_transition, handles, params)
 	if not bool(result.get("ok", false)):
 		cancel_edit()
 	else:
@@ -2038,10 +3125,6 @@ func bake_cubic_segment(id: String, channel: String, start: float, end: float,
 	if not bool(plan.get("ok", false)):
 		var reason := str(plan.get("reason", ""))
 		return {"ok": false, "inserted": 0, "reason": reason, "message": reason}
-	var fractions := _plan_fractions(plan, start, end,
-		func(fraction: float) -> float:
-			return SpeedCurve.cubic_ease(fraction, x1, y1, x2, y2)
-	)
 	var restore := _restore_transition_for(id, channel, start, end)
 	var handles := {
 		"x1": clampf(x1, 0.0, 1.0),
@@ -2049,26 +3132,23 @@ func bake_cubic_segment(id: String, channel: String, start: float, end: float,
 		"x2": clampf(x2, 0.0, 1.0),
 		"y2": clampf(y2, -2.0, 3.0),
 	}
-	return _bake_curve_range(id, channel, start, end, fractions, "cubic", preset, restore, handles)
+	return _bake_curve_range(id, channel, start, end, [], "cubic", preset, restore, handles)
 
 
 func bake_curve_family_segment(id: String, channel: String, start: float, end: float,
-		family_id: String) -> Dictionary:
+		family_id: String, params: Variant = {}) -> Dictionary:
 	var plan := _bake_curve_plan(id, channel, start, end)
 	if not bool(plan.get("ok", false)):
 		var reason := str(plan.get("reason", ""))
 		return {"ok": false, "inserted": 0, "reason": reason, "message": reason}
-	var fractions := _plan_fractions(plan, start, end,
-		func(fraction: float) -> float:
-			return SpeedCurve.evaluate(family_id, fraction)
-	)
 	var restore := _restore_transition_for(id, channel, start, end)
-	return _bake_curve_range(id, channel, start, end, fractions, "preset", family_id, restore, {})
+	var clean_params: Dictionary = SpeedCurve.sanitize_params(family_id, params) if params is Dictionary else {}
+	return _bake_curve_range(id, channel, start, end, [], "preset", family_id, restore, {}, clean_params)
 
 
-## Compatibility wrapper used by older timeline code and tests: bake the
+## Compatibility wrapper used by older timeline code and tests: apply the
 ## segment that starts at `key_index` through the shared family path.
-func bake_curve_segment(id: String, channel: String, key_index: int, curve_id: String) -> Dictionary:
+func bake_curve_segment(id: String, channel: String, key_index: int, curve_id: String, params: Variant = {}) -> Dictionary:
 	var keys := get_channel_keys(id, channel)
 	if keys.size() < 2 or key_index < 0 or key_index >= keys.size() - 1:
 		var reason := "The last key has no following segment." if key_index >= keys.size() - 1 \
@@ -2076,10 +3156,9 @@ func bake_curve_segment(id: String, channel: String, key_index: int, curve_id: S
 		return {"ok": false, "inserted": 0, "reason": reason, "message": reason}
 	var start := float(keys[key_index]["time"])
 	var end := float(keys[key_index + 1]["time"])
-	var result := bake_curve_family_segment(id, channel, start, end, curve_id)
+	var result := bake_curve_family_segment(id, channel, start, end, curve_id, params)
 	if bool(result.get("ok", false)):
-		result["message"] = "%s baked · %d keys" % [
-			SpeedCurve.family_label(curve_id), int(result.get("inserted", 0))]
+		result["message"] = "%s applied" % SpeedCurve.family_label(curve_id)
 	return result
 
 
@@ -2190,6 +3269,7 @@ func move_key(id: String, channel: String, key_index: int, new_time: float,
 			"x2": float(record.get("x2", 2.0 / 3.0)),
 			"y2": float(record.get("y2", 2.0 / 3.0)),
 		}
+		var params: Dictionary = record.get("params", {}) if record.get("params", {}) is Dictionary else {}
 		var restore := clampf(float(record.get("restore_transition", 1.0)), 0.0, 4.0)
 		begin_edit("Move key")
 		var rebaking: Array = edit.duplicate(true)
@@ -2201,20 +3281,8 @@ func move_key(id: String, channel: String, key_index: int, new_time: float,
 		var plan := _bake_curve_plan(id, channel, span_start, span_end)
 		var baked := {"ok": false}
 		if bool(plan.get("ok", false)):
-			var fractions: Array
-			if family == "preset":
-				fractions = _plan_fractions(plan, span_start, span_end,
-					func(fraction: float) -> float:
-						return SpeedCurve.evaluate(preset, fraction)
-				)
-			else:
-				fractions = _plan_fractions(plan, span_start, span_end,
-					func(fraction: float) -> float:
-						return SpeedCurve.cubic_ease(fraction, float(handles["x1"]),
-							float(handles["y1"]), float(handles["x2"]), float(handles["y2"]))
-				)
 			baked = _bake_curve_range_raw(id, channel, span_start, span_end,
-				fractions, family, preset, restore, handles if family == "cubic" else {})
+				[], family, preset, restore, handles if family == "cubic" else {}, params)
 		if not bool(baked.get("ok", false)):
 			# The new span is too short (or its endpoints vanished): drop the
 			# record, keep the moved key, and stay in the same undo entry.
@@ -2370,21 +3438,33 @@ func convert_segment_to_cubic(id: String, channel: String, start: float, end: fl
 		if not (absf(float(candidate.get("start", 0.0)) - start) <= 0.001 \
 				and absf(float(candidate.get("end", 0.0)) - end) <= 0.001):
 			kept.append(candidate)
+	var rstart := float(record.get("start", start))
+	var rend := float(record.get("end", end))
 	kept.append({
 		"object": id,
 		"channel": channel,
-		"start": float(record.get("start", start)),
-		"end": float(record.get("end", end)),
+		"start": rstart,
+		"end": rend,
 		"family": "cubic",
 		"x1": 1.0 / 3.0,
 		"y1": 1.0 / 3.0,
 		"x2": 2.0 / 3.0,
 		"y2": 2.0 / 3.0,
 		"preset": "custom",
-		"samples": int(record.get("samples", 0)),
+		"samples": 0,
 		"restore_transition": clampf(float(record.get("restore_transition", 1.0)), 0.0, 4.0),
 	})
-	_replace_channel_records(id, channel, kept)
+	var edits: Array = []
+	var keys := get_channel_keys(id, channel)
+	for i in range(keys.size()):
+		var kt := float(keys[i]["time"])
+		if kt > rstart + 0.000001 and kt < rend - 0.000001:
+			edits.append({"index": i, "delete": true})
+	if not edits.is_empty():
+		_apply_key_edits_raw(id, channel, edits, "Convert to cubic", true, kept)
+	else:
+		_replace_channel_records(id, channel, kept)
+		_apply_curve_overrides(current_time)
 	end_edit()
 	return {"ok": true, "reason": "", "message": "Converted to cubic."}
 
@@ -2412,13 +3492,24 @@ func _curve_value(channel: String, v0: Variant, v1: Variant, fraction: float) ->
 
 
 func sample_channel(id: String, channel: String, time: float) -> Variant:
-	## Interpolated value at an arbitrary time, straight from the animation
-	## resource. The graph editor plots this so the curve matches playback
-	## exactly instead of approximating it in UI code.
+	## Interpolated value at an arbitrary time. Cubic and preset curve records
+	## evaluate analytically between their two endpoint keyframes so the track
+	## stays clean (2 keys) while matching playback and export.
 	var track := get_track(id, channel)
 	if track < 0:
 		return null
 	var t := clampf(time, 0.0, duration)
+	var record := curve_segment_at(id, channel, t)
+	if not record.is_empty():
+		var family := str(record.get("family", ""))
+		if family == "cubic" or family == "preset":
+			var start := float(record.get("start", 0.0))
+			var end := float(record.get("end", 0.0))
+			if end > start + 0.000001:
+				var v0: Variant = _track_key_value_at(track, start)
+				var v1: Variant = _track_key_value_at(track, end)
+				if v0 != null and v1 != null:
+					return _evaluate_curve_record(record, channel, v0, v1, t)
 	match channel:
 		"position":
 			return animation.position_track_interpolate(track, t)
@@ -2427,6 +3518,147 @@ func sample_channel(id: String, channel: String, time: float) -> Variant:
 		"scale":
 			return animation.scale_track_interpolate(track, t)
 	return null
+
+
+func _track_key_value_at(track: int, time: float) -> Variant:
+	if animation == null or track < 0:
+		return null
+	var best_idx := -1
+	var best_dist := 0.002
+	for ki in range(animation.track_get_key_count(track)):
+		var dist := absf(animation.track_get_key_time(track, ki) - time)
+		if dist <= best_dist:
+			best_dist = dist
+			best_idx = ki
+	if best_idx >= 0:
+		return animation.track_get_key_value(track, best_idx)
+	return null
+
+
+func _evaluate_curve_record(record: Dictionary, channel: String,
+		v0: Variant, v1: Variant, time: float) -> Variant:
+	var start := float(record.get("start", 0.0))
+	var end := float(record.get("end", 0.0))
+	var u := clampf((time - start) / maxf(0.000001, end - start), 0.0, 1.0)
+	var eased := u
+	if str(record.get("family", "")) == "cubic":
+		eased = SpeedCurve.cubic_ease(
+			u,
+			float(record.get("x1", 1.0 / 3.0)),
+			float(record.get("y1", 1.0 / 3.0)),
+			float(record.get("x2", 2.0 / 3.0)),
+			float(record.get("y2", 2.0 / 3.0))
+		)
+	else:
+		eased = SpeedCurve.evaluate(
+			str(record.get("preset", "")),
+			u,
+			record.get("params", {})
+		)
+	return _curve_value(channel, v0, v1, eased)
+
+
+func _apply_curve_overrides(time: float) -> void:
+	if animation == null or animation_system == null:
+		return
+	var segments := curve_segments()
+	if segments.is_empty():
+		return
+	var t := clampf(time, 0.0, duration)
+	for raw in segments:
+		if not (raw is Dictionary):
+			continue
+		var record := raw as Dictionary
+		var family := str(record.get("family", ""))
+		if family != "cubic" and family != "preset":
+			continue
+		var start := float(record.get("start", 0.0))
+		var end := float(record.get("end", 0.0))
+		if t < start - 0.000001 or t > end + 0.000001:
+			continue
+		var obj_id := str(record.get("object", ""))
+		var channel := str(record.get("channel", ""))
+		var node: Node3D = nodes.get(obj_id) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		var track := get_track(obj_id, channel)
+		if track < 0:
+			continue
+		var v0: Variant = _track_key_value_at(track, start)
+		var v1: Variant = _track_key_value_at(track, end)
+		if v0 == null or v1 == null:
+			continue
+		var value: Variant = _evaluate_curve_record(record, channel, v0, v1, t)
+		match channel:
+			"position":
+				if value is Vector3:
+					node.position = value as Vector3
+			"rotation":
+				if value is Quaternion:
+					node.quaternion = (value as Quaternion).normalized()
+			"scale":
+				if value is Vector3:
+					node.scale = value as Vector3
+
+
+## Bakes all active cubic/preset curve records onto an external export Animation
+## clone without mutating the live document track or keyframe count.
+func bake_curves_onto_animation(export_anim: Animation, name_remap: Dictionary = {}) -> void:
+	if export_anim == null:
+		return
+	for raw in curve_segments():
+		if not (raw is Dictionary):
+			continue
+		var record := raw as Dictionary
+		var family := str(record.get("family", ""))
+		if family != "cubic" and family != "preset":
+			continue
+		var obj_id := str(record.get("object", ""))
+		var channel := str(record.get("channel", ""))
+		if obj_id == "" or not (channel in CHANNELS):
+			continue
+		var live_node: Node3D = nodes.get(obj_id) as Node3D
+		if live_node == null:
+			continue
+		var exported_name := str(name_remap.get(str(live_node.name), str(live_node.name)))
+		var track_path := NodePath("%s:%s" % [exported_name, channel])
+		var track_type := int(TRACK_TYPES.get(channel, Animation.TYPE_VALUE))
+		var ti := export_anim.find_track(track_path, track_type)
+		if ti < 0:
+			continue
+		var start := float(record.get("start", 0.0))
+		var end := float(record.get("end", 0.0))
+		if end <= start + 0.000001:
+			continue
+		var v0: Variant = null
+		var v1: Variant = null
+		for ki in range(export_anim.track_get_key_count(ti)):
+			var kt := export_anim.track_get_key_time(ti, ki)
+			if v0 == null and absf(kt - start) <= 0.002:
+				v0 = export_anim.track_get_key_value(ti, ki)
+			if absf(kt - end) <= 0.002:
+				v1 = export_anim.track_get_key_value(ti, ki)
+		if v0 == null or v1 == null:
+			continue
+		for ki in range(export_anim.track_get_key_count(ti) - 1, -1, -1):
+			var kt := export_anim.track_get_key_time(ti, ki)
+			if kt > start + 0.000001 and kt < end - 0.000001:
+				export_anim.track_remove_key(ti, ki)
+		var sample_fps := maxf(24.0, float(fps))
+		var steps := clampi(int(round((end - start) * sample_fps)), 2, 120)
+		for step_idx in range(1, steps):
+			var sample_time := lerpf(start, end, float(step_idx) / float(steps))
+			var sample_value: Variant = _evaluate_curve_record(record, channel, v0, v1, sample_time)
+			var inserted_idx := -1
+			match channel:
+				"position":
+					inserted_idx = export_anim.position_track_insert_key(ti, sample_time, _as_vec3(sample_value))
+				"rotation":
+					inserted_idx = export_anim.rotation_track_insert_key(ti, sample_time, _as_quat(sample_value))
+				"scale":
+					inserted_idx = export_anim.scale_track_insert_key(ti, sample_time, _as_vec3(sample_value))
+			if inserted_idx >= 0:
+				export_anim.track_set_key_transition(ti, inserted_idx, 1.0)
 
 func get_key_index_at(id: String, channel: String, time: float, tolerance: float = 0.04) -> int:
 	var track := get_track(id, channel)
@@ -2475,19 +3707,46 @@ func set_key_time(id: String, channel: String, key_index: int, new_time: float) 
 	var track := get_track(id, channel)
 	if track < 0 or key_index < 0 or key_index >= animation.track_get_key_count(track):
 		return -1
+	var old_time := float(animation.track_get_key_time(track, key_index))
 	new_time = clampf(snappedf(new_time, 1.0 / float(fps)) if snap else new_time, 0.0, duration)
+	var updated_records: Array = []
+	var touched_records := false
+	for record in segments_for(id, channel):
+		var rstart := float(record.get("start", 0.0))
+		var rend := float(record.get("end", 0.0))
+		if absf(rstart - old_time) <= 0.001:
+			touched_records = true
+			var next_start := minf(new_time, rend - 0.002)
+			new_time = next_start
+			var copy := (record as Dictionary).duplicate(true)
+			copy["start"] = next_start
+			if float(copy["end"]) > float(copy["start"]) + 0.001:
+				updated_records.append(copy)
+		elif absf(rend - old_time) <= 0.001:
+			touched_records = true
+			var next_end := maxf(new_time, rstart + 0.002)
+			new_time = next_end
+			var copy := (record as Dictionary).duplicate(true)
+			copy["end"] = next_end
+			if float(copy["end"]) > float(copy["start"]) + 0.001:
+				updated_records.append(copy)
+		else:
+			updated_records.append(record)
 	var value = animation.track_get_key_value(track, key_index)
 	var transition := animation.track_get_key_transition(track, key_index)
 	animation.track_remove_key(track, key_index)
 	var new_index := _insert_track_value(track, channel, new_time, value)
 	if new_index >= 0:
 		animation.track_set_key_transition(track, new_index, transition)
+	if touched_records:
+		_replace_channel_records(id, channel, updated_records)
 	animation.length = duration
 	_dirty = true
 	dirty_changed.emit(true)
 	keyframes_changed.emit(id)
 	if anim_player != null:
 		anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
 	return new_index
 
 func set_key_value(id: String, channel: String, key_index: int, value: Variant) -> void:
@@ -2500,6 +3759,7 @@ func set_key_value(id: String, channel: String, key_index: int, value: Variant) 
 	keyframes_changed.emit(id)
 	if anim_player != null:
 		anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
 
 func _remove_keys_outside_duration() -> void:
 	if animation == null:
@@ -2519,6 +3779,11 @@ func seek(time: float, silent: bool = false) -> void:
 			anim_player.play(ANIMATION_NAME)
 		anim_player.pause()
 		anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
+	if particle_system != null:
+		particle_system.evaluate_all(current_time)
+	if cloth_system != null:
+		cloth_system.evaluate_all(current_time)
 	if not silent:
 		playback_changed.emit(current_time, false)
 
@@ -2601,8 +3866,15 @@ func seek_sequence(time: float, silent: bool = false) -> void:
 	animation_system.seek_sequence(time)
 	_adopt_active_animation()
 	current_time = animation_system.active_local_time()
+	var seq_time: float = animation_system.sequence_time()
 	if media_system != null:
-		media_system.seek_sequence(animation_system.sequence_time(), _sequence_playing)
+		media_system.seek_sequence(seq_time, _sequence_playing)
+	# A paused seek must leave particles and cloth exactly where a render of the
+	# same frame would put them; both simulate against the sequence clock.
+	if particle_system != null:
+		particle_system.evaluate_all(seq_time)
+	if cloth_system != null:
+		cloth_system.evaluate_all(seq_time)
 	if not silent:
 		playback_changed.emit(current_time, _sequence_playing)
 
@@ -2684,6 +3956,7 @@ func set_duration(value: float) -> void:
 	current_time = clampf(current_time, 0.0, duration)
 	if anim_player != null:
 		anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
 	_dirty = true
 	dirty_changed.emit(true)
 	scene_changed.emit()
@@ -2942,6 +4215,7 @@ func _refresh_animation() -> void:
 	anim_player.play(ANIMATION_NAME)
 	anim_player.pause()
 	anim_player.seek(current_time, true)
+	_apply_curve_overrides(current_time)
 
 # -------------------------------------------------------------------------
 # Bone keys (shared contract with the rig workstream)
@@ -3067,6 +4341,39 @@ func set_snap(enabled: bool) -> void:
 	_dirty = true
 	dirty_changed.emit(true)
 
+func set_sky_hdri(rel_path: String, exposure: float = -1.0, rotation_deg: float = INF) -> void:
+	begin_edit("Set Sky HDRI")
+	sky_mode = "hdri" if rel_path != "" else "studio"
+	sky_hdri_path = rel_path
+	if exposure >= 0.0:
+		sky_hdri_exposure = clampf(exposure, 0.05, 8.0)
+	if is_finite(rotation_deg):
+		sky_hdri_rotation = rotation_deg
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	sky_changed.emit()
+	scene_changed.emit()
+
+func clear_sky_hdri() -> void:
+	begin_edit("Clear Sky HDRI")
+	sky_mode = "procedural"
+	sky_hdri_path = ""
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	sky_changed.emit()
+	scene_changed.emit()
+
+func set_sky_properties(exposure: float, rotation_deg: float) -> void:
+	begin_edit("Adjust Sky")
+	sky_hdri_exposure = clampf(exposure, 0.05, 8.0)
+	sky_hdri_rotation = wrapf(rotation_deg, -360.0, 360.0)
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	sky_changed.emit()
+
 # -------------------------------------------------------------------------
 # Render helpers
 # -------------------------------------------------------------------------
@@ -3087,15 +4394,23 @@ func update_marker_scales(view: Camera3D) -> void:
 		if marker == null:
 			continue
 		if markers_hidden:
-			marker.visible = false
+			if marker.visible:
+				marker.visible = false
 			continue
 		var dist := cam_pos.distance_to(node.global_position)
 		# A gizmo is a locator, not a miniature object: keep it large enough to
 		# read as a camera or light instead of a speck, and let the selection
 		# brighten it so the outliner and the viewport agree.
-		marker.scale = Vector3.ONE * clampf(dist * 0.072, 0.05, 3.0)
-		_tint_marker(marker, str(id) == selected_id)
-		marker.visible = dist > 0.6 and not view.is_position_behind(node.global_position)
+		var target_scale := Vector3.ONE * clampf(dist * 0.072, 0.05, 3.0)
+		if not marker.scale.is_equal_approx(target_scale):
+			marker.scale = target_scale
+		var bright := str(id) == selected_id
+		if not marker.has_meta("kinema_marker_bright") or bool(marker.get_meta("kinema_marker_bright")) != bright:
+			marker.set_meta("kinema_marker_bright", bright)
+			_tint_marker(marker, bright)
+		var should_show := dist > 0.6 and not view.is_position_behind(node.global_position)
+		if marker.visible != should_show:
+			marker.visible = should_show
 
 ## Brighten every body surface together. The marker is normally one
 ## MeshInstance3D with one surface per body part, so a single material walk
@@ -3154,8 +4469,8 @@ func get_object_aabb(id: String) -> AABB:
 # -------------------------------------------------------------------------
 #
 # Imported glTF/GLB objects keep their generated node tree live. The document
-# stores only the UI state (visibility overrides and the selected part path);
-# the part list itself is derived from the loaded model on every call.
+# stores UI overrides (visibility, empty-part transforms and the selected part
+# path); the part list itself is derived from the loaded model on every call.
 
 ## One entry per listed Node3D descendant of the import's generated model, in
 ## deterministic tree order. Returns [] for a non-import, a missing object or a
@@ -3179,11 +4494,11 @@ func import_parts(id: String) -> Array:
 	return parts
 
 
-## Only glTF/GLB imports carry a meaningful scene hierarchy. OBJ is imported as
-## one flat mesh by design.
+## glTF/GLB, FBX, and Godot native scenes carry a scene hierarchy. OBJ is
+## imported as one flat mesh by design.
 func _exposes_import_parts(model_rel_path: String) -> bool:
 	var extension := model_rel_path.get_extension().to_lower()
-	return extension == "gltf" or extension == "glb"
+	return extension in ["gltf", "glb", "fbx", "tscn", "scn"]
 
 
 func get_import_part_node(id: String, part_path: String) -> Node3D:
@@ -3216,6 +4531,71 @@ func set_import_part_visible(id: String, part_path: String, visible: bool) -> vo
 	end_edit()
 	object_changed.emit(id)
 	scene_changed.emit()
+
+
+## Imported empty transform nodes are real transform anchors, like scene
+## Empty objects. Mesh, light, camera and skeleton rows stay selection-only so
+## a part tap can never silently move the whole import root.
+func is_import_part_transformable(id: String, part_path: String) -> bool:
+	var node := get_import_part_node(id, part_path)
+	return node != null and _import_part_kind(node) == "empty"
+
+
+## Commit one empty-part transform edit. Joint-proxy imports keep their bone
+## pose as the source of truth (the rig frame hook syncs the node every frame),
+## while flat imports store a local override on the import object so the edit
+## survives save/load and undo snapshots.
+func set_import_part_transform(id: String, part_path: String, position: Vector3,
+		rotation: Quaternion, p_scale: Vector3) -> bool:
+	var node := get_import_part_node(id, part_path)
+	if node == null or _import_part_kind(node) != "empty":
+		return false
+	var next_rotation := rotation.normalized()
+	if _vec3_close(node.position, position, 0.00001) \
+			and node.quaternion.angle_to(next_rotation) <= deg_to_rad(0.01) \
+			and _vec3_close(node.scale, p_scale, 0.00001):
+		return true
+	if _joint_proxy_bone_for_part(id, part_path) != "":
+		# A proxy edit only exists through the bone pose. If the rig cannot
+		# apply it, report failure instead of silently dropping the drag.
+		if rig_system == null or not rig_system.set_joint_proxy_node_transform(
+				id, part_path, position, next_rotation, p_scale):
+			return false
+	else:
+		node.position = position
+		node.quaternion = next_rotation
+		node.scale = p_scale
+		var obj := get_object(id)
+		if not obj.is_empty():
+			var overrides: Dictionary = obj.get("part_transforms", {})
+			var copy: Dictionary = overrides.duplicate(true)
+			copy[part_path] = {
+				"position": position,
+				"rotation": next_rotation,
+				"scale": p_scale,
+			}
+			obj["part_transforms"] = copy
+	_dirty = true
+	dirty_changed.emit(true)
+	transform_changed.emit(id)
+	return true
+
+
+## The joint-proxy bone that drives a part node, or "" when the part is not
+## part of an adopted imported rig.
+func _joint_proxy_bone_for_part(id: String, part_path: String) -> String:
+	if rig_system == null:
+		return ""
+	var rig: Dictionary = rig_system.get_rig(id)
+	if rig.is_empty() or not bool(rig.get("joint_proxy", false)):
+		return ""
+	var rel := part_path.trim_prefix("Model/")
+	var paths: Array = rig.get("joint_node_paths", [])
+	var index := paths.find(rel)
+	var bones: Array = rig.get("bones", [])
+	if index < 0 or index >= bones.size():
+		return ""
+	return str((bones[index] as Dictionary).get("name", ""))
 
 
 func get_import_part_aabb(id: String, part_path: String) -> AABB:
@@ -3343,6 +4723,25 @@ func _apply_import_part_visibility(node: Node3D, obj: Dictionary) -> void:
 			part = node.get_node_or_null(NodePath(str(path))) as Node3D
 		if part != null:
 			part.visible = bool(overrides[path])
+
+
+func _apply_import_part_transforms(node: Node3D, obj: Dictionary) -> void:
+	var overrides: Variant = obj.get("part_transforms", {})
+	if not (overrides is Dictionary):
+		return
+	var id := str(obj.get("id", ""))
+	for path in overrides.keys():
+		var raw: Variant = overrides[path]
+		if not (raw is Dictionary):
+			continue
+		var part := _resolve_import_part_node(id, str(path))
+		if part == null:
+			part = node.get_node_or_null(NodePath(str(path))) as Node3D
+		if part == null:
+			continue
+		part.position = _as_vec3(raw.get("position", Vector3.ZERO))
+		part.quaternion = _as_quat(raw.get("rotation", Quaternion.IDENTITY))
+		part.scale = _as_vec3(raw.get("scale", Vector3.ONE))
 
 
 func _node_world_aabb(root: Node3D, include_hidden: bool = false) -> AABB:

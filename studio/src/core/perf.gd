@@ -41,24 +41,22 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_elapsed += delta
 	_adapt_cooldown = maxf(0.0, _adapt_cooldown - delta)
-	var measured_fps := float(Performance.get_monitor(Performance.TIME_FPS))
-	var measured_frame := float(Performance.get_monitor(Performance.TIME_PROCESS))
-	if measured_frame > 0.0:
-		fps = measured_fps
-		frame_ms = measured_frame * 1000.0
+	if _elapsed < EMIT_INTERVAL:
+		return
+	_elapsed = 0.0
+	fps = float(Performance.get_monitor(Performance.TIME_FPS))
+	process_ms = float(Performance.get_monitor(Performance.TIME_PROCESS)) * 1000.0
+	if process_ms > 0.0:
+		frame_ms = process_ms
+		if samples.size() >= HISTORY:
+			samples.remove_at(0)
 		samples.append(frame_ms)
-		while samples.size() > HISTORY:
-			samples.pop_front()
-	if _elapsed >= EMIT_INTERVAL:
-		_elapsed = 0.0
-		fps = float(Performance.get_monitor(Performance.TIME_FPS))
-		process_ms = float(Performance.get_monitor(Performance.TIME_PROCESS)) * 1000.0
-		physics_ms = 0.0
-		node_count = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
-		draw_calls = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
-		primitives = int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
-		_adapt()
-		sample_updated.emit(sample())
+	physics_ms = 0.0
+	node_count = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+	draw_calls = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	primitives = int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+	_adapt()
+	sample_updated.emit(sample())
 
 
 func sample() -> Dictionary:

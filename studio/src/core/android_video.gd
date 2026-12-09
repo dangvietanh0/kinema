@@ -41,6 +41,11 @@ func available() -> bool:
 	_reason = REASON
 	if not is_android():
 		return false
+	# Inside the Godot Android Editor, custom APK Java sources (studio.kinema.media.*)
+	# are not bundled in classes.dex; avoid triggering a C++ JavaClassWrapper error.
+	if OS.has_feature("editor"):
+		_reason = REASON
+		return false
 	if not Engine.has_singleton("JavaClassWrapper"):
 		_reason = "The Android Java bridge is not available in this runtime."
 		return false
@@ -65,7 +70,7 @@ func reason() -> String:
 
 
 func frames_available() -> bool:
-	if not is_android():
+	if not is_android() or OS.has_feature("editor"):
 		return false
 	if _frames == null:
 		if not Engine.has_singleton("JavaClassWrapper"):
@@ -192,6 +197,8 @@ func build_manifest(options: Dictionary) -> Dictionary:
 		count = maxi(1, int(round(maxf(1.0 / float(fps), end - start) * float(fps))))
 	var audio_out: Array = []
 	var project_dir := str(options.get("project_dir", ""))
+	if project_dir.begins_with("user://") or project_dir.begins_with("res://"):
+		project_dir = ProjectSettings.globalize_path(project_dir)
 	for raw in options.get("audio", []):
 		if not raw is Dictionary:
 			continue
@@ -199,7 +206,9 @@ func build_manifest(options: Dictionary) -> Dictionary:
 		var path := str(track.get("path", track.get("file", "")))
 		if path == "":
 			continue
-		if project_dir != "" and not path.is_absolute_path() and not path.begins_with("user://") and not path.begins_with("res://"):
+		if path.begins_with("user://") or path.begins_with("res://"):
+			path = ProjectSettings.globalize_path(path)
+		elif project_dir != "" and not path.is_absolute_path():
 			path = project_dir.path_join(path)
 		audio_out.append({
 			"path": path,
@@ -210,13 +219,18 @@ func build_manifest(options: Dictionary) -> Dictionary:
 			"fadeIn": float(track.get("fadeIn", track.get("fade_in", 0.0))),
 			"fadeOut": float(track.get("fadeOut", track.get("fade_out", 0.0))),
 		})
+	var raw_frame_dir := str(options.get("frame_dir", options.get("frameDir", "")))
+	if raw_frame_dir.begins_with("user://") or raw_frame_dir.begins_with("res://"):
+		raw_frame_dir = ProjectSettings.globalize_path(raw_frame_dir)
+	var even_width := maxi(2, int(options.get("width", 1920)) & ~1)
+	var even_height := maxi(2, int(options.get("height", 1080)) & ~1)
 	return {
-		"width": maxi(2, int(options.get("width", 1920))),
-		"height": maxi(2, int(options.get("height", 1080))),
+		"width": even_width,
+		"height": even_height,
 		"fps": fps,
 		"bitrate": maxi(1, int(options.get("bitrate", 12000000))),
 		"audioBitrate": maxi(8000, int(options.get("audio_bitrate", options.get("audioBitrate", 192000)))),
-		"frameDir": str(options.get("frame_dir", options.get("frameDir", ""))),
+		"frameDir": raw_frame_dir,
 		"framePattern": str(options.get("frame_pattern", options.get("framePattern", DEFAULT_PATTERN))),
 		"frameCount": count,
 		"audio": audio_out,

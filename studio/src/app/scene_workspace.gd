@@ -13,6 +13,7 @@ signal timeline_collapse_requested
 ## Emitted when a Scene panel is fully hidden or restored. The editor mirrors
 ## the state into the top tool strip and the persisted preference.
 signal panel_hidden_changed(id: String, hidden: bool)
+signal narrow_action_requested(id: String)
 
 const COLUMN_DEFAULT := 240.0
 const COLUMN_MIN := 180.0
@@ -27,7 +28,10 @@ const STAGE_FLOOR_H := 160.0
 const BAND_HEIGHT_KEY := "ui.timeline.band_height"
 const OVERLAY_MARGIN := 16.0
 const OVERLAY_MAX := 320.0
+const NARROW_BAR := 600.0
 const WorkspacePanelScript = preload("res://src/ui/components/workspace_panel.gd")
+const ToolRailScript = preload("res://src/ui/components/tool_rail.gd")
+const ContextualStripScript = preload("res://src/ui/components/contextual_strip.gd")
 
 var _body: HBoxContainer
 var _stage_mount: Control
@@ -51,11 +55,18 @@ var _timeline_mount: Control
 var _transport_bar: PanelContainer
 var _overlay_host: Control
 var _workspace_panel: Control
+var _hud_layer: Control
+var _tool_rail: Control
+var _contextual_strip: Control
+var _narrow_pill: PanelContainer
+var _narrow_buttons: Dictionary = {}
+var _hud_right_inset := 0.0
+var _hud_visible := true
 var _timeline: Control
 var _timeline_expanded := false
 var _right_column_docked := false
-var _outliner_hidden := false
-var _inspector_hidden := false
+var _outliner_hidden := true
+var _inspector_hidden := true
 
 
 func _ready() -> void:
@@ -98,6 +109,53 @@ func _bind() -> void:
 		_column_splitter.mouse_default_cursor_shape = Control.CURSOR_HSIZE
 		if not _column_splitter.gui_input.is_connected(_on_splitter_input):
 			_column_splitter.gui_input.connect(_on_splitter_input)
+	_ensure_stage_hud()
+
+
+func _ensure_stage_hud() -> void:
+	if _hud_layer != null:
+		return
+	_hud_layer = Control.new()
+	_hud_layer.name = "StageHud"
+	_hud_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_hud_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_hud_layer)
+	if _overlay_host != null and _overlay_host.get_parent() == self:
+		move_child(_hud_layer, _overlay_host.get_index())
+
+	_tool_rail = ToolRailScript.new()
+	_tool_rail.name = "ToolRail"
+	_tool_rail.collapsed_changed.connect(func(_c: bool) -> void: _layout_stage_hud())
+	_hud_layer.add_child(_tool_rail)
+
+	_contextual_strip = ContextualStripScript.new()
+	_contextual_strip.name = "ContextualStrip"
+	_contextual_strip.visible = false
+	_hud_layer.add_child(_contextual_strip)
+
+	_narrow_pill = PanelContainer.new()
+	_narrow_pill.name = "NarrowCornerPill"
+	var pstyle := Kit.flat_style(Color(0.047, 0.047, 0.047, 0.92), Kit.R_FLOAT, Kit.BORDER_SOFT, 1)
+	pstyle.content_margin_left = 4
+	pstyle.content_margin_right = 4
+	pstyle.content_margin_top = 4
+	pstyle.content_margin_bottom = 4
+	_narrow_pill.add_theme_stylebox_override("panel", pstyle)
+	_narrow_pill.visible = false
+	var prow := HBoxContainer.new()
+	prow.add_theme_constant_override("separation", 4)
+	_narrow_pill.add_child(prow)
+	for pair in [["add", "plus", "Add object"], ["panel", "layers", "Scene panel"]]:
+		var bid := str(pair[0])
+		var btn: Button = Kit.icon_button(str(pair[1]), str(pair[2]), 44, 18)
+		btn.name = "Narrow_" + bid
+		btn.toggle_mode = bid == "panel"
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.set_meta("action_id", bid)
+		btn.pressed.connect(func() -> void: narrow_action_requested.emit(bid))
+		prow.add_child(btn)
+		_narrow_buttons[bid] = btn
+	_hud_layer.add_child(_narrow_pill)
 
 
 func _style_chrome() -> void:
@@ -177,6 +235,48 @@ func transport_bar() -> PanelContainer:
 
 func overlay_host() -> Control:
 	return _overlay_host
+
+
+func hud_layer() -> Control:
+	return _hud_layer
+
+
+func tool_rail() -> Control:
+	return _tool_rail
+
+
+func contextual_strip() -> Control:
+	return _contextual_strip
+
+
+func narrow_button(id: String) -> Button:
+	return _narrow_buttons.get(id, null) as Button
+
+
+func set_hud_visible(enabled: bool) -> void:
+	_hud_visible = enabled
+	if _hud_layer != null:
+		_hud_layer.visible = enabled
+
+
+func set_hud_right_inset(inset: float) -> void:
+	_hud_right_inset = maxf(0.0, inset)
+	_apply_geometry()
+
+
+func set_narrow_panel_active(active: bool) -> void:
+	var btn := narrow_button("panel")
+	if btn == null:
+		return
+	btn.set_pressed_no_signal(active)
+	btn.remove_theme_stylebox_override("normal")
+	btn.remove_theme_stylebox_override("pressed")
+	if active:
+		var st := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+		st.border_width_bottom = 2
+		st.border_color = Kit.FOCUS_BRIGHT
+		btn.add_theme_stylebox_override("normal", st)
+		btn.add_theme_stylebox_override("pressed", st.duplicate())
 
 
 func workspace_panel() -> Control:
@@ -293,11 +393,40 @@ func _apply_geometry() -> void:
 	if _timeline_panel == null or _body == null:
 		return
 	var band := BAND_COLLAPSED if not _timeline_expanded else band_height()
+	var floating_pill := (not _timeline_expanded) and size.x >= NARROW_BAR
+	if _transport_bar != null and _transport_bar.has_method("set_floating_pill"):
+		_transport_bar.call("set_floating_pill", floating_pill)
 	_timeline_panel.custom_minimum_size.y = band
-	_timeline_panel.offset_top = -band
-	_timeline_panel.offset_bottom = 0.0
-	_body.offset_top = 0.0
-	_body.offset_bottom = -(band + float(Kit.GUTTER))
+	if floating_pill:
+		_timeline_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		_timeline_panel.anchor_left = 0.5
+		_timeline_panel.anchor_right = 0.5
+		_timeline_panel.anchor_top = 1.0
+		_timeline_panel.anchor_bottom = 1.0
+		_timeline_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		_timeline_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		var shift_x := -_hud_right_inset * 0.5 if not right_column_visible() else 0.0
+		_timeline_panel.offset_left = shift_x
+		_timeline_panel.offset_right = shift_x
+		_timeline_panel.offset_top = -(band + 8.0)
+		_timeline_panel.offset_bottom = -8.0
+		_body.offset_top = 0.0
+		_body.offset_bottom = 0.0
+	else:
+		_timeline_panel.add_theme_stylebox_override(
+			"panel", Kit.flat_style(Kit.SURFACE, 0, Color(0, 0, 0, 0), 0))
+		_timeline_panel.anchor_left = 0.0
+		_timeline_panel.anchor_right = 1.0
+		_timeline_panel.anchor_top = 1.0
+		_timeline_panel.anchor_bottom = 1.0
+		_timeline_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		_timeline_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		_timeline_panel.offset_left = 0.0
+		_timeline_panel.offset_right = 0.0
+		_timeline_panel.offset_top = -band
+		_timeline_panel.offset_bottom = 0.0
+		_body.offset_top = 0.0
+		_body.offset_bottom = -(band + float(Kit.GUTTER))
 	if _band_drag_handle != null:
 		_band_drag_handle.visible = _timeline_expanded
 		_band_drag_handle.anchor_left = 0.0
@@ -309,6 +438,55 @@ func _apply_geometry() -> void:
 		_band_drag_handle.offset_top = -band - BAND_HANDLE_H * 0.5
 		_band_drag_handle.offset_bottom = -band + BAND_HANDLE_H * 0.5
 	_apply_right_column()
+	_layout_stage_hud()
+
+
+func _layout_stage_hud() -> void:
+	if _hud_layer == null:
+		return
+	var narrow := size.x > 0.0 and size.x < NARROW_BAR
+	var right_col_w := _effective_column_width() + (COLUMN_SPLITTER_WIDTH if right_column_visible() else 0.0)
+	var stage_w := maxf(240.0, size.x - right_col_w)
+	var bottom_reserve := 0.0
+	if _timeline_panel != null and _timeline_panel.visible:
+		if _timeline_expanded or narrow:
+			bottom_reserve = BAND_COLLAPSED + float(Kit.GUTTER) if not _timeline_expanded else band_height() + float(Kit.GUTTER)
+		else:
+			bottom_reserve = BAND_COLLAPSED + 16.0
+	var stage_h := maxf(120.0, size.y - bottom_reserve)
+	var right_reserve := _hud_right_inset if right_col_w <= 0.0 else 0.0
+	if _tool_rail != null:
+		_tool_rail.position = Vector2(8.0, 8.0)
+		var rail_max_h := maxf(52.0, stage_h - 16.0 - (52.0 if (narrow and _contextual_strip != null and _contextual_strip.visible) else 0.0))
+		_tool_rail.call("set_max_height", rail_max_h)
+	if _narrow_pill != null:
+		_narrow_pill.visible = narrow and _hud_visible
+		if _narrow_pill.visible:
+			var pw := maxf(100.0, _narrow_pill.get_combined_minimum_size().x)
+			var ph := maxf(52.0, _narrow_pill.get_combined_minimum_size().y)
+			_narrow_pill.size = Vector2(pw, ph)
+			# Sit directly below the 92x92 top-right NavGizmo (y = 8..100) so the two
+			# never collide or steal taps at < 600 dp.
+			_narrow_pill.position = Vector2(maxf(8.0, stage_w - pw - 10.0 - right_reserve), 108.0)
+	if _contextual_strip != null:
+		var rail_r := 60.0
+		if _tool_rail != null:
+			rail_r = (_tool_rail.call("rail_rect") as Rect2).end.x
+		if not narrow:
+			var left_min := rail_r + 10.0
+			var nav_reserve := 102.0 + 10.0 + right_reserve
+			var max_w := maxf(120.0, stage_w - left_min - nav_reserve)
+			_contextual_strip.call("set_max_width", max_w)
+			var sw: float = _contextual_strip.size.x
+			var sx := clampf((stage_w - sw) * 0.5, left_min, maxf(left_min, stage_w - nav_reserve - sw))
+			_contextual_strip.position = Vector2(sx, 8.0)
+		else:
+			var max_w := maxf(120.0, stage_w - 16.0)
+			_contextual_strip.call("set_max_width", max_w)
+			var sw: float = _contextual_strip.size.x
+			var sh: float = _contextual_strip.size.y
+			var sx := maxf(8.0, (stage_w - sw) * 0.5)
+			_contextual_strip.position = Vector2(sx, maxf(8.0, stage_h - sh - 8.0))
 
 
 func _on_band_drag_input(event: InputEvent) -> void:

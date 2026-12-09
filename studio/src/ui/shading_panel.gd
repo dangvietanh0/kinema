@@ -11,6 +11,8 @@ signal delete_requested(material_id: String)
 signal color_requested(property: String, current: Color, material_id: String)
 signal target_picked(object_id: String, part_path: String, surface: int)
 signal library_expanded_changed(expanded: bool)
+signal import_material_requested
+signal export_material_requested(material_id: String)
 
 const MaterialSheetScript = preload("res://src/ui/material_sheet.gd")
 const MaterialEditorSheetScript = preload("res://src/ui/material_editor_sheet.gd")
@@ -278,6 +280,10 @@ func setup(doc) -> void:
 		_library.changed.connect(_on_library_changed)
 		_library.assigned.connect(_on_library_assigned)
 		_library.delete_requested.connect(_on_child_delete_requested)
+		if _library.has_signal("import_material_requested"):
+			_library.connect("import_material_requested", func() -> void: import_material_requested.emit())
+		if _library.has_signal("export_material_requested"):
+			_library.connect("export_material_requested", func(mid: String) -> void: export_material_requested.emit(mid))
 		if _library_scroll != null:
 			_library_scroll.add_child(_library)
 	else:

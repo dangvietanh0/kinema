@@ -16,6 +16,10 @@ signal look_through_requested(camera_id: String)
 
 const NumberFieldScript = preload("res://src/ui/num_field.gd")
 const ScrubBarScript = preload("res://src/ui/scrub_bar.gd")
+const PhysicsSystemScript = preload("res://src/core/physics_system.gd")
+const ParticleSystemScript = preload("res://src/core/particle_system.gd")
+const ClothSystemScript = preload("res://src/core/cloth_system.gd")
+const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 
 const DocumentScript = preload("res://src/core/document.gd")
 var doc: DocumentScript = null
@@ -66,6 +70,8 @@ func setup(document: Node3D) -> void:
 	doc = document
 	if not doc.selection_changed.is_connected(_on_selection_changed):
 		doc.selection_changed.connect(_on_selection_changed)
+	if doc.has_signal("multi_selection_changed") and not doc.multi_selection_changed.is_connected(_on_multi_selection_changed):
+		doc.multi_selection_changed.connect(_on_multi_selection_changed)
 	if not doc.object_changed.is_connected(_on_object_changed):
 		doc.object_changed.connect(_on_object_changed)
 	# Value-only refreshes: a transform edit never rebuilds the sections.
@@ -251,6 +257,10 @@ func _on_scene_changed() -> void:
 		_refresh_values()
 		_refresh_keys()
 
+func _on_multi_selection_changed(_ids: PackedStringArray) -> void:
+	_rebuild()
+
+
 func _on_object_changed(id: String) -> void:
 	if id != _built_for:
 		return
@@ -308,7 +318,11 @@ func _rebuild() -> void:
 		_build_empty()
 		return
 	_built_for = str(obj.get("id", ""))
-	_badge.text = _kind_badge(obj)
+	if doc.selected_ids.size() > 1:
+		_badge.text = "%d SELECTED" % doc.selected_ids.size()
+		_build_multi_section()
+	else:
+		_badge.text = "EMPTY PART" if _selected_transform_part() != null else _kind_badge(obj)
 	_build_identity(obj)
 	_build_transform_section()
 	_build_specifics(obj)
@@ -316,6 +330,27 @@ func _rebuild() -> void:
 	_mark_dynamic()
 	_refresh_values()
 	_refresh_keys()
+
+
+func _build_multi_section() -> void:
+	_content.add_child(Kit.section_label("Multi-selection (%d)" % doc.selected_ids.size()))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_content.add_child(row)
+	var grp := Kit.text_button("Group Selected", "folder", true, true)
+	grp.custom_minimum_size.y = 44.0
+	grp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grp.pressed.connect(func() -> void:
+		doc.group_objects(Array(doc.get_selected_ids()), "Group")
+	)
+	row.add_child(grp)
+	var del := Kit.text_button("Delete All", "trash-2", false, true)
+	del.custom_minimum_size.y = 44.0
+	del.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	del.add_theme_color_override("font_color", Kit.DANGER)
+	del.pressed.connect(func() -> void: doc.delete_selected())
+	row.add_child(del)
+	_content.add_child(Kit.vsep())
 
 func _mark_dynamic() -> void:
 	for child in _content.get_children():
@@ -361,8 +396,24 @@ func _build_identity(obj: Dictionary) -> void:
 	_name_edit.focus_exited.connect(_on_name_focus_lost)
 	row.add_child(_name_edit)
 
+## An imported empty part owns a real local transform. While such a part is
+## selected the inspector edits it instead of the import root; the root stays
+## the document's selected object and keeps the object-level sections.
+func _selected_transform_part() -> Node3D:
+	if doc == null or doc.selected_part_path == "":
+		return null
+	if not doc.has_method("is_import_part_transformable"):
+		return null
+	if not doc.is_import_part_transformable(doc.selected_part_object_id, doc.selected_part_path):
+		return null
+	return doc.get_import_part_node(doc.selected_part_object_id, doc.selected_part_path)
+
+
 func _build_transform_section() -> void:
 	_content.add_child(Kit.vsep())
+	var part := _selected_transform_part()
+	if part != null:
+		_content.add_child(Kit.section_label("Part transform · " + str(part.name)))
 	for channel in doc.CHANNELS:
 		var section := VBoxContainer.new()
 		section.add_theme_constant_override("separation", 4)
@@ -377,10 +428,11 @@ func _build_transform_section() -> void:
 		var head_spacer := Control.new()
 		head_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		head.add_child(head_spacer)
-		var key_button := Kit.icon_button("diamond-plus", "Key " + channel, 22, 11)
-		key_button.pressed.connect(_on_key_channel.bind(channel))
-		head.add_child(key_button)
-		_key_buttons[channel] = key_button
+		if part == null:
+			var key_button := Kit.icon_button("diamond-plus", "Key " + channel, 22, 11)
+			key_button.pressed.connect(_on_key_channel.bind(channel))
+			head.add_child(key_button)
+			_key_buttons[channel] = key_button
 
 		# One frame around X/Y/Z reads as a vector row. A flow container keeps
 		# three fields across on wide columns and wraps them inside the 240 dp
@@ -420,10 +472,11 @@ func _build_transform_section() -> void:
 			field.value_changed.connect(_on_field_value_changed.bind(channel, i))
 			field.text_committed.connect(_on_field_text_committed.bind(channel, i))
 
-	var key_all := Kit.text_button("Key all transforms", "diamond-plus", false, false)
-	key_all.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	key_all.pressed.connect(_on_key_all)
-	_content.add_child(key_all)
+	if part == null:
+		var key_all := Kit.text_button("Key all transforms", "diamond-plus", false, false)
+		key_all.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		key_all.pressed.connect(_on_key_all)
+		_content.add_child(key_all)
 	_content.add_child(Kit.vsep())
 
 func _build_specifics(obj: Dictionary) -> void:
@@ -432,19 +485,510 @@ func _build_specifics(obj: Dictionary) -> void:
 		_build_object_material(obj)
 		_build_legacy_material(obj)
 		_build_part_material(obj)
+		_build_physics_section(obj)
+	elif kind == "editable_mesh":
+		_build_object_material(obj)
+		_build_legacy_material(obj)
+		_build_physics_section(obj)
 	elif kind == "import":
 		_build_object_material(obj)
 		_build_part_material(obj)
 		_build_import(obj)
+		_build_physics_section(obj)
+	elif kind == "group":
+		_build_group_section(obj)
+		_build_physics_section(obj)
+	elif kind == "particle":
+		_build_particle_section(obj)
+	elif kind == "cloth":
+		_build_cloth_section(obj)
+	elif kind == "force_field":
+		_build_force_field_section(obj)
 	elif kind == "light":
 		_build_light(obj)
 	elif kind == "camera":
 		_build_camera(obj)
+	elif kind == "text" or kind == "text3d":
+		_build_text(obj)
+		if kind == "text3d":
+			_build_object_material(obj)
+			_build_legacy_material(obj)
 	else:
 		var hint := Kit.label("An empty transform. Use it as a motion anchor for other objects.", 11, Kit.TEXT_DIM)
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_content.add_child(hint)
+		_build_physics_section(obj)
 	_content.add_child(Kit.vsep())
+
+
+func _build_group_section(obj: Dictionary) -> void:
+	var gid := str(obj.get("id", ""))
+	var children := doc.child_ids(gid) if doc.has_method("child_ids") else []
+	_content.add_child(Kit.section_label("Group (%d items)" % children.size()))
+	var ungrp := Kit.text_button("Ungroup", "layers", false, true)
+	ungrp.custom_minimum_size.y = 44.0
+	ungrp.pressed.connect(func() -> void: doc.ungroup_object(gid))
+	_content.add_child(ungrp)
+
+
+func _build_physics_section(obj: Dictionary) -> void:
+	var id := str(obj.get("id", ""))
+	var cfg := PhysicsSystemScript.normalize_physics(obj.get("physics", {}))
+	_content.add_child(Kit.vsep())
+	_content.add_child(Kit.section_label("Physics Simulation"))
+	var enabled_btn := Kit.text_toggle("Enable Physics")
+	enabled_btn.custom_minimum_size.y = 44.0
+	enabled_btn.set_pressed_no_signal(bool(cfg["enabled"]))
+	enabled_btn.toggled.connect(func(on: bool) -> void:
+		doc.set_object_physics(id, {"enabled": on})
+		_rebuild()
+	)
+	_content.add_child(enabled_btn)
+	if not bool(cfg["enabled"]):
+		return
+
+	_add_option_row("Body Type", PhysicsSystemScript.BODY_TYPES, str(cfg["body_type"]), func(val: String) -> void:
+		doc.set_object_physics(id, {"body_type": val})
+		_rebuild()
+	)
+	_add_option_row("Collider", PhysicsSystemScript.SHAPE_TYPES, str(cfg["shape"]), func(val: String) -> void:
+		doc.set_object_physics(id, {"shape": val})
+	)
+
+	var r1 := _field_pair()
+	_add_num_field(r1, "M", float(cfg["mass"]), 0.01, 10000.0, 0.25, "Mass (kg)", func(v: float) -> void:
+		doc.set_object_physics(id, {"mass": v})
+	)
+	_add_num_field(r1, "F", float(cfg["friction"]), 0.0, 1.0, 0.05, "Friction", func(v: float) -> void:
+		doc.set_object_physics(id, {"friction": v})
+	)
+	_add_num_field(r1, "B", float(cfg["bounce"]), 0.0, 1.0, 0.05, "Bounce / Restitution", func(v: float) -> void:
+		doc.set_object_physics(id, {"bounce": v})
+	)
+
+	var r2 := _field_pair()
+	_add_num_field(r2, "LD", float(cfg["linear_damp"]), 0.0, 10.0, 0.05, "Linear Damping", func(v: float) -> void:
+		doc.set_object_physics(id, {"linear_damp": v})
+	)
+	_add_num_field(r2, "AD", float(cfg["angular_damp"]), 0.0, 10.0, 0.05, "Angular Damping", func(v: float) -> void:
+		doc.set_object_physics(id, {"angular_damp": v})
+	)
+	_add_num_field(r2, "G", float(cfg["gravity_scale"]), -4.0, 4.0, 0.1, "Gravity Scale", func(v: float) -> void:
+		doc.set_object_physics(id, {"gravity_scale": v})
+	)
+
+	var vel: Vector3 = cfg["initial_velocity"]
+	var rv := _field_pair()
+	_add_num_field(rv, "Vx", vel.x, -200.0, 200.0, 0.25, "Initial Velocity X", func(v: float) -> void:
+		var cur: Vector3 = PhysicsSystemScript.normalize_physics(doc.get_object(id).get("physics", {}))["initial_velocity"]
+		cur.x = v
+		doc.set_object_physics(id, {"initial_velocity": cur})
+	)
+	_add_num_field(rv, "Vy", vel.y, -200.0, 200.0, 0.25, "Initial Velocity Y", func(v: float) -> void:
+		var cur: Vector3 = PhysicsSystemScript.normalize_physics(doc.get_object(id).get("physics", {}))["initial_velocity"]
+		cur.y = v
+		doc.set_object_physics(id, {"initial_velocity": cur})
+	)
+	_add_num_field(rv, "Vz", vel.z, -200.0, 200.0, 0.25, "Initial Velocity Z", func(v: float) -> void:
+		var cur: Vector3 = PhysicsSystemScript.normalize_physics(doc.get_object(id).get("physics", {}))["initial_velocity"]
+		cur.z = v
+		doc.set_object_physics(id, {"initial_velocity": cur})
+	)
+
+	var ccd_btn := Kit.text_toggle("Continuous Collision (CCD)")
+	ccd_btn.custom_minimum_size.y = 44.0
+	ccd_btn.set_pressed_no_signal(bool(cfg["ccd"]))
+	ccd_btn.toggled.connect(func(on: bool) -> void: doc.set_object_physics(id, {"ccd": on}))
+	_content.add_child(ccd_btn)
+
+	if doc.physics_system != null:
+		var world_cfg: Dictionary = doc.physics_system.world_settings()
+		var grav: Vector3 = world_cfg.get("gravity", Vector3(0.0, -9.8, 0.0))
+		var world_row := _field_pair()
+		_add_num_field(world_row, "Gy", grav.y, -50.0, 50.0, 0.2, "World Gravity Y", func(v: float) -> void:
+			var g: Vector3 = doc.physics_system.world_settings().get("gravity", Vector3.DOWN)
+			g.y = v
+			doc.set_physics_world({"gravity": g})
+		)
+		_add_num_field(world_row, "T", float(world_cfg.get("time_scale", 1.0)), 0.1, 4.0, 0.1, "Simulation Time Scale", func(v: float) -> void:
+			doc.set_physics_world({"time_scale": v})
+		)
+		var gp_btn := Kit.text_toggle("Floor Collider (Y = 0)")
+		gp_btn.custom_minimum_size.y = 44.0
+		gp_btn.set_pressed_no_signal(bool(world_cfg.get("ground_plane", true)))
+		gp_btn.toggled.connect(func(on: bool) -> void:
+			doc.set_physics_world({"ground_plane": on})
+		)
+		_content.add_child(gp_btn)
+		_build_physics_joints(id)
+
+		var sim_row := HBoxContainer.new()
+		sim_row.add_theme_constant_override("separation", 4)
+		_content.add_child(sim_row)
+		var sim_active: bool = doc.physics_system.is_simulating()
+		var sim_btn := Kit.text_toggle("Simulating" if sim_active else "Run Sim", "play" if not sim_active else "pause")
+		sim_btn.custom_minimum_size.y = 44.0
+		sim_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sim_btn.set_pressed_no_signal(sim_active)
+		sim_btn.toggled.connect(func(on: bool) -> void:
+			if on:
+				doc.physics_system.start_simulation()
+			else:
+				doc.physics_system.stop_simulation(true)
+			_rebuild()
+		)
+		sim_row.add_child(sim_btn)
+		var reset_btn := Kit.text_button("Reset", "rotate-ccw", false, true)
+		reset_btn.custom_minimum_size.y = 44.0
+		reset_btn.pressed.connect(func() -> void:
+			doc.physics_system.reset_simulation()
+		)
+		sim_row.add_child(reset_btn)
+
+		var bake_btn := Kit.text_button("Bake Physics to Keyframes", "sparkles", true, true)
+		bake_btn.custom_minimum_size.y = 44.0
+		bake_btn.pressed.connect(func() -> void:
+			# The bake is asynchronous (it waits real physics ticks). Disable the
+			# button so a second tap cannot start an overlapping bake; the
+			# completion signal rebuilds the section when it lands.
+			bake_btn.disabled = true
+			bake_btn.text = "Baking…"
+			doc.physics_system.bake_to_keyframes(0.0, doc.duration)
+		)
+		if not doc.physics_system.bake_finished.is_connected(_on_physics_bake_finished):
+			doc.physics_system.bake_finished.connect(_on_physics_bake_finished)
+		_content.add_child(bake_btn)
+
+
+func _on_physics_bake_finished(_result: Dictionary) -> void:
+	# Deferred because a refusal emits synchronously from inside the button's
+	# pressed handler.
+	_rebuild.call_deferred()
+
+
+func _build_physics_joints(id: String) -> void:
+	if doc == null or doc.physics_system == null:
+		return
+	var related: Array = []
+	for raw in doc.physics_system.joints():
+		var j := raw as Dictionary
+		if str(j.get("body_a", "")) == id or str(j.get("body_b", "")) == id:
+			related.append(j)
+	_content.add_child(Kit.section_label("Joints"))
+	for raw in related:
+		var j := raw as Dictionary
+		var jid := str(j.get("id", ""))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		_content.add_child(row)
+		var kind_opt := OptionButton.new()
+		kind_opt.custom_minimum_size = Vector2(88, 44)
+		for i in range(PhysicsSystemScript.JOINT_TYPES.size()):
+			kind_opt.add_item(str(PhysicsSystemScript.JOINT_TYPES[i]).capitalize(), i)
+		var kind_idx := PhysicsSystemScript.JOINT_TYPES.find(str(j.get("type", "pin")))
+		if kind_idx >= 0:
+			kind_opt.select(kind_idx)
+		kind_opt.item_selected.connect(func(idx: int) -> void:
+			if idx >= 0 and idx < PhysicsSystemScript.JOINT_TYPES.size():
+				doc.update_physics_joint(jid, {"type": PhysicsSystemScript.JOINT_TYPES[idx]})
+		)
+		row.add_child(kind_opt)
+		var other_id := str(j.get("body_b", "")) if str(j.get("body_a", "")) == id \
+			else str(j.get("body_a", ""))
+		var other_name := "World"
+		if other_id != "" and not doc.get_object(other_id).is_empty():
+			other_name = str(doc.get_object(other_id).get("name", other_id))
+		var name_label := Kit.label("→ " + other_name, 11, Kit.TEXT_MUTED)
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row.add_child(name_label)
+		var del := Kit.icon_button("trash-2", "Delete joint", 44, 14)
+		del.pressed.connect(func() -> void:
+			doc.delete_physics_joint(jid)
+			_rebuild()
+		)
+		row.add_child(del)
+
+	# Only physics-enabled objects can be joint partners; the world (no body)
+	# remains available for pinning a single body in place.
+	var partner_ids: Array[String] = []
+	var partner_labels: Array[String] = ["World"]
+	for obj in doc.objects:
+		var oid := str(obj.get("id", ""))
+		if oid == id:
+			continue
+		var cfg := PhysicsSystemScript.normalize_physics(obj.get("physics", {}))
+		if bool(cfg.get("enabled", false)):
+			partner_ids.append(oid)
+			partner_labels.append(str(obj.get("name", oid)))
+	var add_row := HBoxContainer.new()
+	add_row.add_theme_constant_override("separation", 4)
+	_content.add_child(add_row)
+	var new_type := OptionButton.new()
+	new_type.custom_minimum_size = Vector2(88, 44)
+	for i in range(PhysicsSystemScript.JOINT_TYPES.size()):
+		new_type.add_item(str(PhysicsSystemScript.JOINT_TYPES[i]).capitalize(), i)
+	add_row.add_child(new_type)
+	var partner_opt := OptionButton.new()
+	partner_opt.custom_minimum_size.y = 44
+	partner_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in range(partner_labels.size()):
+		partner_opt.add_item(partner_labels[i], i)
+	add_row.add_child(partner_opt)
+	var add_btn := Kit.text_button("Add", "plus", false, true)
+	add_btn.custom_minimum_size = Vector2(64, 44)
+	add_btn.tooltip_text = "Add a joint from this body"
+	add_btn.pressed.connect(func() -> void:
+		var kind: String = str(PhysicsSystemScript.JOINT_TYPES[
+			clampi(new_type.selected, 0, PhysicsSystemScript.JOINT_TYPES.size() - 1)])
+		var partner := ""
+		if not partner_ids.is_empty() and partner_opt.selected > 0:
+			partner = partner_ids[clampi(partner_opt.selected - 1, 0, partner_ids.size() - 1)]
+		doc.add_physics_joint(kind, id, partner)
+		_rebuild()
+	)
+	add_row.add_child(add_btn)
+
+
+func _build_particle_section(obj: Dictionary) -> void:
+	var id := str(obj.get("id", ""))
+	var cfg := ParticleSystemScript.normalize_particle(obj.get("particle", {}))
+	_content.add_child(Kit.section_label("Particle System"))
+
+	_add_option_row("Preset", ParticleSystemScript.PRESET_IDS, str(cfg["preset"]), func(val: String) -> void:
+		doc.set_object_particle(id, {"preset": val})
+		_rebuild()
+	)
+	_add_option_row("Shape", ParticleSystemScript.EMITTER_SHAPES, str(cfg["emitter_shape"]), func(val: String) -> void:
+		doc.set_object_particle(id, {"emitter_shape": val})
+	)
+	_add_option_row("Mesh", ParticleSystemScript.MESH_SHAPES, str(cfg["mesh_shape"]), func(val: String) -> void:
+		doc.set_object_particle(id, {"mesh_shape": val})
+	)
+	_add_option_row("Blend", ParticleSystemScript.BLEND_MODES, str(cfg["blend_mode"]), func(val: String) -> void:
+		doc.set_object_particle(id, {"blend_mode": val})
+	)
+
+	var r1 := _field_pair()
+	_add_num_field(r1, "Rate", float(cfg["rate"]), 0.0, 1000.0, 1.0, "Emit Rate /s", func(v: float) -> void:
+		doc.set_object_particle(id, {"rate": v})
+	)
+	_add_num_field(r1, "Max", float(cfg["max_particles"]), 1.0, 2000.0, 10.0, "Max Particles", func(v: float) -> void:
+		doc.set_object_particle(id, {"max_particles": int(roundi(v))})
+	)
+	_add_num_field(r1, "Burst", float(cfg["burst_count"]), 0.0, 2000.0, 5.0, "Burst Count", func(v: float) -> void:
+		doc.set_object_particle(id, {"burst_count": int(roundi(v))})
+	)
+
+	var r2 := _field_pair()
+	_add_num_field(r2, "L-", float(cfg["lifetime_min"]), 0.05, 60.0, 0.05, "Min Lifetime (s)", func(v: float) -> void:
+		doc.set_object_particle(id, {"lifetime_min": v})
+	)
+	_add_num_field(r2, "L+", float(cfg["lifetime_max"]), 0.05, 60.0, 0.05, "Max Lifetime (s)", func(v: float) -> void:
+		doc.set_object_particle(id, {"lifetime_max": v})
+	)
+	_add_num_field(r2, "Rad", float(cfg["shape_radius"]), 0.0, 50.0, 0.05, "Emitter Radius", func(v: float) -> void:
+		doc.set_object_particle(id, {"shape_radius": v})
+	)
+
+	var r3 := _field_pair()
+	_add_num_field(r3, "V-", float(cfg["initial_speed_min"]), 0.0, 200.0, 0.1, "Min Speed", func(v: float) -> void:
+		doc.set_object_particle(id, {"initial_speed_min": v})
+	)
+	_add_num_field(r3, "V+", float(cfg["initial_speed_max"]), 0.0, 200.0, 0.1, "Max Speed", func(v: float) -> void:
+		doc.set_object_particle(id, {"initial_speed_max": v})
+	)
+	_add_num_field(r3, "Spr", float(cfg["spread_deg"]), 0.0, 180.0, 2.0, "Spread (deg)", func(v: float) -> void:
+		doc.set_object_particle(id, {"spread_deg": v})
+	)
+
+	var grav: Vector3 = cfg["gravity"]
+	var r4 := _field_pair()
+	_add_num_field(r4, "Gy", grav.y, -50.0, 50.0, 0.2, "Gravity Y", func(v: float) -> void:
+		var g: Vector3 = ParticleSystemScript.normalize_particle(doc.get_object(id).get("particle", {}))["gravity"]
+		g.y = v
+		doc.set_object_particle(id, {"gravity": g})
+	)
+	_add_num_field(r4, "Drag", float(cfg["drag"]), 0.0, 20.0, 0.05, "Air Drag", func(v: float) -> void:
+		doc.set_object_particle(id, {"drag": v})
+	)
+	_add_num_field(r4, "Turb", float(cfg["turbulence_strength"]), 0.0, 50.0, 0.1, "Turbulence", func(v: float) -> void:
+		doc.set_object_particle(id, {"turbulence_strength": v})
+	)
+
+	var r5 := _field_pair()
+	_add_num_field(r5, "S0", float(cfg["size_start"]), 0.005, 20.0, 0.02, "Start Size", func(v: float) -> void:
+		doc.set_object_particle(id, {"size_start": v})
+	)
+	_add_num_field(r5, "S1", float(cfg["size_end"]), 0.0, 20.0, 0.02, "End Size", func(v: float) -> void:
+		doc.set_object_particle(id, {"size_end": v})
+	)
+	_add_num_field(r5, "Em", float(cfg["emission_energy"]), 0.0, 16.0, 0.1, "Emission Energy", func(v: float) -> void:
+		doc.set_object_particle(id, {"emission_energy": v})
+	)
+
+	for toggle_pair in [
+		["World Space", "world_space"],
+		["Collide Ground", "collide_ground"],
+		["Collide Scene", "collide_scene"],
+		["Use Force Fields", "use_force_fields"],
+	]:
+		var key := str(toggle_pair[1])
+		var tb := Kit.text_toggle(str(toggle_pair[0]))
+		tb.custom_minimum_size.y = 44.0
+		tb.set_pressed_no_signal(bool(cfg[key]))
+		tb.toggled.connect(func(on: bool) -> void: doc.set_object_particle(id, {key: on}))
+		_content.add_child(tb)
+
+
+func _build_cloth_section(obj: Dictionary) -> void:
+	var id := str(obj.get("id", ""))
+	var cfg := ClothSystemScript.normalize_cloth(obj.get("cloth", {}))
+	_content.add_child(Kit.section_label("Cloth Simulation"))
+	_add_option_row("Pin", ClothSystemScript.PIN_PRESETS, str(cfg["pin_preset"]), func(val: String) -> void:
+		doc.set_object_cloth(id, {"pin_preset": val})
+	)
+	var r1 := _field_pair()
+	_add_num_field(r1, "C", float(cfg["cols"]), 4.0, 32.0, 1.0, "Columns", func(v: float) -> void:
+		doc.set_object_cloth(id, {"cols": int(roundi(v))})
+	)
+	_add_num_field(r1, "R", float(cfg["rows"]), 4.0, 32.0, 1.0, "Rows", func(v: float) -> void:
+		doc.set_object_cloth(id, {"rows": int(roundi(v))})
+	)
+	_add_num_field(r1, "St", float(cfg["stiffness"]), 0.05, 1.0, 0.02, "Structural Stiffness", func(v: float) -> void:
+		doc.set_object_cloth(id, {"stiffness": v})
+	)
+	_add_num_field(r1, "Bd", float(cfg["bend_stiffness"]), 0.0, 1.0, 0.02, "Bend Stiffness", func(v: float) -> void:
+		doc.set_object_cloth(id, {"bend_stiffness": v})
+	)
+	var r2 := _field_pair()
+	_add_num_field(r2, "W", float(cfg["width"]), 0.2, 20.0, 0.1, "Width", func(v: float) -> void:
+		doc.set_object_cloth(id, {"width": v})
+	)
+	_add_num_field(r2, "H", float(cfg["height"]), 0.2, 20.0, 0.1, "Height", func(v: float) -> void:
+		doc.set_object_cloth(id, {"height": v})
+	)
+	_add_num_field(r2, "D", float(cfg["damping"]), 0.0, 0.5, 0.005, "Damping", func(v: float) -> void:
+		doc.set_object_cloth(id, {"damping": v})
+	)
+	var gravity: Vector3 = cfg["gravity"]
+	var rg := _field_pair()
+	_add_num_field(rg, "Gy", gravity.y, -50.0, 50.0, 0.2, "Gravity Y", func(v: float) -> void:
+		var g: Vector3 = ClothSystemScript.normalize_cloth(doc.get_object(id).get("cloth", {}))["gravity"]
+		g.y = v
+		doc.set_object_cloth(id, {"gravity": g})
+	)
+	_add_num_field(rg, "Sub", float(cfg["substeps"]), 1.0, 12.0, 1.0, "Solver Substeps", func(v: float) -> void:
+		doc.set_object_cloth(id, {"substeps": int(roundi(v))})
+	)
+	_add_num_field(rg, "Rgh", float(cfg["roughness"]), 0.0, 1.0, 0.05, "Roughness", func(v: float) -> void:
+		doc.set_object_cloth(id, {"roughness": v})
+	)
+	var wind: Vector3 = cfg["wind"]
+	var rw := _field_pair()
+	_add_num_field(rw, "Wx", wind.x, -30.0, 30.0, 0.1, "Wind X", func(v: float) -> void:
+		var w: Vector3 = ClothSystemScript.normalize_cloth(doc.get_object(id).get("cloth", {}))["wind"]
+		w.x = v
+		doc.set_object_cloth(id, {"wind": w})
+	)
+	_add_num_field(rw, "Wz", wind.z, -30.0, 30.0, 0.1, "Wind Z", func(v: float) -> void:
+		var w: Vector3 = ClothSystemScript.normalize_cloth(doc.get_object(id).get("cloth", {}))["wind"]
+		w.z = v
+		doc.set_object_cloth(id, {"wind": w})
+	)
+	_add_num_field(rw, "Tb", float(cfg["wind_turbulence"]), 0.0, 10.0, 0.1, "Turbulence", func(v: float) -> void:
+		doc.set_object_cloth(id, {"wind_turbulence": v})
+	)
+	for toggle_pair in [
+		["Collide Ground", "collide_ground"],
+		["Collide Scene", "collide_scene"],
+		["Use Force Fields", "use_force_fields"],
+	]:
+		var key := str(toggle_pair[1])
+		var tb := Kit.text_toggle(str(toggle_pair[0]))
+		tb.custom_minimum_size.y = 44.0
+		tb.set_pressed_no_signal(bool(cfg[key]))
+		tb.toggled.connect(func(on: bool) -> void: doc.set_object_cloth(id, {key: on}))
+		_content.add_child(tb)
+	var color_row := HBoxContainer.new()
+	color_row.add_theme_constant_override("separation", 6)
+	_content.add_child(color_row)
+	var color_label := Kit.label("Color", 11, Kit.TEXT_MUTED)
+	color_label.custom_minimum_size.x = 68.0
+	color_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	color_row.add_child(color_label)
+	var color_edit := Kit.line_edit("#C8D0DC")
+	color_edit.text = str(cfg["color"])
+	color_edit.custom_minimum_size = Vector2(0, 44)
+	color_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	color_edit.text_submitted.connect(func(t: String) -> void:
+		doc.set_object_cloth(id, {"color": t})
+	)
+	color_row.add_child(color_edit)
+
+
+func _build_force_field_section(obj: Dictionary) -> void:
+	var id := str(obj.get("id", ""))
+	var cfg := PhysicsSystemScript.normalize_force_field(obj.get("force_field", {}))
+	_content.add_child(Kit.section_label("Force Field"))
+	_add_option_row("Field", PhysicsSystemScript.FORCE_FIELD_TYPES, str(cfg["field_type"]), func(val: String) -> void:
+		doc.set_object_force_field(id, {"field_type": val})
+	)
+	var r := _field_pair()
+	_add_num_field(r, "F", float(cfg["strength"]), -100.0, 100.0, 0.5, "Strength", func(v: float) -> void:
+		doc.set_object_force_field(id, {"strength": v})
+	)
+	_add_num_field(r, "R", float(cfg["radius"]), 0.0, 100.0, 0.5, "Radius", func(v: float) -> void:
+		doc.set_object_force_field(id, {"radius": v})
+	)
+	_add_num_field(r, "T", float(cfg["turbulence"]), 0.0, 10.0, 0.1, "Turbulence", func(v: float) -> void:
+		doc.set_object_force_field(id, {"turbulence": v})
+	)
+
+
+func _add_option_row(label_text: String, choices: Array, current: String, on_pick: Callable) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_content.add_child(row)
+	var lbl := Kit.label(label_text, 11, Kit.TEXT_MUTED)
+	lbl.custom_minimum_size.x = 68.0
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(lbl)
+	var opt := OptionButton.new()
+	opt.custom_minimum_size.y = 44.0
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in range(choices.size()):
+		opt.add_item(str(choices[i]).replace("_", " ").capitalize(), i)
+	var sel := choices.find(current)
+	if sel >= 0:
+		opt.select(sel)
+	opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < choices.size():
+			on_pick.call(str(choices[idx]))
+	)
+	row.add_child(opt)
+
+
+func _field_pair() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	_content.add_child(row)
+	return row
+
+
+func _add_num_field(parent: Control, axis: String, val: float, mn: float, mx: float, st: float, tip: String, on_commit: Callable) -> void:
+	var f = NumberFieldScript.new()
+	f.axis = axis
+	f.min_value = mn
+	f.max_value = mx
+	f.step = st
+	f.value = val
+	f.custom_minimum_size = Vector2(64, 44)
+	f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	f.tooltip_text = tip
+	f.text_committed.connect(on_commit)
+	parent.add_child(f)
 
 func _build_object_material(obj: Dictionary) -> void:
 	_content.add_child(Kit.section_label("Object material"))
@@ -606,12 +1150,105 @@ func _build_light(obj: Dictionary) -> void:
 	var type_label := Kit.label("Type", 11, Kit.TEXT_MUTED)
 	type_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	type_row.add_child(type_label)
-	var omni := str(obj.get("light_type", "directional")) == "omni"
-	type_row.add_child(Kit.mono_label("OMNI" if omni else "DIRECTIONAL", 9, Kit.TEXT_DIM))
+	var lt := str(obj.get("light_type", "directional"))
+	var type_opt := OptionButton.new()
+	type_opt.focus_mode = Control.FOCUS_NONE
+	type_opt.custom_minimum_size = Vector2(120.0, 34.0)
+	var types := [["directional", "Directional"], ["omni", "Omni"], ["spot", "Spot"], ["area", "Area Softbox"]]
+	var sel_idx := 0
+	for i in range(types.size()):
+		type_opt.add_item(str(types[i][1]), i)
+		type_opt.set_item_metadata(i, str(types[i][0]))
+		if str(types[i][0]) == lt:
+			sel_idx = i
+	type_opt.select(sel_idx)
+	type_opt.item_selected.connect(func(idx: int) -> void:
+		if doc == null or _built_for == "":
+			return
+		var chosen := str(type_opt.get_item_metadata(idx))
+		doc.begin_edit("Change light type")
+		doc.set_light_property(_built_for, "light_type", chosen)
+		doc.end_edit()
+		_rebuild()
+	)
+	type_row.add_child(type_opt)
 	_build_color_row("Light color", "light_color", str(obj.get("light_color", "#E8E8E8")))
-	_add_scrub("Energy", "light_energy", 0.0, 6.0)
-	if omni:
+	_add_scrub("Energy", "light_energy", 0.0, 12.0)
+	_add_scrub("Shadow opacity", "light_shadow_opacity", 0.0, 1.0)
+	_add_scrub("Volumetric light", "light_volumetric", 0.0, 8.0)
+	if lt == "omni" or lt == "spot" or lt == "area":
 		_add_scrub("Range", "light_range", 0.5, 40.0)
+		_add_scrub("Falloff", "light_attenuation", 0.25, 4.0)
+	if lt == "spot":
+		_add_scrub("Spot angle", "light_spot_angle", 5.0, 85.0)
+		_add_scrub("Spot softness", "light_spot_attenuation", 0.1, 4.0)
+	elif lt == "area":
+		_add_scrub("Panel width", "light_area_width", 0.2, 8.0)
+		_add_scrub("Panel height", "light_area_height", 0.2, 8.0)
+
+
+func _build_text(obj: Dictionary) -> void:
+	var is_3d := str(obj.get("kind", "text")) == "text3d"
+	_content.add_child(Kit.section_label("3D Text" if is_3d else "Text"))
+	var edit := Kit.line_edit("Enter text…")
+	edit.text = str(obj.get("text_content", "Kinema"))
+	edit.text_changed.connect(func(next_t: String) -> void:
+		if not _updating and doc != null and _built_for != "":
+			doc.set_text_property(_built_for, "text_content", next_t)
+	)
+	edit.text_submitted.connect(func(next_t: String) -> void:
+		if doc != null and _built_for != "":
+			doc.begin_edit("Edit text")
+			doc.set_text_property(_built_for, "text_content", next_t)
+			doc.end_edit()
+	)
+	_content.add_child(edit)
+	_add_scrub("Size", "text_size", 0.1, 4.0)
+	if is_3d:
+		_add_scrub("Extrude depth", "text_depth", 0.01, 1.5)
+	else:
+		_build_color_row("Text color", "color", str(obj.get("color", "#F4F6FA")))
+		_add_scrub("Outline", "text_outline", 0.0, 24.0)
+
+	var align_row := HBoxContainer.new()
+	align_row.add_theme_constant_override("separation", 4)
+	_content.add_child(align_row)
+	var cur_align := clampi(int(obj.get("text_align", 1)), 0, 2)
+	for pair in [[0, "Left"], [1, "Center"], [2, "Right"]]:
+		var btn := Kit.text_button(str(pair[1]), "", false, true)
+		btn.toggle_mode = true
+		btn.button_pressed = cur_align == int(pair[0])
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.custom_minimum_size = Vector2(0.0, 36.0)
+		btn.pressed.connect(func() -> void:
+			if doc != null and _built_for != "":
+				doc.begin_edit("Text alignment")
+				doc.set_text_property(_built_for, "text_align", int(pair[0]))
+				doc.end_edit()
+				_rebuild()
+		)
+		align_row.add_child(btn)
+
+	if not is_3d:
+		var bb_row := HBoxContainer.new()
+		bb_row.add_theme_constant_override("separation", 6)
+		_content.add_child(bb_row)
+		var bb_lbl := Kit.label("Billboard", 11, Kit.TEXT_MUTED)
+		bb_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bb_row.add_child(bb_lbl)
+		var bb_opt := OptionButton.new()
+		bb_opt.focus_mode = Control.FOCUS_NONE
+		bb_opt.custom_minimum_size = Vector2(118.0, 34.0)
+		for i_bb in [[0, "Off"], [1, "Face Camera"], [2, "Y-Axis"]]:
+			bb_opt.add_item(str(i_bb[1]), int(i_bb[0]))
+		bb_opt.select(clampi(int(obj.get("text_billboard", 0)), 0, 2))
+		bb_opt.item_selected.connect(func(idx: int) -> void:
+			if doc != null and _built_for != "":
+				doc.begin_edit("Text billboard")
+				doc.set_text_property(_built_for, "text_billboard", idx)
+				doc.end_edit()
+		)
+		bb_row.add_child(bb_opt)
 
 func _build_camera(obj: Dictionary) -> void:
 	_content.add_child(Kit.section_label("Camera"))
@@ -728,7 +1365,8 @@ func _on_field_text_committed(value: float, channel: String, axis: int) -> void:
 	doc.end_edit()
 
 func _apply_field(channel: String, axis: int, value: float) -> void:
-	var node: Node3D = doc.nodes.get(_built_for)
+	var part := _selected_transform_part()
+	var node: Node3D = part if part != null else doc.nodes.get(_built_for)
 	if node == null:
 		return
 	var pos := node.position
@@ -743,13 +1381,17 @@ func _apply_field(channel: String, axis: int, value: float) -> void:
 			rot = Quaternion.from_euler(euler)
 		"scale":
 			scl[axis] = maxf(0.01, value)
-	doc.set_object_transform(_built_for, pos, rot, scl)
+	if part != null:
+		doc.set_import_part_transform(doc.selected_part_object_id, doc.selected_part_path, pos, rot, scl)
+	else:
+		doc.set_object_transform(_built_for, pos, rot, scl)
 	_refresh_values()
 
 func _refresh_values() -> void:
 	if doc == null or _built_for == "" or _updating:
 		return
-	var node: Node3D = doc.nodes.get(_built_for)
+	var part := _selected_transform_part()
+	var node: Node3D = part if part != null else doc.nodes.get(_built_for)
 	if node == null:
 		return
 	var obj: Dictionary = doc.get_object(_built_for)
@@ -775,6 +1417,16 @@ func _refresh_values() -> void:
 		"metallic": float(obj.get("metallic", 0.0)),
 		"light_energy": float(obj.get("light_energy", 1.2)),
 		"light_range": float(obj.get("light_range", 8.0)),
+		"light_attenuation": float(obj.get("light_attenuation", 2.0)),
+		"light_spot_angle": float(obj.get("light_spot_angle", 38.0)),
+		"light_spot_attenuation": float(obj.get("light_spot_attenuation", 1.2)),
+		"light_area_width": float(obj.get("light_area_width", 1.8)),
+		"light_area_height": float(obj.get("light_area_height", 1.2)),
+		"light_shadow_opacity": float(obj.get("light_shadow_opacity", 1.0)),
+		"light_volumetric": float(obj.get("light_volumetric", 1.5)),
+		"text_size": float(obj.get("text_size", 0.48)),
+		"text_depth": float(obj.get("text_depth", 0.14)),
+		"text_outline": float(obj.get("text_outline", 4)),
 		"camera_fov": float(obj.get("camera_fov", 45.0)),
 	}
 	for property in _scrubs:
@@ -813,7 +1465,7 @@ func str_to_var_hex(hex: String) -> Color:
 	return Color.from_string(hex, Color(0.66, 0.66, 0.66))
 
 func _refresh_keys() -> void:
-	if doc == null or _built_for == "":
+	if doc == null or _built_for == "" or _selected_transform_part() != null:
 		return
 	for channel in _key_buttons:
 		var button: Button = _key_buttons[channel]
@@ -823,13 +1475,13 @@ func _refresh_keys() -> void:
 		button.tooltip_text = ("Replace" if has_key else "Insert") + " " + channel + " key"
 
 func _on_key_channel(channel: String) -> void:
-	if doc == null or _built_for == "":
+	if doc == null or _built_for == "" or _selected_transform_part() != null:
 		return
 	doc.insert_channel_key(channel)
 	_refresh_keys()
 
 func _on_key_all() -> void:
-	if doc == null or _built_for == "":
+	if doc == null or _built_for == "" or _selected_transform_part() != null:
 		return
 	doc.insert_transform_keys()
 	_refresh_keys()
@@ -846,6 +1498,8 @@ func _on_scrub_changed(value: float, property: String) -> void:
 		doc.set_camera_fov(_built_for, value)
 	elif property.begins_with("light_"):
 		doc.set_light_property(_built_for, property, value)
+	elif property.begins_with("text_"):
+		doc.set_text_property(_built_for, property, int(round(value)) if property == "text_outline" else value)
 	else:
 		doc.set_material_property(_built_for, property, value)
 	if _scrub_values.has(property):
@@ -885,15 +1539,28 @@ func _on_delete() -> void:
 func _kind_badge(obj: Dictionary) -> String:
 	match str(obj.get("kind", "mesh")):
 		"mesh": return str(obj.get("primitive", "box")).to_upper()
+		"text": return "TEXT"
+		"text3d": return "3D TEXT"
 		"import": return "GLTF"
 		"camera": return "CAMERA"
-		"light": return "OMNI" if str(obj.get("light_type", "")) == "omni" else "SUN"
+		"light":
+			match str(obj.get("light_type", "directional")):
+				"omni": return "OMNI"
+				"spot": return "SPOT"
+				"area": return "AREA"
+				_: return "SUN"
 	return str(obj.get("kind", "OBJECT")).to_upper()
 
 func _icon_for(obj: Dictionary) -> String:
 	match str(obj.get("kind", "mesh")):
 		"camera": return "camera"
-		"light": return "circle-dot" if str(obj.get("light_type", "")) == "omni" else "sun"
+		"text", "text3d": return "type"
+		"light":
+			match str(obj.get("light_type", "directional")):
+				"omni": return "circle-dot"
+				"spot": return "cone"
+				"area": return "lightbulb"
+				_: return "sun"
 		"empty": return "circle-dot-dashed"
 		"import": return "package-open"
 		_:

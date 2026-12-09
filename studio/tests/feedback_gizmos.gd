@@ -224,8 +224,8 @@ func _test_camera_helper() -> void:
 	_doc.set_selection(_cam_id)
 	await _refresh()
 	var segments: Array = _view.camera_helper_segments(_cam_id)
-	_check(segments.size() >= 13,
-		"the camera helper has a body, frustum, near rectangle, axis and target cross")
+	_check(segments.size() >= 8,
+		"the clean camera helper has 4 rays, a far rectangle and an up triangle")
 	var obj: Dictionary = _doc.get_object(_cam_id)
 	var node: Node3D = _doc.nodes.get(_cam_id)
 	if node == null:
@@ -238,8 +238,6 @@ func _test_camera_helper() -> void:
 	var near_depth: float = _view.camera_near_depth(_cam_id)
 	_check(near_depth > 0.02 and near_depth < far_depth,
 		"the near-plane depth sits between the lens and the far display depth")
-	# At the closest orbit zoom the near plane must stay in front of the fixed
-	# 0.24 m lens offset, or the lens-to-near edges fold backwards.
 	var saved_distance: float = _view.distance
 	_view.distance = 0.9
 	_view._apply_orbit_camera()
@@ -253,35 +251,19 @@ func _test_camera_helper() -> void:
 	_view.distance = saved_distance
 	_view._apply_orbit_camera()
 	await _refresh()
-	var near_corners: Array = _view.frustum_corners(fov, aspect, near_depth)
 	var far_corners: Array = _view.frustum_corners(fov, aspect, far_depth)
-	_check(_corners_present(near_corners, xform, segments),
-		"the near-plane rectangle is projected from the real FOV and stage aspect")
 	_check(_corners_present(far_corners, xform, segments),
 		"the far-plane rectangle is projected from the real FOV and stage aspect")
 	var rings := _closed_rings(segments)
-	_check(rings.size() >= 3,
-		"the camera helper draws a body plate, a near rectangle and a far rectangle")
+	_check(rings.size() >= 1,
+		"the camera helper draws its far-plane frustum rectangle")
 	var lens_screen := _screen(xform * Vector3(0.0, 0.0, -0.24))
-	var target_world := xform * Vector3(0.0, 0.0, -far_depth)
-	var target_screen := _screen(target_world)
-	_check(_has_segment(segments, lens_screen, target_screen, POINT_EPS),
-		"the local -Z axis runs from the lens to the far-plane centre")
-	var cross_arms := 0
-	for poly in segments:
-		var line: PackedVector2Array = poly
-		if line.size() != 2 or line[0].distance_to(line[1]) <= 2.0:
-			continue
-		# Perspective projection preserves the line, but not its midpoint, so
-		# prove the cross by the forward point lying on two short arms rather
-		# than by an invalid screen-space midpoint.
-		var closest := Geometry2D.get_closest_point_to_segment(target_screen, line[0], line[1])
-		if target_screen.distance_to(closest) > POINT_EPS:
-			continue
-		if line[0].distance_to(target_screen) < 60.0 and line[1].distance_to(target_screen) < 60.0:
-			cross_arms += 1
-	_check(cross_arms >= 2,
-		"the target cross sits at the forward point on the camera's local -Z")
+	var rays_ok := true
+	for corner in far_corners:
+		if not _has_segment(segments, lens_screen, _screen(xform * (corner as Vector3)), POINT_EPS):
+			rays_ok = false
+	_check(rays_ok,
+		"four corner rays join the lens to the real far-plane corners")
 	var flat := false
 	for poly in segments:
 		var line: PackedVector2Array = poly
@@ -302,15 +284,15 @@ func _test_camera_helper() -> void:
 	_doc.set_object_transform(_cam_id, node.position, grazing, Vector3.ONE, false)
 	await _refresh()
 	var grazing_segments: Array = _view.camera_helper_segments(_cam_id)
-	_check(grazing_segments.size() >= 13 and _all_finite(grazing_segments),
+	_check(grazing_segments.size() >= 8 and _all_finite(grazing_segments),
 		"the camera helper stays finite and complete at a grazing angle")
 	_doc.set_object_transform(_cam_id, node.position, saved_rotation, Vector3.ONE, false)
 	await _refresh()
 
-	_check(_view.helper_color(_cam_id) == Kit.FOCUS_BRIGHT,
-		"the selected helper uses the bright focus color")
-	_check(_view.helper_color(_light_id) == Kit.TIME,
-		"an unselected helper uses the time color")
+	_check(_view.helper_color(_cam_id) == Color(1.0, 1.0, 1.0, 0.92),
+		"the selected helper uses borderless pure white")
+	_check(_view.helper_color(_light_id) == Color(1.0, 1.0, 1.0, 0.28),
+		"an unselected helper uses subtle translucent white")
 
 
 # -------------------------------------------------------------------------
@@ -325,8 +307,8 @@ func _test_directional_helper() -> void:
 	_doc.set_selection(_light_id)
 	await _refresh()
 	var segments: Array = _view.directional_helper_segments(_light_id)
-	_check(segments.size() >= 15,
-		"the sun helper has a disk, spokes, a shaft, an arrowhead and dashed segments")
+	_check(segments.size() >= 6,
+		"the clean sun helper has a disk ring, shaft, arrowhead and ground cross")
 	var node: Node3D = _doc.nodes.get(_light_id)
 	if node == null:
 		_check(false, "the directional light node exists")
@@ -344,7 +326,6 @@ func _test_directional_helper() -> void:
 			for point in ring:
 				ring_radius = maxf(ring_radius, (point as Vector2).distance_to(origin_screen))
 	_check(ring_matches, "the sun disk ring surrounds the light origin")
-	var spokes := 0
 	var arrow_at_end := 0
 	var end: Vector3 = _view.arrow_endpoint(_light_id)
 	var end_screen := _screen(end)
@@ -352,17 +333,10 @@ func _test_directional_helper() -> void:
 		var line: PackedVector2Array = poly
 		if line.size() != 2:
 			continue
-		var start_distance := line[0].distance_to(origin_screen)
-		var finish_distance := line[1].distance_to(origin_screen)
-		if ring_radius > 1.0 \
-				and start_distance >= ring_radius * 0.85 and start_distance <= ring_radius * 1.6 \
-				and finish_distance >= ring_radius * 0.85 and finish_distance <= ring_radius * 1.6:
-			spokes += 1
 		if line[0].distance_to(end_screen) <= POINT_EPS and line[1].distance_to(end_screen) > 4.0:
 			arrow_at_end += 1
 		if line[1].distance_to(end_screen) <= POINT_EPS and line[0].distance_to(end_screen) > 4.0:
 			arrow_at_end += 1
-	_check(spokes >= 4, "the sun disk has at least four radial spokes")
 	_check(_has_segment(segments, origin_screen, end_screen, POINT_EPS),
 		"the direction shaft starts at the light origin and ends at the real arrow endpoint")
 	_check(arrow_at_end >= 3, "the shaft and two arrowhead strokes reach the arrow endpoint")
@@ -373,27 +347,17 @@ func _test_directional_helper() -> void:
 	_check(_view.light_ground_ring_visible(_light_id),
 		"a downward light reports a real ground hit")
 	var down_count := segments.size()
-	var dashes := 0
-	for poly in segments:
-		var line: PackedVector2Array = poly
-		if line.size() != 2:
-			continue
-		# A ground dash is short, away from the disk and not the shaft/arrow.
-		if line[0].distance_to(origin_screen) > ring_radius * 2.0 \
-				and line[1].distance_to(origin_screen) > ring_radius * 2.0 \
-				and line[0].distance_to(line[1]) < 80.0:
-			dashes += 1
-	_check(dashes >= 4, "the sun helper has a dashed ground line")
+	_check(down_count >= 6, "the downward sun helper includes the 2-line ground cross")
 
-	# Point the light away from the ground: no fake hit and no fake dashes.
+	# Point the light away from the ground: no fake hit and no fake ground cross.
 	var up_rotation := Quaternion(Vector3.RIGHT, deg_to_rad(90.0))
 	_doc.set_object_transform(_light_id, origin, up_rotation, Vector3.ONE, false)
 	await _refresh()
 	var up_segments: Array = _view.directional_helper_segments(_light_id)
 	_check(not _view.light_ground_ring_visible(_light_id),
 		"an upward light reports no ground hit")
-	_check(up_segments.size() <= down_count - 4,
-		"an upward light draws no fake dashed ground line")
+	_check(up_segments.size() <= down_count - 2,
+		"an upward light draws no fake ground cross")
 	_check(_all_finite(up_segments), "the upward sun helper stays finite")
 	var up_end: Vector3 = _view.arrow_endpoint(_light_id)
 	_check(up_end.is_finite() and (up_end - origin).normalized().distance_to(
@@ -468,8 +432,8 @@ func _test_omni_helper() -> void:
 	await _refresh()
 	var segments: Array = _view.omni_helper_segments(_omni_id)
 	var rings := _closed_rings(segments)
-	_check(rings.size() >= 3,
-		"the omni helper draws three orthogonal great circles")
+	_check(rings.size() >= 2,
+		"the clean omni helper draws a camera-facing range circle and ground intersection")
 	var obj: Dictionary = _doc.get_object(_omni_id)
 	var node: Node3D = _doc.nodes.get(_omni_id)
 	if node == null:
@@ -478,33 +442,16 @@ func _test_omni_helper() -> void:
 	var center := node.global_position
 	var radius: float = _view.footprint_radius(obj)
 	_check(_near(radius, float(obj.get("light_range", 0.0)), SHORT_EPS),
-		"the range sphere uses the real light_range")
-	var samples: Array[Vector3] = []
-	for angle in [0.0, PI * 0.5, PI, PI * 1.5]:
-		samples.append(center + Vector3(cos(angle) * radius, sin(angle) * radius, 0.0))
-		samples.append(center + Vector3(cos(angle) * radius, 0.0, sin(angle) * radius))
-		samples.append(center + Vector3(0.0, cos(angle) * radius, sin(angle) * radius))
+		"the range circle uses the real light_range")
+	var cam_basis: Basis = _view._camera.global_transform.basis
+	var cam_right: Vector3 = cam_basis.x.normalized()
+	var cam_up: Vector3 = cam_basis.y.normalized()
 	var samples_ok := true
-	for world in samples:
+	for angle in [0.0, PI * 0.5, PI, PI * 1.5]:
+		var world: Vector3 = center + cam_right * (cos(angle) * radius) + cam_up * (sin(angle) * radius)
 		if not _point_on_segments(_screen(world), segments, POINT_EPS):
 			samples_ok = false
-	_check(samples_ok, "all three great circles sit exactly on the real range sphere")
-	var center_screen := _screen(center)
-	var dots := 0
-	for poly in segments:
-		var line: PackedVector2Array = poly
-		if line.size() != 2:
-			continue
-		if line[0].distance_to(center_screen) <= 16.0 \
-				and line[1].distance_to(center_screen) <= 16.0 \
-				and line[0].distance_to(line[1]) > 0.5:
-			dots += 1
-	_check(dots >= 3, "the sphere centre has a 3-axis centre dot")
-	var spokes_ok := true
-	for axis in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
-		if not _has_segment(segments, center_screen, _screen(center + axis * radius), POINT_EPS):
-			spokes_ok = false
-	_check(spokes_ok, "three radius spokes reach the real sphere surface")
+	_check(samples_ok, "the silhouette circle sits cleanly on the real range sphere")
 
 	# The sphere genuinely crosses y = 0 here, so the ground ellipse is the real
 	# intersection radius rather than the old arbitrary footprint ring.
@@ -527,8 +474,8 @@ func _test_omni_helper() -> void:
 	_doc.set_object_transform(_omni_id, Vector3(saved_position.x, -(radius + 2.0), saved_position.z), node.quaternion, node.scale, false)
 	await _refresh()
 	var buried: Array = _view.omni_helper_segments(_omni_id)
-	_check(_closed_rings(buried).size() >= 3,
-		"the omni range sphere is still drawn below the ground plane")
+	_check(_closed_rings(buried).size() >= 1,
+		"the omni range circle is still drawn below the ground plane")
 	_check(not _view.footprint_visible(_omni_id), "a fully buried sphere reports no ground intersection")
 	_check(_view.footprint_segments(_omni_id).is_empty(),
 		"a fully buried sphere draws no fake ground ring")
@@ -552,12 +499,15 @@ func _test_omni_helper() -> void:
 	for poly in inside:
 		if (poly as PackedVector2Array).size() >= 3:
 			arcs += 1
-	_check(arcs >= 3,
-		"the omni great circles still draw visible arcs with the camera inside the range sphere")
+	_check(arcs >= 1,
+		"the omni range circle still draws a visible arc with the camera inside the range sphere")
 	var front_sample := Vector3.INF
+	var in_basis: Basis = _view._camera.global_transform.basis
+	var in_right: Vector3 = in_basis.x.normalized()
+	var in_up: Vector3 = in_basis.y.normalized()
 	for index in range(48):
 		var angle := TAU * float(index) / 48.0
-		var world := center + Vector3(cos(angle) * radius, sin(angle) * radius, 0.0)
+		var world: Vector3 = center + in_right * (cos(angle) * radius) + in_up * (sin(angle) * radius)
 		if not _view._camera.is_position_behind(world):
 			front_sample = world
 			break
@@ -654,12 +604,12 @@ func _test_common_contract() -> void:
 		if not _has(_view, method):
 			_check(false, "EditorView exposes %s()" % method)
 			return
-	_check(_view_constant("LIGHT_HELPER_TYPES", []) == ["directional", "omni"],
-		"the viewport helper list stores exactly directional and omni")
-	_check(_near(float(_view_constant("MARKER_OVERLAY_WIDTH", 0.0)), 1.2, SHORT_EPS),
-		"the bright helper line is 1.2 dp wide")
-	_check(_near(float(_view_constant("MARKER_OVERLAY_UNDERLAY_WIDTH", 0.0)), 3.0, SHORT_EPS),
-		"the dark helper underlay is 3 dp wide")
+	_check(_view_constant("LIGHT_HELPER_TYPES", []) == ["directional", "omni", "spot", "area"],
+		"the viewport helper list stores directional, omni, spot and area")
+	_check(_near(float(_view_constant("MARKER_OVERLAY_WIDTH", 0.0)), 1.0, SHORT_EPS),
+		"the borderless helper line is 1.0 dp wide")
+	_check(_view_constant("MARKER_OVERLAY_UNDERLAY_WIDTH", -1.0) == -1.0,
+		"helpers have no dark border underlay")
 	_doc.set_selection(_cam_id)
 	await _refresh()
 	_check(_view.camera_frustum_segments(_cam_id).size() == _view.camera_helper_segments(_cam_id).size(),
@@ -670,10 +620,16 @@ func _test_common_contract() -> void:
 		"the overlay pick path uses the camera helper geometry")
 	_check(_view._marker_overlay_segments(_omni_id).size() == _view.omni_helper_segments(_omni_id).size(),
 		"the overlay pick path uses the omni helper geometry")
-	# Unknown light data must not invent a helper. The document's real add path
-	# stores only directional and omni; this guards future data without adding
-	# spot/area geometry.
+	# Spot & Area light helper geometry, plus unknown light type refusal.
 	_doc.set_light_property(_omni_id, "light_type", "spot")
+	await _refresh()
+	_check(not _view.spot_helper_segments(_omni_id).is_empty(),
+		"a spot light draws real cone helper geometry")
+	_doc.set_light_property(_omni_id, "light_type", "area")
+	await _refresh()
+	_check(not _view.area_helper_segments(_omni_id).is_empty(),
+		"an area light draws softbox frame helper geometry")
+	_doc.set_light_property(_omni_id, "light_type", "laser")
 	await _refresh()
 	_check(_view.marker_helper_segments(_omni_id).is_empty(),
 		"an unsupported light type gets no fake helper geometry")
@@ -716,13 +672,13 @@ func _test_light_sheet() -> void:
 	_editor._open_light_menu(anchor)
 	await get_tree().process_frame
 	var menu = _editor._light_menu
-	_check(menu != null and menu.row_count() == 2,
-		"the light add sheet still has exactly two rows")
+	_check(menu != null and menu.row_count() == 4,
+		"the light add sheet offers four light types")
 	if menu != null:
 		_check(menu.row_button("directional") != null, "the light add sheet offers Key light (directional)")
 		_check(menu.row_button("omni") != null, "the light add sheet offers Omni light")
-		_check(menu.row_button("spot") == null and menu.row_button("area") == null,
-			"the light add sheet adds no spot or area row")
+		_check(menu.row_button("spot") != null, "the light add sheet offers Spot light")
+		_check(menu.row_button("area") != null, "the light add sheet offers Area light")
 		menu.close()
 	anchor.queue_free()
 	await get_tree().process_frame

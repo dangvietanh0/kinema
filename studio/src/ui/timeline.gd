@@ -1358,16 +1358,50 @@ func _open_presets_menu(anchor: Button) -> void:
 	for i in range(ids.size()):
 		var preset_id := str(ids[i])
 		menu.add_item(_preset_label(preset_id), i)
+	var saved_graphs: Array = []
+	var saved_offset := 1000
+	if doc != null and doc.animation_system != null:
+		saved_graphs = doc.animation_system.graphs()
+	if not saved_graphs.is_empty():
+		menu.add_separator("Saved graphs")
+		for j in range(saved_graphs.size()):
+			var g: Dictionary = saved_graphs[j]
+			menu.add_item(str(g.get("name", "Graph")), saved_offset + j)
 	menu.id_pressed.connect(func(index: int) -> void:
 		if index >= 0 and index < ids.size():
 			var chip: Button = _segment_graph.preset_chip(str(ids[index]))
 			if chip != null:
 				chip.pressed.emit()
+		elif index >= saved_offset and index < saved_offset + saved_graphs.size():
+			var graph_id := str((saved_graphs[index - saved_offset] as Dictionary).get("id", ""))
+			var span := _active_timeline_span()
+			if graph_id != "" and not span.is_empty():
+				if graph_dropped.get_connections().is_empty():
+					if doc != null:
+						doc.apply_curve_graph(
+							graph_id,
+							str(span.get("object", doc.selected_id)),
+							str(span.get("channel", _selected_channel)),
+							float(span.get("start", 0.0)),
+							float(span.get("end", 0.0))
+						)
+				else:
+					graph_dropped.emit(graph_id, span)
+			elif graph_id != "":
+				notice.emit("Select a segment between two keys first.")
 		menu.queue_free()
 	)
 	menu.popup_hide.connect(menu.queue_free)
 	anchor.add_child(menu)
 	menu.popup_on_parent(Rect2(0.0, anchor.size.y, 1.0, 1.0))
+
+
+func _active_timeline_span() -> Dictionary:
+	if not _selected_span.is_empty():
+		return _selected_span.duplicate(true)
+	if doc != null and doc.selected_id != "":
+		return doc.segment_span_at(doc.selected_id, _selected_channel, doc.current_time)
+	return {}
 
 
 func _preset_label(preset_id: String) -> String:
@@ -3012,6 +3046,7 @@ func _draw_sheet(canvas: Control) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, Kit.TYPE_MONO, Kit.TEXT_DIM)
 
 	_draw_selected_band(canvas, row_top, w)
+	_draw_curve_segments(canvas, row_top, channels, w)
 
 	for ci in range(channels.size()):
 		var channel := str(channels[ci])
@@ -3053,6 +3088,45 @@ func _draw_sheet(canvas: Control) -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, w - _label_width - 16, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 
 	_draw_scrollbar(canvas, w, h)
+
+
+func _draw_curve_segments(canvas: Control, row_top: float, channels: Array, w: float) -> void:
+	if doc == null or doc.selected_id == "":
+		return
+	for ci in range(channels.size()):
+		var channel := str(channels[ci])
+		var top := row_top + float(ci) * _row_h
+		var bottom := top + _row_h
+		var segments := doc.segments_for(doc.selected_id, channel)
+		for raw in segments:
+			if not (raw is Dictionary):
+				continue
+			var record := raw as Dictionary
+			var family := str(record.get("family", ""))
+			if family != "cubic" and family != "preset":
+				continue
+			var x0 := _time_to_x(float(record.get("start", 0.0)), canvas)
+			var x1 := _time_to_x(float(record.get("end", 0.0)), canvas)
+			var left := maxf(_grid_left, minf(x0, x1))
+			var right := minf(w, maxf(x0, x1))
+			if right <= left + 2.0:
+				continue
+			canvas.draw_rect(
+				Rect2(left, bottom - 3.0, right - left, 2.0),
+				Kit.FOCUS * Color(1.0, 1.0, 1.0, 0.55)
+			)
+			if right - left >= 44.0:
+				var preset := str(record.get("preset", ""))
+				var tag := "Cubic" if family == "cubic" else preset.replace("_", " ").capitalize()
+				canvas.draw_string(
+					Kit.font_for(500),
+					Vector2(left + 4.0, top + 11.0),
+					tag,
+					HORIZONTAL_ALIGNMENT_LEFT,
+					right - left - 8.0,
+					10,
+					Kit.TEXT_DIM
+				)
 
 
 func _draw_selected_band(canvas: Control, row_top: float, w: float) -> void:

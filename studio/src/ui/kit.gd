@@ -604,8 +604,20 @@ class ScrollDrive extends Node:
 	var _claimed := false
 	var _cancelled := false
 
+	func _ready() -> void:
+		if scroll != null and not scroll.visibility_changed.is_connected(_on_scroll_visibility_changed):
+			scroll.visibility_changed.connect(_on_scroll_visibility_changed)
+
+	func _on_scroll_visibility_changed() -> void:
+		if scroll == null or not is_instance_valid(scroll) or not scroll.is_visible_in_tree():
+			_release_claim()
+			_reset()
+
 	func _input(event: InputEvent) -> void:
 		if scroll == null or not is_instance_valid(scroll) or not scroll.is_visible_in_tree():
+			if _index != -1:
+				_release_claim()
+				_reset()
 			return
 		var viewport := get_viewport()
 		if viewport == null or viewport.has_meta("_kinema_scroll_synthetic"):
@@ -615,12 +627,55 @@ class ScrollDrive extends Node:
 		elif event is InputEventScreenDrag:
 			_handle_drag(event as InputEventScreenDrag)
 
+	func _exit_tree() -> void:
+		_release_claim()
+		_reset()
+
+	func _top_key(index: int) -> String:
+		return "_kinema_scroll_top_%d" % index
+
+	func _claim_key(index: int) -> String:
+		return "_kinema_scroll_claim_%s_%d" % [axis, index]
+
+	func _release_claim() -> void:
+		if _index == -1:
+			return
+		var viewport := get_viewport()
+		if viewport == null:
+			return
+		var key := _claim_key(_index)
+		if viewport.has_meta(key) and viewport.get_meta(key) == self:
+			viewport.remove_meta(key)
+		var tkey := _top_key(_index)
+		if viewport.has_meta(tkey) and viewport.get_meta(tkey) == self:
+			viewport.remove_meta(tkey)
+
 	func _handle_touch(event: InputEventScreenTouch) -> void:
+		var viewport := get_viewport()
+		var claim_key := _claim_key(event.index)
+		var top_key := _top_key(event.index)
 		if event.pressed:
 			if _index != -1 or not scroll.get_global_rect().has_point(event.position):
 				return
+			if viewport != null and viewport.has_meta(claim_key):
+				var claimant = viewport.get_meta(claim_key)
+				if is_instance_valid(claimant) and claimant != self:
+					return
+			if viewport != null and viewport.has_meta(top_key):
+				var top_drv = viewport.get_meta(top_key)
+				if is_instance_valid(top_drv) and top_drv != self:
+					var top_scroll: ScrollContainer = top_drv.scroll
+					var allow_nested := top_scroll != null and is_instance_valid(top_scroll) \
+						and top_scroll.is_visible_in_tree() \
+						and scroll.is_ancestor_of(top_scroll) and str(top_drv.axis) != axis
+					if not allow_nested:
+						return
 			if _on_bar(event.position) or _has_nested_same_axis(event.position):
 				return
+			if viewport != null:
+				viewport.set_meta(claim_key, self)
+				if not viewport.has_meta(top_key):
+					viewport.set_meta(top_key, self)
 			_index = event.index
 			_start = event.position
 			_start_scroll = float(scroll.scroll_vertical if axis == "vertical"
@@ -633,8 +688,9 @@ class ScrollDrive extends Node:
 			return
 		if event.index != _index:
 			return
-		if _claimed:
-			get_viewport().set_input_as_handled()
+		_release_claim()
+		if _claimed and viewport != null:
+			viewport.set_input_as_handled()
 		_reset()
 
 	func _handle_drag(event: InputEventScreenDrag) -> void:

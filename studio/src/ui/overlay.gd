@@ -554,6 +554,8 @@ func _fit_to_viewport() -> void:
 		cap = viewport_size.y * ratio
 	else:
 		cap = minf(MODAL_MAX_HEIGHT, maxf(240.0, viewport_size.y - 48.0))
+	if _options.has("max_height"):
+		cap = minf(cap, maxf(240.0, float(_options["max_height"])))
 	var natural := _natural_body_height()
 	var body_h := _body_scroll.size.y
 	var panel_h := _panel.size.y

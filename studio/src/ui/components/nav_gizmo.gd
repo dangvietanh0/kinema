@@ -14,12 +14,12 @@ const AXES := ["x", "y", "z"]
 const AXIS_NAMES := {"x": "AxisX", "y": "AxisY", "z": "AxisZ"}
 const AXIS_LABELS := {"x": "X", "y": "Y", "z": "Z"}
 const PRESETS := {"x": "Right", "y": "Top", "z": "Front"}
-const GIZMO_SIZE := 116.0
+const GIZMO_SIZE := 92.0
 const TIP_RADIUS := 22.0
-const ORTHO_SIZE := 2.8
-const LABEL_SIZE := 12
+const ORTHO_SIZE := 3.1
+const LABEL_SIZE := 11
 ## Distance in dp between the arrowhead apex and the nearest edge of a label.
-const LABEL_GAP := 9.0
+const LABEL_GAP := 6.0
 ## Minimum dp gap between two label rectangles.
 const LABEL_MARGIN := 1.0
 

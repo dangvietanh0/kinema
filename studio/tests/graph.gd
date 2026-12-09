@@ -56,6 +56,11 @@ func _ready() -> void:
 
 
 func _finish() -> void:
+	# The suite deliberately expands the Graph strip and switches tabs; restore
+	# the shared defaults so a later suite boots the same compact layout.
+	Prefs.clear_value("ui.graph_strip_expanded")
+	Prefs.clear_value("editor.graph_tab")
+	Prefs.clear_value("ui.graph.canvas_height")
 	if _failures.is_empty():
 		print("SUITE RESULT: PASS (%d checks)" % _checks)
 		get_tree().quit(0)
@@ -119,42 +124,27 @@ func _test_cubic_bake() -> void:
 	var result: Dictionary = doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
 	_check(bool(result.get("ok", false)), "a 1 s segment at 30 fps bakes")
 	var keys: Array = doc.get_channel_keys(id, "position")
-	_check(keys.size() == 31, "a 1 s, 30 fps segment has 2 endpoints + 29 interior keys")
+	_check(keys.size() == 2, "a 1 s, 30 fps cubic segment keeps only its 2 endpoint keys")
 	_check((doc._undo_stack as Array).size() == undo_before + 1,
-		"one cubic bake is one undo entry")
-	var interior := 0
-	var grid_ok := true
-	var inside_ok := true
-	var transition_ok := true
-	var value_ok := true
+		"one cubic curve apply is one undo entry")
 	var v0: Vector3 = keys[0]["value"]
-	var v1: Vector3 = keys[keys.size() - 1]["value"]
-	for i in range(1, keys.size() - 1):
-		var t: float = keys[i]["time"]
-		interior += 1
-		var frame := t * 30.0
-		if absf(frame - roundf(frame)) > 0.001:
-			grid_ok = false
-		if not (t > 0.001 and t < 0.999):
-			inside_ok = false
-		if absf(float(doc.get_key_transition(id, "position", i)) - 1.0) > 0.000001:
-			transition_ok = false
+	var v1: Vector3 = keys[1]["value"]
+	var value_ok := true
+	for i in range(1, 10):
+		var t := float(i) * 0.1
+		var sampled: Vector3 = doc.sample_channel(id, "position", t)
 		var expected: Vector3 = doc._curve_value("position", v0, v1,
 			SpeedCurveScript.cubic_ease(t, 0.2, 0.8, 0.8, 0.2))
-		if (keys[i]["value"] as Vector3).distance_to(expected) > 0.002:
+		if sampled.distance_to(expected) > 0.002:
 			value_ok = false
-	_check(interior == 29, "the bake writes exactly 29 interior samples")
-	_check(grid_ok, "every interior key sits on the document frame grid")
-	_check(inside_ok, "every interior key is strictly inside the segment")
-	_check(transition_ok, "every baked key uses transition 1.0")
-	_check(value_ok, "baked values match _curve_value(cubic_ease)")
-	_check(absf(float(keys[0]["time"])) < 0.0001 and absf(float(keys[30]["time"]) - 1.0) < 0.0001,
+	_check(value_ok, "sampled values match _curve_value(cubic_ease)")
+	_check(absf(float(keys[0]["time"])) < 0.0001 and absf(float(keys[1]["time"]) - 1.0) < 0.0001,
 		"endpoint keys are preserved")
-	_check(doc.curve_segments().size() == 1, "the bake writes one curve record")
+	_check(doc.curve_segments().size() == 1, "the apply writes one curve record")
 	var record: Dictionary = doc.curve_segments()[0]
 	_check(str(record.get("family", "")) == "cubic", "the record family is cubic")
-	_check(int(record.get("samples", 0)) == 29, "the record reports 29 samples")
-	_check(str(record.get("preset", "")) == "custom", "a manual bake is a Custom preset")
+	_check(int(record.get("samples", -1)) == 0, "the record stores 0 interior samples")
+	_check(str(record.get("preset", "")) == "custom", "a manual curve is a Custom preset")
 
 	var span: Dictionary = doc.segment_span_at(id, "position", 0.5)
 	_check(str(span.get("kind", "")) == "record", "an interior time resolves to the recorded segment")
@@ -165,7 +155,7 @@ func _test_cubic_bake() -> void:
 	_check(doc.get_channel_keys(id, "position").size() == 2, "undo restores the two endpoint keys")
 	_check(doc.curve_segments().is_empty(), "undo removes the record")
 	doc.redo()
-	_check(doc.get_channel_keys(id, "position").size() == 31, "redo restores the baked keys")
+	_check(doc.get_channel_keys(id, "position").size() == 2, "redo preserves the two endpoint keys")
 	_check(doc.curve_segments().size() == 1, "redo restores the record")
 	doc.queue_free()
 
@@ -187,8 +177,8 @@ func _test_bake_limits() -> void:
 	doc2.set_duration(12.0)
 	_two_keys(doc2, id2, 0.0, 10.0)
 	doc2.bake_cubic_segment(id2, "position", 0.0, 10.0, 0.2, 0.8, 0.8, 0.2)
-	_check(doc2.get_channel_keys(id2, "position").size() == 50,
-		"a 10 s segment at 30 fps caps at 48 interior keys")
+	_check(doc2.get_channel_keys(id2, "position").size() == 2,
+		"a 10 s segment at 30 fps keeps only 2 endpoint keys")
 	doc.queue_free()
 	doc2.queue_free()
 
@@ -208,31 +198,31 @@ func _test_cubic_bake_edges() -> void:
 	var undo_before: int = (doc._undo_stack as Array).size()
 	doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
 	_check((doc._undo_stack as Array).size() == undo_before + 1,
-		"the edges bake is exactly one undo entry")
+		"the edges curve apply is exactly one undo entry")
 	var keys: Array = doc.get_channel_keys(id, "position")
-	_check(keys.size() == 32, "the edges bake keeps the key after the record")
+	_check(keys.size() == 3, "the edges curve apply keeps 2 segment keys plus the key after")
 	var interior := 0
 	for i in range(1, keys.size() - 1):
 		var t := float(keys[i]["time"])
 		if t > 0.001 and t < 0.999:
 			interior += 1
-	_check(interior == 29, "the edges bake writes 29 keys strictly inside 0-1 s")
+	_check(interior == 0, "the edges curve apply leaves 0 interior keys inside 0-1 s")
 	_check(absf(float(keys[keys.size() - 1]["time"]) - 2.0) < 0.0001,
-		"the key at 2 s survives the bake untouched")
+		"the key at 2 s survives the apply untouched")
 
-	# Sample the real baked track at five frame-grid times. This is the same
-	# interpolation playback uses, not a separate UI approximation.
+	# Sample and seek the live document at five times across the segment.
 	var v0: Vector3 = keys[0]["value"]
 	var v1: Vector3 = doc.sample_channel(id, "position", 1.0)
 	var samples_ok := true
 	for sample_time in [0.0, 0.2, 0.5, 0.8, 1.0]:
 		doc.seek(float(sample_time))
 		var played: Vector3 = doc.sample_channel(id, "position", float(sample_time))
+		var node_pos: Vector3 = (doc.nodes[id] as Node3D).position
 		var expected: Vector3 = doc._curve_value("position", v0, v1,
 			SpeedCurveScript.cubic_ease(float(sample_time), 0.2, 0.8, 0.8, 0.2))
-		if played.distance_to(expected) > 0.002:
+		if played.distance_to(expected) > 0.002 or node_pos.distance_to(expected) > 0.002:
 			samples_ok = false
-	_check(samples_ok, "playback matches the cubic at five sample times")
+	_check(samples_ok, "playback and sampling match the cubic at five sample times")
 
 	# A tap inside the bake selects the whole record; prev/next treat it as
 	# one interval instead of 29 separate interior keys.
@@ -892,8 +882,8 @@ func _test_endpoint_shrink() -> void:
 	graph.drag_key(end_key, graph.time_to_point(0.5))
 	var keys: Array = doc.get_channel_keys(id, "position")
 	_check(absf(float(keys[keys.size() - 1]["time"]) - 0.5) < 0.001,
-		"an endpoint shrinks past the adjacent baked interior keys")
-	_check(keys.size() == 16, "shrinking rebakes the interior and drops stale keys")
+		"an endpoint shrinks cleanly")
+	_check(keys.size() == 2, "shrinking preserves only the two endpoint keys")
 	var record: Dictionary = doc.curve_segments()[0] if not doc.curve_segments().is_empty() else {}
 	_check(absf(float(record.get("end", -1.0)) - 0.5) < 0.001,
 		"the record span follows the shrunk endpoint")
@@ -948,28 +938,26 @@ func _test_endpoint_rebake_and_invalidation() -> void:
 	var record: Dictionary = doc.curve_segments()[0]
 	_check(absf(float(record.get("end", 0.0)) - 1.5) < 0.05,
 		"the record span follows the moved endpoint")
-	_check(doc.get_channel_keys(id, "position").size() > 31,
-		"the new span is re-baked with real interior keys")
+	_check(doc.get_channel_keys(id, "position").size() == 2,
+		"the moved span preserves only its 2 endpoint keys")
 
-	# Dragging an interior key invalidates the record and keeps the edit.
-	# Move it in value, not time: baked interior keys sit one frame apart, so
-	# a horizontal drag would clamp against its neighbour and prove nothing.
+	# Dragging an interior key of an engine-baked record invalidates it.
+	doc.bake_engine_ease(id, "position", 0)
 	var interior := 5
 	var interior_time: float = doc.get_channel_keys(id, "position")[interior]["time"]
 	graph.drag_key(interior, graph.time_to_point(interior_time) + Vector2(0, -30))
-	_check(doc.curve_segments().is_empty(), "an interior key edit invalidates the record")
+	_check(doc.curve_segments().is_empty(), "an interior key edit invalidates the baked record")
 	_check(doc.get_channel_keys(id, "position").size() > 2,
 		"the edited key is kept as a normal key")
 	ctx["timeline"].queue_free()
 	doc.queue_free()
 
-	# Deleting an interior key is the same edit path: the record that owned it
-	# is dropped in the same transaction and every other key survives.
+	# Deleting an interior key of a baked record invalidates the record.
 	ctx = await _host_graph(600, 324)
 	doc = ctx["doc"]
 	graph = ctx["graph"]
 	id = ctx["id"]
-	doc.bake_cubic_segment(id, "position", 0.0, 1.0, 0.2, 0.8, 0.8, 0.2)
+	doc.bake_engine_ease(id, "position", 0)
 	graph.set_selection(doc.segment_span_at(id, "position", 0.5))
 	graph.set_tab("value")
 	graph.set_component("x")
@@ -1061,8 +1049,8 @@ func _test_family_presets_and_clear() -> void:
 			"%s records the preset family" % family_id)
 		_check(str(family_record.get("preset", "")) == str(expected_curves[family_id]),
 			"%s records its curve id" % family_id)
-		_check(int(family_record.get("samples", 0)) > 0,
-			"%s bakes real samples" % family_id)
+		_check(doc.get_channel_keys(id, "position").size() == 2,
+			"%s keeps only 2 endpoint keys" % family_id)
 	var undo_before: int = (doc._undo_stack as Array).size()
 	graph.preset_chip("bounce").pressed.emit()
 	await get_tree().process_frame
@@ -1070,10 +1058,11 @@ func _test_family_presets_and_clear() -> void:
 	_check(str(doc.curve_segments()[0].get("family", "")) == "preset",
 		"Bounce records the preset family")
 	_check(graph.handle_positions().is_empty(), "a family preset shows no cubic handles")
-	_check(graph.baked_label().contains("Baked preset"), "a family preset says Baked preset")
+	_check(graph.baked_label().contains("Bounce"), "a family preset names the active preset")
 	var badge: Label = graph.baked_badge() if graph.has_method("baked_badge") else null
-	_check(badge != null and badge.visible and badge.text == "Baked preset",
-		"a family preset renders the Baked preset label")
+	_check(badge != null and badge.visible and badge.text.contains("Bounce"),
+		"a family preset renders the active preset label")
+	_check(graph.preset_bar_visible(), "a family preset exposes its editable parameter bar")
 	_check((doc._undo_stack as Array).size() == undo_before + 1,
 		"one family preset is one undo entry")
 	_check(graph.convert_button().visible, "a family preset offers Convert to cubic")
@@ -1082,7 +1071,7 @@ func _test_family_presets_and_clear() -> void:
 	_check(str(doc.curve_segments()[0].get("family", "")) == "cubic",
 		"Convert to cubic changes the family")
 	_check(graph.baked_badge() == null or not graph.baked_badge().visible,
-		"the Baked preset label disappears for a cubic record")
+		"the preset label disappears for a cubic record")
 	_check(graph.handle_positions().size() == 2,
 		"the converted segment exposes linear cubic handles")
 	var converted_undo: int = (doc._undo_stack as Array).size()
@@ -1938,16 +1927,18 @@ func _test_graph_narrow_overlay() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var graph = editor._graph_workspace
-	_check(graph.narrow_bar().visible, "360 dp shows the Graph narrow bar")
+	_check(not graph.narrow_bar().visible, "Graph removes the redundant NarrowBar row")
 	_check(not graph.tracks_panel().visible and not graph.saved_graphs_panel().visible,
 		"360 dp hides both graph columns")
-	graph.tracks_button().pressed.emit()
+	_check(editor._context_bar.action_button("tracks") != null and editor._context_bar.action_button("graphs") != null,
+		"Graph ContextBar exposes Tracks and Graphs toggles")
+	editor._context_bar.action_button("tracks").pressed.emit()
 	await get_tree().process_frame
 	var overlay = graph.workspace_overlay()
 	_check(overlay.mode() == overlay.Mode.OVERLAY
 		and overlay.content() == graph.tracks_panel(),
 		"the Tracks button opens the single overlay")
-	graph.graphs_button().pressed.emit()
+	editor._context_bar.action_button("graphs").pressed.emit()
 	await get_tree().process_frame
 	_check(overlay.mode() == overlay.Mode.OVERLAY
 		and overlay.content() == graph.saved_graphs_panel(),
@@ -1956,7 +1947,7 @@ func _test_graph_narrow_overlay() -> void:
 	await get_tree().process_frame
 	_check(overlay.mode() == overlay.Mode.HIDDEN,
 		"closing the graph overlay hides it")
-	graph.tracks_button().pressed.emit()
+	editor._context_bar.action_button("tracks").pressed.emit()
 	await get_tree().process_frame
 	var scrim_click := InputEventMouseButton.new()
 	scrim_click.button_index = MOUSE_BUTTON_LEFT
@@ -1965,7 +1956,7 @@ func _test_graph_narrow_overlay() -> void:
 	await get_tree().process_frame
 	_check(overlay.mode() == overlay.Mode.HIDDEN,
 		"the graph scrim closes the narrow overlay")
-	graph.tracks_button().pressed.emit()
+	editor._context_bar.action_button("tracks").pressed.emit()
 	await get_tree().process_frame
 	var handled: bool = editor.handle_back()
 	await get_tree().process_frame

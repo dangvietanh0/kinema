@@ -672,24 +672,29 @@ func _ready() -> void:
 	print("SMOKE INFO: compact shell minimum width ", compact_min)
 	_check(compact_min <= 360.5, "compact shell fits the 360x640 budget")
 	_check(editor._workspace_bar.get_combined_minimum_size().x <= 360.5, "the top bar fits 360 dp")
+	var rail: Control = editor.call("tool_rail")
 	var tool_host: ScrollContainer = editor._workspace_bar.tool_host()
 	_check(tool_host != null and editor._context_bar.get_parent() == tool_host,
 		"the context strip is hosted in the merged top bar")
+	editor.set_workspace("graph")
+	await get_tree().process_frame
 	_check(tool_host != null and editor._context_bar.size.x > tool_host.size.x,
-		"the phone tool strip scrolls sideways")
+		"the phone Graph tool strip scrolls sideways")
 	_check(not editor._context_bar.overflow_visible(),
 		"the merged tool strip never collapses tools into More")
+	_check(editor._context_bar.visible_action_ids().has("graphs"),
+		"the scrolling Graph strip keeps the lowest-priority action reachable")
+	editor.set_workspace("scene")
+	await get_tree().process_frame
 	_check(editor._transport_bar.get_combined_minimum_size().x <= 360.5, "the transport fits 360 dp")
-	_check(editor._context_bar.visible_action_ids().has("view"),
-		"the scrolling tool strip keeps the lowest-priority scene action reachable")
-	var move_button: Button = editor._context_bar.action_button("move")
-	_check(move_button != null, "the context row exposes the Move tool")
+	var move_button: Button = rail.call("action_button", "move") if rail != null else null
+	_check(move_button != null, "ToolRail exposes the Move tool")
 	if move_button != null:
 		move_button.pressed.emit()
 		await get_tree().process_frame
 		_check(editor._tool == "move" and move_button.button_pressed,
-			"the context row selects the active tool")
-		editor._context_bar.action_button("select").pressed.emit()
+			"ToolRail selects the active tool")
+		rail.call("action_button", "select").pressed.emit()
 		await get_tree().process_frame
 	# Scene tree and Inspector share the one overlay slot.
 	await _resize_shell(main, editor, Vector2(412.0, 915.0))
@@ -917,8 +922,13 @@ func _ready() -> void:
 	editor.set_workspace("scene")
 	for _i in 3:
 		await get_tree().process_frame
+	_check(not editor._scene_workspace.right_column_visible(),
+		"1280 dp starts unpinned for maximum viewport")
+	editor.set_drawer_pinned(true)
+	for _i in 2:
+		await get_tree().process_frame
 	_check(editor._scene_workspace.right_column_docked(),
-		"the Scene right column docks at 1280 dp")
+		"pinning docks the Scene right column at 1280 dp")
 	_check(editor._workspace_panel.mode() == WorkspacePanelScript.Mode.HIDDEN,
 		"the overlay host yields to the docked column at 1280 dp")
 	_check(editor._outliner_panel.get_parent() == editor._scene_workspace.right_column()
@@ -1119,9 +1129,10 @@ func _ready() -> void:
 		"the duration probe makes the sequence longer than the clip")
 	_check(time_tl.has_method("duration_text"),
 		"the timeline exposes the live duration text")
-	var duration_action: Button = editor._context_bar.action_button("duration")
+	var cstrip: Control = editor.call("contextual_strip")
+	var duration_action: Button = cstrip.call("action_button", "duration") if cstrip != null else null
 	_check(duration_action != null,
-		"the Scene top strip owns the duration action")
+		"the expanded Scene ContextualStrip owns the duration action")
 	if time_tl.has_method("duration_text") and duration_action != null:
 		var duration_label: String = time_tl.duration_text()
 		_check(duration_label.contains("Seq"),
@@ -1778,17 +1789,18 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(rig_id != "" and not rig_panel.empty_state_visible(),
 		"creating a rig clears the empty state")
-	var pose_button: Button = editor._context_bar.action_button("pose")
+	var rig_strip: Control = editor.call("contextual_strip")
+	var pose_button: Button = rig_strip.call("action_button", "pose") if rig_strip != null else null
 	_check(pose_button != null and not pose_button.disabled,
-		"the Rig context row enables Pose with a rig")
+		"the Rig contextual strip enables Pose with a rig")
 	if pose_button != null:
 		pose_button.pressed.emit()
 		await get_tree().process_frame
-		_check(editor._rig_mode, "the Rig context row engages rig mode")
+		_check(editor._rig_mode, "the Rig contextual strip engages rig mode")
 		_check(rig_overlay != null and rig_overlay.is_enabled(),
-			"the Rig context row enables the rig overlay")
+			"the Rig contextual strip enables the rig overlay")
 		_check(rig_overlay.mode() == "pose", "Pose selects the rig pose mode")
-		editor._context_bar.action_button("rig_done").pressed.emit()
+		rig_strip.call("action_button", "rig_done").pressed.emit()
 		await get_tree().process_frame
 		_check(not editor._rig_mode, "Done leaves rig mode")
 		_check(not rig_overlay.is_enabled(), "Done hides the rig overlay")
@@ -1834,23 +1846,23 @@ func _ready() -> void:
 
 	# The context row is the view's control surface: View and Grid must reach
 	# the real view, not a duplicate control.
-	editor._open_view_menu(editor._context_bar.action_button("view"))
+	editor._open_view_menu(editor._workspace_bar.action_button("menu"))
 	await get_tree().process_frame
-	_check(editor._view_menu.is_open(), "the context row opens the view menu")
+	_check(editor._view_menu.is_open(), "the view menu opens")
 	var prior_view: String = editor._view.view_preset()
 	if editor._view_menu.row_button("Front") != null:
 		editor._view_menu.row_button("Front").pressed.emit()
 		_check(editor._view.view_preset() == "Front", "the view menu drives the view")
 		editor._view.set_view_preset(prior_view)
 	var prior_grid: bool = editor._view.grid_enabled()
-	editor._context_bar.action_button("grid").pressed.emit()
+	editor._on_context_action("grid")
 	_check(editor._view.grid_enabled() == (not prior_grid),
-		"the context grid action drives the view")
-	editor._context_bar.action_button("grid").pressed.emit()
+		"the grid action drives the view")
+	editor._on_context_action("grid")
 	_check(editor._view.grid_enabled() == prior_grid, "the grid action toggles back")
-	editor._context_bar.action_button("add").pressed.emit()
+	editor._workspace_bar.call("scene_button", "add").pressed.emit()
 	await get_tree().process_frame
-	_check(editor._overlay.has_modal(), "the context Add action opens the add sheet")
+	_check(editor._overlay.has_modal(), "the top-bar Add action opens the add sheet")
 	editor._overlay.close_modal()
 	await get_tree().process_frame
 
@@ -2611,21 +2623,29 @@ func _ready() -> void:
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var render_preview_action: Button = editor._context_bar.action_button("render_preview")
+	editor.open_render_float()
+	await get_tree().process_frame
+	var render_preview_action: Button = editor._render_float.call("header_action", "render_preview")
 	_check(render_preview_action != null,
-		"the Scene toolbar owns the real-time render toggle")
+		"the Render float header owns the real-time render toggle")
 	if render_preview_action != null:
 		_check(render_preview_action.custom_minimum_size.y >= 44.0,
 			"the render toggle keeps a 44 dp target")
+	editor.close_render_float()
+	await get_tree().process_frame
 	_check(render_view.fps_label() != null,
 		"the passive FPS label replaced the HUD chips")
-	# Frame and Grid moved from the old view header into the Scene context row.
-	var render_frame_action: Button = editor._context_bar.action_button("frame")
-	var render_grid_action: Button = editor._context_bar.action_button("grid")
+	var render_strip: Control = editor.call("contextual_strip")
+	var render_frame_action: Button = render_strip.call("action_button", "frame") if render_strip != null else null
 	_check(render_frame_action != null and render_frame_action.custom_minimum_size.y >= 44.0,
-		"the context Frame action keeps a 44 dp target")
+		"the contextual Frame action keeps a 44 dp target")
+	editor._open_project_menu(editor._workspace_bar.action_button("menu"))
+	await get_tree().process_frame
+	var render_grid_action: Button = editor._project_menu.row_button("grid")
 	_check(render_grid_action != null and render_grid_action.custom_minimum_size.y >= 44.0,
-		"the context Grid action keeps a 44 dp target")
+		"the ProjectMenu Grid row keeps a 44 dp target")
+	editor._project_menu.close()
+	await get_tree().process_frame
 	var render_was_playing: bool = doc.is_playing
 	doc.pause()
 	doc.seek(1.0)

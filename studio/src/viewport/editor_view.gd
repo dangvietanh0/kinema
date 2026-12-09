@@ -13,15 +13,13 @@ const DRAFT_IDLE_DELAY := 0.45
 ## The passive readout samples at 4 Hz, never once per frame.
 const FPS_SAMPLE_INTERVAL := 0.25
 
-## Projected camera/light chrome. A 1.2 dp colour line over a 3 dp dark
-## underlay survives both the black stage and the brightest material, the same
-## technique the selection box uses. The width is constant in screen space.
-const MARKER_OVERLAY_WIDTH := 1.2
-const MARKER_OVERLAY_UNDERLAY_WIDTH := MARKER_OVERLAY_WIDTH + 1.8
+## Projected camera/light chrome. Clean borderless white 1.0 dp lines matching
+## standard 3D viewports without dark casing/underlays or overlapping cages.
+const MARKER_OVERLAY_WIDTH := 1.0
 const MARKER_OVERLAY_PICK := 12.0
-const MARKER_OVERLAY_DARK := Color(0.005, 0.005, 0.005, 0.62)
-## The document stores these two light types; no spot/area helper is invented.
-const LIGHT_HELPER_TYPES := ["directional", "omni"]
+const HELPER_WHITE_SELECTED := Color(1.0, 1.0, 1.0, 0.92)
+const HELPER_WHITE_IDLE := Color(1.0, 1.0, 1.0, 0.28)
+const LIGHT_HELPER_TYPES := ["directional", "omni", "spot", "area"]
 ## A camera's display frustum is legible, not the document's 500 m far plane.
 const FRUSTUM_DISPLAY_SCALE := 0.24
 const FRUSTUM_MIN_DEPTH := 1.2
@@ -29,22 +27,17 @@ const FRUSTUM_MAX_DEPTH := 8.0
 ## Camera helper proportions in camera-local space.
 const CAMERA_LENS_DEPTH := 0.24
 const CAMERA_NEAR_RATIO := 0.18
-const CAMERA_BODY_BACK := 0.16
-const CAMERA_BODY_MIN_HALF := 0.09
-const CAMERA_BODY_FRACTION := 0.30
-const CAMERA_TARGET_CROSS_RATIO := 0.06
-## Sun helper geometry. The disk ring/spokes share the light's local XY plane.
-const SUN_DISK_RADIUS := 0.5
-const SUN_SPOKE_COUNT := 8
-const SUN_SPOKE_SCALE := 1.45
-const SUN_RING_SEGMENTS := 48
-const LIGHT_DASH_EXTENT := 1.25
-const LIGHT_DASH_LENGTH := 0.18
-const LIGHT_DASH_GAP := 0.12
-## Omni range sphere; three great circles at the real light_range.
+## Sun helper geometry.
+const SUN_DISK_RADIUS := 0.34
+const SUN_RING_SEGMENTS := 32
+const LIGHT_GROUND_CROSS := 0.22
+## Omni range sphere: single billboard silhouette ring + optional ground circle.
 const OMNI_RING_SEGMENTS := 48
-const OMNI_CENTER_DOT_RATIO := 0.05
 const LOCATOR_EDGE_MARGIN := 28.0
+const AABB_CORNER_NEIGHBORS := [
+	[1, 2, 4], [0, 3, 5], [3, 0, 6], [2, 1, 7],
+	[5, 6, 0], [4, 7, 1], [7, 4, 2], [6, 5, 3],
+]
 
 ## The viewport header owns the visible camera/grid controls; the view reports
 ## its state so the two never disagree.
@@ -53,8 +46,10 @@ signal grid_changed(enabled: bool)
 ## Emitted when look-through ends from any path, including the Exit control
 ## that lives inside the view. The editor restores its own header from this.
 signal look_through_exited
+signal modeling_selection_changed(mode: String, indices: Array)
 
 const DocumentScript = preload("res://src/core/document.gd")
+const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 const TransformGizmo3DScript = preload("res://src/viewport/transform_gizmo_3d.gd")
 const NavGizmoScript = preload("res://src/ui/components/nav_gizmo.gd")
 var doc: DocumentScript = null
@@ -69,6 +64,8 @@ var _viewport: SubViewport
 var _surface: TextureRect
 var _camera: Camera3D
 var _env_node: WorldEnvironment
+var _reflection_probe: ReflectionProbe
+var _voxel_gi: VoxelGI
 var _grid_root: Node3D
 var _grid_mesh: MeshInstance3D
 ## The transform gizmo is one real 3D node in the stage, not a document child.
@@ -81,6 +78,8 @@ var _gizmo_suppressed := false
 ## the chrome returns only when the last one releases.
 var _gizmo_suppression := 0
 var _nav_gizmo: Control
+var _top_right_hud: HBoxContainer
+var _hud_right_inset := 0.0
 var _nav_yaw := INF
 var _nav_pitch := INF
 var _nav_density := -1.0
@@ -124,6 +123,15 @@ var _hover_axis := ""
 var _gizmo_start_pos := Vector3.ZERO
 var _gizmo_start_rot := Quaternion.IDENTITY
 var _gizmo_start_scale := Vector3.ONE
+var _gizmo_multi_start: Dictionary = {}
+var _gizmo_multi_pivot := Vector3.ZERO
+var _multi_select_mode := false
+var modeling_mode := false
+var modeling_select_mode := "object"
+var modeling_selected_indices: Array[int] = []
+var _modeling_drag_mesh_start: Dictionary = {}
+var _modeling_drag_pivot := Vector3.ZERO
+var _modeling_drag_dirty := false
 var _gizmo_start_screen := Vector2.ZERO
 var _gizmo_screen_dir := Vector2.RIGHT
 var _gizmo_world_len := 1.0
@@ -145,6 +153,15 @@ var _preview_scale := 1.0
 var _preview_cap := 1920
 var _dirty_visual := true
 var _redraw_needed := true
+var _gizmo_dirty := true
+var _last_cam_target := Vector3(INF, INF, INF)
+var _last_cam_yaw := INF
+var _last_cam_pitch := INF
+var _last_cam_distance := INF
+var _last_cam_fov := -1.0
+var _loaded_sky_path := ""
+var _loaded_sky_texture: Texture2D = null
+var _loaded_sky_srgb := false
 var _draft_enabled := true
 var _draft_active := false
 var _draft_idle := 0.0
@@ -170,6 +187,7 @@ func _build_viewport() -> void:
 	_viewport.gui_disable_input = true
 	_viewport.handle_input_locally = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_viewport.use_occlusion_culling = true
 	_viewport.msaa_3d = Viewport.MSAA_2X
 	_viewport.size = Vector2i(1280, 800)
 	_viewport.add_to_group("kinema_viewport")
@@ -223,16 +241,112 @@ func _on_graphics_changed() -> void:
 		Gfx.apply_viewport(_viewport)
 	if _env_node != null and _env_node.environment != null:
 		Gfx.apply_environment(_env_node.environment)
+		apply_document_sky()
+	if _reflection_probe != null:
+		_reflection_probe.visible = Gfx.reflection_probe
+		if Gfx.reflection_probe:
+			_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	_sync_voxel_gi()
 	# A settings edit during an interaction must not silently restore full
 	# quality; the draft pass is the last word until the gesture ends.
 	if _draft_active:
 		_apply_draft_state()
 	_repaint()
 
+func refresh_reflection_probe() -> void:
+	if _reflection_probe != null and Gfx.reflection_probe:
+		_reflection_probe.visible = true
+		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+
+func _sync_voxel_gi() -> void:
+	if _voxel_gi == null:
+		return
+	var method := Gfx.renderer_name()
+	var wants_voxel := Gfx.gi_enabled and (method == "mobile" or Gfx.gi_mode == "voxel")
+	_voxel_gi.visible = wants_voxel
+	if _voxel_gi.data != null:
+		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
+		_voxel_gi.data.propagation = clampf(Gfx.gi_bounce, 0.0, 1.5)
+		_voxel_gi.data.use_two_bounces = true
+
+func bake_voxel_gi() -> void:
+	if _voxel_gi == null or DisplayServer.get_name() == "headless":
+		return
+	var method := Gfx.renderer_name()
+	if method != "forward_plus" and method != "mobile":
+		return
+	_voxel_gi.visible = Gfx.gi_enabled and (method == "mobile" or Gfx.gi_mode == "voxel")
+	if not _voxel_gi.visible or doc == null:
+		return
+	_voxel_gi.bake(doc, false)
+	if _voxel_gi.data != null:
+		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
+		_voxel_gi.data.propagation = clampf(Gfx.gi_bounce, 0.0, 1.5)
+		_voxel_gi.data.use_two_bounces = true
+	_repaint()
+
+func _on_sky_changed() -> void:
+	apply_document_sky()
+	refresh_reflection_probe()
+	if Gfx.gi_enabled and (Gfx.renderer_name() == "mobile" or Gfx.gi_mode == "voxel"):
+		call_deferred("bake_voxel_gi")
+	_repaint()
+
+func apply_document_sky() -> void:
+	if _env_node == null or _env_node.environment == null:
+		return
+	var sky := _env_node.environment.sky
+	if sky == null or not (sky.sky_material is ShaderMaterial):
+		return
+	var mat := sky.sky_material as ShaderMaterial
+	if doc == null or str(doc.sky_mode) != "hdri" or str(doc.sky_hdri_path) == "" or str(doc.project_dir) == "":
+		mat.set_shader_parameter("use_hdri", false)
+		return
+	var abs_path := str(doc.project_dir).path_join(str(doc.sky_hdri_path))
+	if abs_path != _loaded_sky_path or _loaded_sky_texture == null:
+		_loaded_sky_path = abs_path
+		_loaded_sky_texture = null
+		if FileAccess.file_exists(abs_path):
+			var img := Image.load_from_file(abs_path)
+			if img != null and not img.is_empty():
+				img.generate_mipmaps()
+				_loaded_sky_texture = ImageTexture.create_from_image(img)
+				var ext := abs_path.get_extension().to_lower()
+				_loaded_sky_srgb = ext != "hdr" and ext != "exr"
+	if _loaded_sky_texture == null:
+		mat.set_shader_parameter("use_hdri", false)
+		return
+	mat.set_shader_parameter("use_hdri", true)
+	mat.set_shader_parameter("hdri_texture", _loaded_sky_texture)
+	mat.set_shader_parameter("hdri_is_srgb", _loaded_sky_srgb)
+	mat.set_shader_parameter("hdri_exposure", clampf(float(doc.sky_hdri_exposure), 0.05, 8.0))
+	mat.set_shader_parameter("hdri_rotation", deg_to_rad(float(doc.sky_hdri_rotation)))
+
 func _build_stage() -> void:
 	_grid_root = Node3D.new()
 	_grid_root.name = "StudioStage"
 	_viewport.add_child(_grid_root)
+
+	_reflection_probe = ReflectionProbe.new()
+	_reflection_probe.name = "StudioReflectionProbe"
+	_reflection_probe.size = Vector3(64.0, 36.0, 64.0)
+	_reflection_probe.position = Vector3(0.0, 6.0, 0.0)
+	_reflection_probe.origin_offset = Vector3(0.0, -4.0, 0.0)
+	_reflection_probe.box_projection = true
+	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+	_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	_reflection_probe.enable_shadows = false
+	_reflection_probe.intensity = 1.0
+	_reflection_probe.visible = Gfx.reflection_probe
+	_viewport.add_child(_reflection_probe)
+
+	_voxel_gi = VoxelGI.new()
+	_voxel_gi.name = "StudioVoxelGI"
+	_voxel_gi.size = Vector3(44.0, 24.0, 44.0)
+	_voxel_gi.position = Vector3(0.0, 6.0, 0.0)
+	_voxel_gi.subdiv = VoxelGI.SUBDIV_128
+	_viewport.add_child(_voxel_gi)
+	_sync_voxel_gi()
 
 	# A single large floor with a procedural, distance-faded grid. Drawing the
 	# grid as a line mesh produced heavy moire and temporal smearing in
@@ -249,9 +363,9 @@ func _build_stage() -> void:
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
-uniform vec4 base_color : source_color = vec4(0.035, 0.035, 0.035, 1.0);
-uniform vec4 minor_color : source_color = vec4(0.075, 0.075, 0.075, 1.0);
-uniform vec4 major_color : source_color = vec4(0.135, 0.135, 0.135, 1.0);
+uniform vec4 base_color : source_color = vec4(0.026, 0.026, 0.028, 1.0);
+uniform vec4 minor_color : source_color = vec4(0.068, 0.068, 0.072, 1.0);
+uniform vec4 major_color : source_color = vec4(0.125, 0.125, 0.130, 1.0);
 uniform vec4 axis_x_color : source_color = vec4(0.190, 0.190, 0.190, 1.0);
 uniform vec4 axis_z_color : source_color = vec4(0.155, 0.155, 0.155, 1.0);
 uniform float cell_size = 0.5;
@@ -287,8 +401,8 @@ void fragment() {
 	color *= mix(0.52, 1.0, 1.0 - smoothstep(5.0, 24.0, dist));
 
 	ALBEDO = color;
-	ROUGHNESS = 0.94;
-	SPECULAR = 0.22;
+	ROUGHNESS = 0.72;
+	SPECULAR = 0.42;
 	METALLIC = 0.0;
 }
 """
@@ -343,11 +457,10 @@ func _build_hud() -> void:
 	top_right.add_theme_constant_override("separation", 0)
 	top_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top_right.offset_right = -8
-	top_right.offset_top = 8
 	top_right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	top_right.grow_vertical = Control.GROW_DIRECTION_END
 	_hud_root.add_child(top_right)
+	_top_right_hud = top_right
 
 	# FPS is passive instrumentation: 11 sp mono, no background, no hit target.
 	# It never opens the overlay; that stays in the project menu.
@@ -363,20 +476,39 @@ func _build_hud() -> void:
 	_fps_label.add_theme_color_override("font_color", Kit.TEXT_MUTED)
 	top_right.add_child(_fps_label)
 
-	# Orientation control: a 116 dp floating surface in the stage's
-	# bottom-right corner, 12 dp in from both edges. It sits in the HUD layer,
-	# above the image but below the timeline and any modal sheet.
+	# Orientation control: a compact 92 dp floating surface in the stage's
+	# top-right corner, keeping the bottom corners open for full-bleed 3D.
 	_nav_gizmo = NavGizmoScript.new()
 	_nav_gizmo.name = "NavGizmo"
-	var nav_size: float = NavGizmoScript.GIZMO_SIZE
-	_nav_gizmo.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_nav_gizmo.offset_left = -(nav_size + 12.0)
-	_nav_gizmo.offset_top = -(nav_size + 12.0)
-	_nav_gizmo.offset_right = -12.0
-	_nav_gizmo.offset_bottom = -12.0
-	_nav_gizmo.view_requested.connect(_on_nav_view_requested)
+	_nav_gizmo.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_hud_root.add_child(_nav_gizmo)
+	_apply_hud_insets()
+	_nav_gizmo.view_requested.connect(_on_nav_view_requested)
 	_build_look_through_control()
+
+
+func nav_gizmo() -> Control:
+	return _nav_gizmo
+
+
+func set_hud_right_inset(inset: float) -> void:
+	var next := maxf(0.0, inset)
+	if absf(next - _hud_right_inset) <= 0.5:
+		return
+	_hud_right_inset = next
+	_apply_hud_insets()
+
+
+func _apply_hud_insets() -> void:
+	var nav_size: float = NavGizmoScript.GIZMO_SIZE
+	if _nav_gizmo != null:
+		_nav_gizmo.offset_left = -(nav_size + 10.0 + _hud_right_inset)
+		_nav_gizmo.offset_right = -(10.0 + _hud_right_inset)
+		_nav_gizmo.offset_top = 8.0
+		_nav_gizmo.offset_bottom = 8.0 + nav_size
+	if _top_right_hud != null:
+		_top_right_hud.offset_right = -(10.0 + nav_size + 8.0 + _hud_right_inset)
+		_top_right_hud.offset_top = 10.0
 
 ## The Exit control is not part of the HUD: look-through hides the HUD, and
 ## this button must outlive it. It is a direct child of the view, pinned to the
@@ -434,10 +566,18 @@ func set_document(document: Node3D) -> void:
 	_viewport.add_child(doc)
 	doc.scene_changed.connect(_on_scene_changed)
 	doc.selection_changed.connect(_on_selection_changed)
+	if doc.has_signal("multi_selection_changed"):
+		doc.multi_selection_changed.connect(_on_multi_selection_changed)
+	if doc.has_signal("part_selection_changed") \
+			and not doc.part_selection_changed.is_connected(_on_part_selection_changed):
+		doc.part_selection_changed.connect(_on_part_selection_changed)
 	doc.transform_changed.connect(_on_transform_changed)
 	doc.keyframes_changed.connect(_on_keyframes_changed)
 	doc.object_changed.connect(_on_object_changed)
 	doc.playback_changed.connect(_on_playback_changed)
+	if doc.has_signal("sky_changed") and not doc.sky_changed.is_connected(_on_sky_changed):
+		doc.sky_changed.connect(_on_sky_changed)
+	apply_document_sky()
 	_frame_all(false)
 	call_deferred("_reframe_after_layout")
 	queue_redraw()
@@ -579,18 +719,33 @@ func _process(delta: float) -> void:
 			_redraw_needed = false
 			queue_redraw()
 		return
-	_apply_orbit_camera()
-	_sync_nav()
+	var camera_moved := (
+		not target.is_equal_approx(_last_cam_target)
+		or not is_equal_approx(yaw, _last_cam_yaw)
+		or not is_equal_approx(pitch, _last_cam_pitch)
+		or not is_equal_approx(distance, _last_cam_distance)
+		or not is_equal_approx(_editor_fov, _last_cam_fov)
+	)
+	if camera_moved:
+		_last_cam_target = target
+		_last_cam_yaw = yaw
+		_last_cam_pitch = pitch
+		_last_cam_distance = distance
+		_last_cam_fov = _editor_fov
+		_apply_orbit_camera()
+		_sync_nav()
+		_gizmo_dirty = true
+		_redraw_needed = true
 	if doc == null:
-		_draw_gizmo()
+		if _gizmo_dirty:
+			_gizmo_dirty = false
+			_draw_gizmo()
 		return
-	doc.update_marker_scales(_camera)
-	# The 3D gizmo follows animated transforms and camera moves every frame;
-	# its handles are rebuilt from the same projection the hit test uses.
-	_draw_gizmo()
-	_dirty_visual = true
-	# The overlay only redraws when something visible changed; the old
-	# unconditional redraw re-ran the compass, gizmo and HUD text every frame.
+	if camera_moved or _gizmo_dirty or _playback_active or _interactive:
+		doc.update_marker_scales(_camera)
+		_draw_gizmo()
+		_gizmo_dirty = false
+		_dirty_visual = true
 	if _redraw_needed:
 		_redraw_needed = false
 		queue_redraw()
@@ -616,18 +771,34 @@ func _apply_orbit_camera() -> void:
 # -------------------------------------------------------------------------
 
 func _on_scene_changed() -> void:
+	_gizmo_dirty = true
+	_redraw_needed = true
 	_draw_gizmo()
 	queue_redraw()
 
 func _on_selection_changed(_id: String) -> void:
 	_hover_axis = ""
+	_gizmo_dirty = true
+	_redraw_needed = true
+	_draw_gizmo()
+	queue_redraw()
+
+
+## Selecting a part row keeps the import root selected, so the selection signal
+## may not fire. Reposition the gizmo from the part signal itself.
+func _on_part_selection_changed(_object_id: String, _part_path: String) -> void:
+	_hover_axis = ""
+	_gizmo_dirty = true
+	_redraw_needed = true
 	_draw_gizmo()
 	queue_redraw()
 
 func _on_object_changed(_id: String) -> void:
+	_gizmo_dirty = true
 	_repaint()
 
 func _on_transform_changed(_id: String) -> void:
+	_gizmo_dirty = true
 	_note_edit_burst()
 	_repaint()
 
@@ -801,6 +972,7 @@ func set_preview_cap(value: int) -> void:
 
 func _repaint() -> void:
 	_dirty_visual = true
+	_gizmo_dirty = true
 	_redraw_needed = true
 	_draw_gizmo()
 	if _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
@@ -1129,7 +1301,8 @@ func _marker_origin_hit(point: Vector2) -> String:
 	var best_depth := INF
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", ""))
-		if kind != "camera" and kind != "light" and kind != "empty":
+		if kind != "camera" and kind != "light" and kind != "empty" \
+				and kind != "particle" and kind != "force_field" and kind != "group":
 			continue
 		var id := str(obj.get("id", ""))
 		if id == "" or not bool(obj.get("visible", true)):
@@ -1166,7 +1339,8 @@ func _nearest_mesh_depth(point: Vector2) -> float:
 	var best := INF
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", "mesh"))
-		if kind == "camera" or kind == "light" or kind == "empty":
+		if kind == "camera" or kind == "light" or kind == "empty" \
+				or kind == "group" or kind == "particle" or kind == "force_field":
 			continue
 		var id := str(obj.get("id", ""))
 		if id == "" or not bool(obj.get("visible", true)):
@@ -1182,15 +1356,65 @@ func _nearest_mesh_depth(point: Vector2) -> float:
 			best = minf(best, _camera.global_position.distance_to(aabb.get_center()))
 	return best
 
+func set_multi_select_mode(enabled: bool) -> void:
+	_multi_select_mode = enabled
+	queue_redraw()
+
+
+func multi_select_mode() -> bool:
+	return _multi_select_mode
+
+
+func set_modeling_mode(enabled: bool) -> void:
+	modeling_mode = enabled
+	if not enabled:
+		modeling_select_mode = "object"
+		modeling_selected_indices.clear()
+	_draw_gizmo()
+	queue_redraw()
+
+
+func set_modeling_select_mode(mode: String) -> void:
+	if mode in EditableMeshScript.SELECT_MODES:
+		modeling_select_mode = mode
+		modeling_selected_indices.clear()
+		modeling_selection_changed.emit(modeling_select_mode, modeling_selected_indices.duplicate())
+		_draw_gizmo()
+		queue_redraw()
+
+
+func set_modeling_selection(indices: Array) -> void:
+	modeling_selected_indices.clear()
+	for raw in indices:
+		var idx := int(raw)
+		if idx >= 0 and not modeling_selected_indices.has(idx):
+			modeling_selected_indices.append(idx)
+	modeling_selection_changed.emit(modeling_select_mode, modeling_selected_indices.duplicate())
+	_draw_gizmo()
+	queue_redraw()
+
+
+func _on_multi_selection_changed(_ids: PackedStringArray) -> void:
+	_gizmo_dirty = true
+	_draw_gizmo()
+	_repaint()
+
+
 func _pick(point: Vector2) -> void:
 	if doc == null or render_mode or look_through:
 		return
+	if modeling_mode and modeling_select_mode != "object":
+		var sel_obj := doc.get_selected_object()
+		if str(sel_obj.get("kind", "")) == "editable_mesh":
+			if _pick_modeling_element(point, sel_obj):
+				return
+	var toggle_pick := _multi_select_mode or Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_CTRL)
 	# A marker origin is a direct editing target. It beats a helper line that
 	# merely crosses it, such as another light's range sphere passing through
 	# this light's origin.
 	var direct := _marker_origin_hit(point)
 	if direct != "":
-		doc.set_selection(direct)
+		doc.set_selection(direct, false, toggle_pick)
 		return
 	var best_id := ""
 	var best_depth := INF
@@ -1210,7 +1434,8 @@ func _pick(point: Vector2) -> void:
 			if rect.has_area() and rect.grow(5.0).has_point(point):
 				hit = true
 				depth = _camera.global_position.distance_to(aabb.get_center())
-		if kind == "camera" or kind == "light" or kind == "empty":
+		if kind == "camera" or kind == "light" or kind == "empty" or kind == "particle" \
+				or kind == "force_field" or kind == "group":
 			# The projected frustum/arrow/footprint and the fixed 26 px origin
 			# target share one hit test with the drawing helpers, so the two
 			# can never drift apart.
@@ -1221,7 +1446,68 @@ func _pick(point: Vector2) -> void:
 		if hit and depth < best_depth:
 			best_depth = depth
 			best_id = id
-	doc.set_selection(best_id)
+	if toggle_pick and best_id == "":
+		return
+	doc.set_selection(best_id, false, toggle_pick)
+
+
+func _pick_modeling_element(point: Vector2, obj: Dictionary) -> bool:
+	var id := str(obj.get("id", ""))
+	var node: Node3D = doc.nodes.get(id) as Node3D
+	if node == null or _camera == null:
+		return false
+	var data := EditableMeshScript.normalize(obj.get("editable_mesh", {}))
+	var verts: Array = data["vertices"]
+	var xf := node.global_transform
+	var best_idx := -1
+	var best_dist := 24.0
+	if modeling_select_mode == "vertex":
+		for i in range(verts.size()):
+			var wp := xf * (verts[i] as Vector3)
+			if _camera.is_position_behind(wp):
+				continue
+			var sp := _to_ui(_camera.unproject_position(wp))
+			var d := sp.distance_to(point)
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	elif modeling_select_mode == "edge":
+		var edge_list := EditableMeshScript.edges(data)
+		for i in range(edge_list.size()):
+			var e: Array = edge_list[i]
+			var wp := xf * (((verts[int(e[0])] as Vector3) + (verts[int(e[1])] as Vector3)) * 0.5)
+			if _camera.is_position_behind(wp):
+				continue
+			var sp := _to_ui(_camera.unproject_position(wp))
+			var d := sp.distance_to(point)
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	elif modeling_select_mode == "face":
+		var faces: Array = data["faces"]
+		for i in range(faces.size()):
+			var wp := xf * EditableMeshScript.face_center(data, i)
+			if _camera.is_position_behind(wp):
+				continue
+			var sp := _to_ui(_camera.unproject_position(wp))
+			var d := sp.distance_to(point)
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	if best_idx < 0:
+		return false
+	var toggle := _multi_select_mode or Input.is_key_pressed(KEY_SHIFT)
+	if toggle:
+		if modeling_selected_indices.has(best_idx):
+			modeling_selected_indices.erase(best_idx)
+		else:
+			modeling_selected_indices.append(best_idx)
+	else:
+		modeling_selected_indices = [best_idx]
+	modeling_selection_changed.emit(modeling_select_mode, modeling_selected_indices.duplicate())
+	_draw_gizmo()
+	queue_redraw()
+	return true
 
 ## Overlay-only picking used by tests and any future hit-test consumer. It
 ## returns the closest visible camera/light/empty whose projected frustum,
@@ -1236,7 +1522,8 @@ func pick_marker_overlay(point: Vector2) -> String:
 	var best_depth := INF
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", ""))
-		if kind != "camera" and kind != "light" and kind != "empty":
+		if kind != "camera" and kind != "light" and kind != "empty" \
+				and kind != "particle" and kind != "force_field" and kind != "group":
 			continue
 		var id := str(obj.get("id", ""))
 		if id == "" or not bool(obj.get("visible", true)):
@@ -1319,8 +1606,56 @@ func _hit_gizmo(point: Vector2) -> String:
 			best = str(handle["axis"])
 	return best
 
+func _selected_import_part() -> Node3D:
+	if doc == null or doc.selected_part_path == "":
+		return null
+	return doc.get_import_part_node(doc.selected_part_object_id, doc.selected_part_path)
+
+
+## The selected part only when it is an empty transform node. Other part rows
+## remain selection-only and must never route a drag into the import root.
+func _transformable_import_part() -> Node3D:
+	var part := _selected_import_part()
+	if part == null:
+		return null
+	if doc.has_method("is_import_part_transformable") \
+			and not doc.is_import_part_transformable(doc.selected_part_object_id, doc.selected_part_path):
+		return null
+	return part
+
+
+func _gizmo_target_origin() -> Vector3:
+	if doc == null:
+		return Vector3.ZERO
+	if modeling_mode and modeling_select_mode != "object" and not modeling_selected_indices.is_empty():
+		var obj := doc.get_selected_object()
+		var node: Node3D = doc.get_selected_node()
+		if str(obj.get("kind", "")) == "editable_mesh" and node != null:
+			var data := EditableMeshScript.normalize(obj.get("editable_mesh", {}))
+			return node.global_transform * EditableMeshScript.selection_centroid(data, modeling_select_mode, modeling_selected_indices)
+	if doc.selected_part_path != "":
+		var part := _selected_import_part()
+		if part != null:
+			return part.global_position
+	if doc.selected_ids.size() > 1:
+		var sum := Vector3.ZERO
+		var count := 0
+		for sid in doc.selected_ids:
+			var n: Node3D = doc.nodes.get(sid) as Node3D
+			if n != null and n.visible:
+				sum += n.global_position
+				count += 1
+		if count > 0:
+			return sum / float(count)
+	var single: Node3D = doc.get_selected_node()
+	return single.global_position if single != null else Vector3.ZERO
+
+
 func _start_gizmo(axis: String, screen_pos: Vector2) -> void:
 	if doc == null or doc.selected_id == "":
+		return
+	var part := _transformable_import_part()
+	if doc.selected_part_path != "" and part == null:
 		return
 	if doc.is_playing:
 		doc.pause()
@@ -1328,10 +1663,35 @@ func _start_gizmo(axis: String, screen_pos: Vector2) -> void:
 	_gizmo_axis = axis
 	_gizmo_start_screen = screen_pos
 	_gizmo_drag = Vector2.ZERO
-	_gizmo_start_pos = doc.get_selected_node().position
-	_gizmo_start_rot = doc.get_selected_node().quaternion
-	_gizmo_start_scale = doc.get_selected_node().scale
-	var origin := doc.get_selected_node().global_position
+	_gizmo_multi_start.clear()
+	_modeling_drag_mesh_start = {}
+	_modeling_drag_dirty = false
+	var origin := _gizmo_target_origin()
+	if modeling_mode and modeling_select_mode != "object" and not modeling_selected_indices.is_empty():
+		var obj := doc.get_selected_object()
+		if str(obj.get("kind", "")) == "editable_mesh":
+			_modeling_drag_mesh_start = EditableMeshScript.normalize(obj.get("editable_mesh", {}))
+			_modeling_drag_pivot = origin
+			_gizmo_start_pos = origin
+	elif part != null:
+		_gizmo_start_pos = part.position
+		_gizmo_start_rot = part.quaternion
+		_gizmo_start_scale = part.scale
+	elif doc.selected_ids.size() > 1:
+		_gizmo_multi_pivot = origin
+		_gizmo_start_pos = origin
+		for sid in doc.selected_ids:
+			var n: Node3D = doc.nodes.get(sid) as Node3D
+			if n != null:
+				_gizmo_multi_start[sid] = {
+					"global_pos": n.global_position,
+					"global_basis": n.global_basis.orthonormalized(),
+					"scale": n.scale,
+				}
+	else:
+		_gizmo_start_pos = doc.get_selected_node().position
+		_gizmo_start_rot = doc.get_selected_node().quaternion
+		_gizmo_start_scale = doc.get_selected_node().scale
 	if _gizmo_axis != "free" and not _camera.is_position_behind(origin):
 		var p0 := _to_ui(_camera.unproject_position(origin))
 		# The direction is the projected axis tip, not a fixed screen vector,
@@ -1343,8 +1703,9 @@ func _start_gizmo(axis: String, screen_pos: Vector2) -> void:
 			var p1 := _to_ui(_camera.unproject_position(end_world))
 			if p0.distance_to(p1) > 0.5:
 				_gizmo_screen_dir = (p1 - p0).normalized()
-	var label: String = {"move": "Move", "rotate": "Rotate", "scale": "Scale"}.get(tool, "Transform")
-	doc.begin_edit(label)
+	if _modeling_drag_mesh_start.is_empty():
+		var label: String = {"move": "Move", "rotate": "Rotate", "scale": "Scale"}.get(tool, "Transform")
+		doc.begin_edit(label)
 	_hud_text = ""
 	queue_redraw()
 
@@ -1356,6 +1717,9 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 	var direction := _gizmo_screen_dir
 	if axis_vec == Vector3.ZERO:
 		direction = Vector2(1, 0)
+	var is_modeling_elem := not _modeling_drag_mesh_start.is_empty()
+	var is_multi := not _gizmo_multi_start.is_empty()
+	var part := _transformable_import_part()
 	if tool == "move":
 		var delta: Vector3
 		if _gizmo_axis == "free":
@@ -1365,15 +1729,52 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 		else:
 			var units := 1.0 / maxf(0.08, _pixel_length_for_axis(axis_vec))
 			delta = axis_vec * _gizmo_drag.dot(direction) * units
-		var next := _gizmo_start_pos + delta
-		if doc.snap:
-			next = Vector3(
-				snappedf(next.x, translate_snap),
-				snappedf(next.y, translate_snap),
-				snappedf(next.z, translate_snap)
-			)
-		doc.set_object_transform(doc.selected_id, next, _gizmo_start_rot, _gizmo_start_scale)
-		_hud_text = "MOVE  %s  %.3f, %.3f, %.3f" % [_gizmo_axis.to_upper(), next.x, next.y, next.z]
+		if is_modeling_elem:
+			var node: Node3D = doc.get_selected_node()
+			var local_delta := (node.global_transform.basis.inverse() * delta) if node != null else delta
+			if doc.snap:
+				local_delta = Vector3(snappedf(local_delta.x, translate_snap), snappedf(local_delta.y, translate_snap), snappedf(local_delta.z, translate_snap))
+			var next_mesh := EditableMeshScript.translate_selection(_modeling_drag_mesh_start, modeling_select_mode, modeling_selected_indices, local_delta)
+			_preview_modeling_mesh(next_mesh)
+			_hud_text = "MESH MOVE  %.3f, %.3f, %.3f" % [local_delta.x, local_delta.y, local_delta.z]
+		elif part != null:
+			# The delta is a world move; the empty stores a parent-local
+			# transform, so undo the parent basis before adding it.
+			var local_delta := delta
+			var parent := part.get_parent() as Node3D
+			if parent != null:
+				local_delta = parent.global_transform.basis.inverse() * delta
+			var next_part_pos := _gizmo_start_pos + local_delta
+			# Snap the committed value like a scene object, not the raw delta.
+			if doc.snap:
+				next_part_pos = Vector3(
+					snappedf(next_part_pos.x, translate_snap),
+					snappedf(next_part_pos.y, translate_snap),
+					snappedf(next_part_pos.z, translate_snap)
+				)
+			doc.set_import_part_transform(doc.selected_part_object_id, doc.selected_part_path,
+				next_part_pos, _gizmo_start_rot, _gizmo_start_scale)
+			_hud_text = "MOVE  %s  %.3f, %.3f, %.3f" % [_gizmo_axis.to_upper(), next_part_pos.x, next_part_pos.y, next_part_pos.z]
+		elif is_multi:
+			if doc.snap:
+				delta = Vector3(snappedf(delta.x, translate_snap), snappedf(delta.y, translate_snap), snappedf(delta.z, translate_snap))
+			for sid in _gizmo_multi_start.keys():
+				var st: Dictionary = _gizmo_multi_start[sid]
+				var n: Node3D = doc.nodes.get(sid) as Node3D
+				if n != null:
+					n.global_position = (st["global_pos"] as Vector3) + delta
+					doc.set_object_transform(sid, n.position, n.quaternion, n.scale)
+			_hud_text = "MOVE (%d)  %.3f, %.3f, %.3f" % [_gizmo_multi_start.size(), delta.x, delta.y, delta.z]
+		else:
+			var next := _gizmo_start_pos + delta
+			if doc.snap:
+				next = Vector3(
+					snappedf(next.x, translate_snap),
+					snappedf(next.y, translate_snap),
+					snappedf(next.z, translate_snap)
+				)
+			doc.set_object_transform(doc.selected_id, next, _gizmo_start_rot, _gizmo_start_scale)
+			_hud_text = "MOVE  %s  %.3f, %.3f, %.3f" % [_gizmo_axis.to_upper(), next.x, next.y, next.z]
 	elif tool == "rotate":
 		var angle := 0.0
 		if _gizmo_axis == "free":
@@ -1384,9 +1785,38 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 			angle = _gizmo_drag.dot(perp) * 0.009
 			if doc.snap:
 				angle = snappedf(angle, deg_to_rad(rotate_snap))
-		var next_rot := Quaternion(axis_vec, angle) * _gizmo_start_rot
-		doc.set_object_transform(doc.selected_id, _gizmo_start_pos, next_rot, _gizmo_start_scale)
-		_hud_text = "ROTATE  %s  %.1f°" % [_gizmo_axis.to_upper(), angle * 180.0 / PI]
+		if is_modeling_elem:
+			var next_mesh := EditableMeshScript.rotate_selection(_modeling_drag_mesh_start, modeling_select_mode, modeling_selected_indices, Quaternion(axis_vec, angle))
+			_preview_modeling_mesh(next_mesh)
+			_hud_text = "MESH ROTATE  %s  %.1f°" % [_gizmo_axis.to_upper(), angle * 180.0 / PI]
+		elif part != null:
+			# Convert the world rotation axis into the empty's parent space so
+			# the part turns around the axis the visible ring advertises.
+			var local_axis := axis_vec
+			var parent := part.get_parent() as Node3D
+			if parent != null:
+				var parent_basis := parent.global_transform.basis.orthonormalized()
+				var mapped := parent_basis.inverse() * axis_vec
+				if mapped.length_squared() > 0.000001:
+					local_axis = mapped.normalized()
+			var next_part_rot := Quaternion(local_axis, angle) * _gizmo_start_rot
+			doc.set_import_part_transform(doc.selected_part_object_id, doc.selected_part_path,
+				_gizmo_start_pos, next_part_rot, _gizmo_start_scale)
+			_hud_text = "ROTATE  %s  %.1f°" % [_gizmo_axis.to_upper(), angle * 180.0 / PI]
+		elif is_multi:
+			var q := Quaternion(axis_vec, angle)
+			for sid in _gizmo_multi_start.keys():
+				var st: Dictionary = _gizmo_multi_start[sid]
+				var n: Node3D = doc.nodes.get(sid) as Node3D
+				if n != null:
+					n.global_position = _gizmo_multi_pivot + (q * ((st["global_pos"] as Vector3) - _gizmo_multi_pivot))
+					n.global_basis = (Basis(q) * (st["global_basis"] as Basis)).orthonormalized()
+					doc.set_object_transform(sid, n.position, n.quaternion, st["scale"])
+			_hud_text = "ROTATE (%d)  %s  %.1f°" % [_gizmo_multi_start.size(), _gizmo_axis.to_upper(), angle * 180.0 / PI]
+		else:
+			var next_rot := Quaternion(axis_vec, angle) * _gizmo_start_rot
+			doc.set_object_transform(doc.selected_id, _gizmo_start_pos, next_rot, _gizmo_start_scale)
+			_hud_text = "ROTATE  %s  %.1f°" % [_gizmo_axis.to_upper(), angle * 180.0 / PI]
 	else:
 		var factor := 1.0
 		if _gizmo_axis == "free":
@@ -1395,22 +1825,63 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 			factor = maxf(0.05, 1.0 + _gizmo_drag.dot(direction) * 0.007)
 		if doc.snap:
 			factor = snappedf(factor, scale_snap)
-		var next_scale := _gizmo_start_scale
+		var fvec := Vector3.ONE * factor
 		if _gizmo_axis == "x":
-			next_scale.x = _gizmo_start_scale.x * factor
+			fvec = Vector3(factor, 1.0, 1.0)
 		elif _gizmo_axis == "y":
-			next_scale.y = _gizmo_start_scale.y * factor
+			fvec = Vector3(1.0, factor, 1.0)
 		elif _gizmo_axis == "z":
-			next_scale.z = _gizmo_start_scale.z * factor
+			fvec = Vector3(1.0, 1.0, factor)
+		if is_modeling_elem:
+			var next_mesh := EditableMeshScript.scale_selection(_modeling_drag_mesh_start, modeling_select_mode, modeling_selected_indices, fvec)
+			_preview_modeling_mesh(next_mesh)
+			_hud_text = "MESH SCALE  %s  ×%.2f" % [_gizmo_axis.to_upper(), factor]
+		elif part != null:
+			var next_part_scale := _gizmo_start_scale * fvec
+			doc.set_import_part_transform(doc.selected_part_object_id, doc.selected_part_path,
+				_gizmo_start_pos, _gizmo_start_rot, next_part_scale)
+			_hud_text = "SCALE  %s  ×%.2f" % [_gizmo_axis.to_upper(), factor]
+		elif is_multi:
+			for sid in _gizmo_multi_start.keys():
+				var st: Dictionary = _gizmo_multi_start[sid]
+				var n: Node3D = doc.nodes.get(sid) as Node3D
+				if n != null:
+					var rel := (st["global_pos"] as Vector3) - _gizmo_multi_pivot
+					n.global_position = _gizmo_multi_pivot + Vector3(rel.x * fvec.x, rel.y * fvec.y, rel.z * fvec.z)
+					doc.set_object_transform(sid, n.position, n.quaternion, (st["scale"] as Vector3) * fvec)
+			_hud_text = "SCALE (%d)  %s  ×%.2f" % [_gizmo_multi_start.size(), _gizmo_axis.to_upper(), factor]
 		else:
-			next_scale = _gizmo_start_scale * factor
-		doc.set_object_transform(doc.selected_id, _gizmo_start_pos, _gizmo_start_rot, next_scale)
-		_hud_text = "SCALE  %s  ×%.2f" % [_gizmo_axis.to_upper(), factor]
+			var next_scale := _gizmo_start_scale * fvec
+			doc.set_object_transform(doc.selected_id, _gizmo_start_pos, _gizmo_start_rot, next_scale)
+			_hud_text = "SCALE  %s  ×%.2f" % [_gizmo_axis.to_upper(), factor]
 	queue_redraw()
+
+
+func _preview_modeling_mesh(mesh_data: Dictionary) -> void:
+	_modeling_drag_dirty = true
+	var obj := doc.get_selected_object()
+	var node: Node3D = doc.get_selected_node()
+	if obj.is_empty() or node == null:
+		return
+	obj["editable_mesh"] = mesh_data
+	var mi := node.get_node_or_null("Mesh") as MeshInstance3D
+	if mi != null:
+		mi.mesh = EditableMeshScript.to_array_mesh(mesh_data)
+
 
 func _finish_gizmo() -> void:
 	if doc != null:
-		doc.end_edit()
+		if not _modeling_drag_mesh_start.is_empty():
+			if _modeling_drag_dirty:
+				var obj := doc.get_selected_object()
+				var final_mesh: Dictionary = obj.get("editable_mesh", {})
+				obj["editable_mesh"] = _modeling_drag_mesh_start
+				doc.set_editable_mesh_data(doc.selected_id, final_mesh, "Edit mesh")
+			_modeling_drag_mesh_start = {}
+			_modeling_drag_dirty = false
+		else:
+			doc.end_edit()
+	_gizmo_multi_start.clear()
 	_mode = "idle"
 	_gizmo_axis = ""
 	_hud_text = ""
@@ -1424,7 +1895,7 @@ func _axis_vector(axis: String) -> Vector3:
 	return Vector3.ZERO
 
 func _pixel_length_for_axis(axis: Vector3) -> float:
-	var origin := doc.get_selected_node().global_position
+	var origin := _gizmo_target_origin()
 	if _camera.is_position_behind(origin) or _camera.is_position_behind(origin + axis):
 		return 1.0
 	var a := _to_ui(_camera.unproject_position(origin))
@@ -1446,6 +1917,7 @@ func _draw() -> void:
 	_draw_object_markers()
 	_draw_object_overlays()
 	_draw_selection()
+	_draw_modeling_overlay()
 	_draw_gizmo()
 	_draw_hud()
 
@@ -1472,7 +1944,8 @@ func _draw_object_markers() -> void:
 		return
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", ""))
-		if kind != "camera" and kind != "light" and kind != "empty":
+		if kind != "camera" and kind != "light" and kind != "empty" \
+				and kind != "particle" and kind != "force_field" and kind != "group":
 			continue
 		var id := str(obj.get("id", ""))
 		if not flat_locator_needed(id):
@@ -1486,11 +1959,16 @@ func _draw_object_markers() -> void:
 			icon_name = "circle-dot" if str(obj.get("light_type", "")) == "omni" else "sun"
 		elif kind == "empty":
 			icon_name = "circle-dot-dashed"
+		elif kind == "particle":
+			icon_name = "sparkles"
+		elif kind == "force_field":
+			icon_name = "gauge"
+		elif kind == "group":
+			icon_name = "folder"
 		var selected := id == doc.selected_id
 		var box := Rect2(p - Vector2(11, 11), Vector2(22, 22))
 		var texture := Kit.icon_texture(icon_name)
-		draw_texture_rect(texture, Rect2(box.position + Vector2(1, 1), box.size), false, Color(0, 0, 0, 0.6))
-		draw_texture_rect(texture, box, false, Kit.TEXT if selected else Kit.TEXT_MUTED)
+		draw_texture_rect(texture, box, false, HELPER_WHITE_SELECTED if selected else Color(1.0, 1.0, 1.0, 0.55))
 		# The name tag is the locator's whole job now. It reads at the screen
 		# edge without pretending to be the object's body.
 		var label := str(obj.get("name", ""))
@@ -1498,10 +1976,9 @@ func _draw_object_markers() -> void:
 			var font := Kit.font_mono
 			var text_size := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10)
 			var tag := Rect2(p + Vector2(15, -9), text_size + Vector2(8, 16))
-			draw_rect(tag, Color(0.02, 0.02, 0.02, 0.78), true)
-			draw_string(font, tag.position + Vector2(4, text_size.y + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Kit.TEXT if selected else Kit.TEXT_MUTED)
+			draw_string(font, tag.position + Vector2(4, text_size.y + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, HELPER_WHITE_SELECTED if selected else Color(1.0, 1.0, 1.0, 0.55))
 		if selected:
-			draw_arc(p, 15.0, 0.0, TAU, 28, Kit.ACCENT * Color(1, 1, 1, 0.7), 1.0, true)
+			draw_arc(p, 14.0, 0.0, TAU, 28, HELPER_WHITE_SELECTED, 1.0, true)
 
 ## Pin a name tag to the screen edge when the object is behind the editor
 ## camera. In front, clamp the projected origin so an off-screen object still
@@ -1580,10 +2057,9 @@ func camera_near_depth(id: String) -> float:
 		"the near plane must sit in front of the camera lens")
 	return near
 
-## The complete Blender-style camera helper: body plate, lens, near rectangle,
-## frustum sides, far rectangle, local -Z axis and target cross. Every point is
-## projected from camera-local 3D; segments with an endpoint behind the editor
-## camera are dropped by `_append_projected*`.
+## Standard 3D-app camera frustum: four rays from the lens apex to the far-plane
+## rectangle plus a small up-orientation triangle above the top edge. No
+## overlapping inner rectangles or redundant body cages.
 func camera_helper_segments(id: String) -> Array:
 	var segments: Array = []
 	if doc == null or _camera == null:
@@ -1597,53 +2073,32 @@ func camera_helper_segments(id: String) -> Array:
 	var fov := clampf(float(obj.get("camera_fov", 45.0)), 12.0, 100.0)
 	var aspect := stage_aspect()
 	var far_depth := camera_display_depth(id)
-	var near_depth := camera_near_depth(id)
 	var xform := node.global_transform
-	var near_corners := frustum_corners(fov, aspect, near_depth)
 	var far_corners := frustum_corners(fov, aspect, far_depth)
 	var lens := xform * Vector3(0.0, 0.0, -CAMERA_LENS_DEPTH)
 
-	# Body plate behind the lens. Its half height follows the real FOV at the
-	# near depth, so the body reads as the back of the same camera.
-	var body_half_h := maxf(
-		CAMERA_BODY_MIN_HALF,
-		tan(deg_to_rad(fov) * 0.5) * near_depth * CAMERA_BODY_FRACTION
-	)
-	var body_half_w := body_half_h * aspect
-	var body_local: Array[Vector3] = [
-		Vector3(-body_half_w, body_half_h, CAMERA_BODY_BACK),
-		Vector3(body_half_w, body_half_h, CAMERA_BODY_BACK),
-		Vector3(body_half_w, -body_half_h, CAMERA_BODY_BACK),
-		Vector3(-body_half_w, -body_half_h, CAMERA_BODY_BACK),
-	]
-	var body_corners: Array = []
-	for corner in body_local:
-		body_corners.append(xform * corner)
-	_append_projected_ring(segments, body_corners)
-	for corner in body_corners:
-		_append_projected(segments, corner, lens)
-
-	var near_world: Array = []
-	for corner in near_corners:
-		near_world.append(xform * corner)
-	for corner in near_world:
-		_append_projected(segments, lens, corner)
-	_append_projected_ring(segments, near_world)
-
 	var far_world: Array = []
 	for corner in far_corners:
-		far_world.append(xform * corner)
-	for index in range(4):
-		_append_projected(segments, near_world[index], far_world[index])
+		var world := xform * corner
+		far_world.append(world)
+		_append_projected(segments, lens, world)
 	_append_projected_ring(segments, far_world)
 
-	# Local -Z axis from the lens to the forward display point, plus the cross
-	# that marks the document camera's forward target (it stores no look target).
-	var far_center := xform * Vector3(0.0, 0.0, -far_depth)
-	_append_projected(segments, lens, far_center)
-	var cross := maxf(0.14, far_depth * CAMERA_TARGET_CROSS_RATIO)
-	_append_projected(segments, far_center - xform.basis.x * cross, far_center + xform.basis.x * cross)
-	_append_projected(segments, far_center - xform.basis.y * cross, far_center + xform.basis.y * cross)
+	# Small Blender-style "up" triangle centered above the top edge of the frustum.
+	var top_left: Vector3 = far_world[0]
+	var top_right: Vector3 = far_world[1]
+	var top_span := top_left.distance_to(top_right)
+	var tri_half := top_span * 0.16
+	var tri_height := top_span * 0.14
+	var top_mid := (top_left + top_right) * 0.5
+	var right_dir := xform.basis.x.normalized()
+	var up_dir := xform.basis.y.normalized()
+	var base_a := top_mid - right_dir * tri_half + up_dir * (tri_height * 0.25)
+	var base_b := top_mid + right_dir * tri_half + up_dir * (tri_height * 0.25)
+	var tri_apex := top_mid + up_dir * (tri_height * 1.15)
+	_append_projected(segments, base_a, base_b)
+	_append_projected(segments, base_b, tri_apex)
+	_append_projected(segments, tri_apex, base_a)
 	return segments
 
 ## Compatibility wrapper: the complete camera helper is the projected frustum.
@@ -1818,9 +2273,8 @@ func light_ground_ring_visible(id: String) -> bool:
 	var point: Vector3 = hit.get("point", Vector3.ZERO)
 	return node.global_position.distance_to(point) <= _light_max_length(node.global_position)
 
-## The Blender-style sun helper: a disk ring with radial spokes, the direction
-## shaft along the real -Z, an arrowhead, and a dashed ground line only when the
-## light really reaches y = 0. No spot/area geometry is fabricated.
+## Clean 3D-app sun helper: a single compact ring, the direction ray along -Z
+## with a compact arrowhead, and a clean ground cross when it reaches y = 0.
 func directional_helper_segments(id: String) -> Array:
 	var segments: Array = []
 	if doc == null or _camera == null:
@@ -1844,11 +2298,6 @@ func directional_helper_segments(id: String) -> Array:
 		ring.append(origin + right * cos(angle) * SUN_DISK_RADIUS
 			+ up * sin(angle) * SUN_DISK_RADIUS)
 	_append_projected_ring(segments, ring)
-	for index in range(SUN_SPOKE_COUNT):
-		var angle := TAU * float(index) / float(SUN_SPOKE_COUNT)
-		var radial := right * cos(angle) + up * sin(angle)
-		_append_projected(segments, origin + radial * SUN_DISK_RADIUS,
-			origin + radial * SUN_DISK_RADIUS * SUN_SPOKE_SCALE)
 	var end := arrow_endpoint(id)
 	_append_projected(segments, origin, end)
 	var length := origin.distance_to(end)
@@ -1864,13 +2313,9 @@ func directional_helper_segments(id: String) -> Array:
 		_append_projected(segments, end, back - side * head)
 	if light_ground_ring_visible(id):
 		var hit := _light_hit(id)
-		var point: Vector3 = hit.get("point", Vector3.ZERO)
-		var direction := _light_direction(node)
-		var ground_direction := Vector3(direction.x, 0.0, direction.z)
-		if ground_direction.length() < 0.001:
-			ground_direction = Vector3.RIGHT
-		_append_projected_dashed(segments, point + Vector3(0.0, 0.02, 0.0),
-			ground_direction, LIGHT_DASH_EXTENT, LIGHT_DASH_LENGTH, LIGHT_DASH_GAP)
+		var point: Vector3 = hit.get("point", Vector3.ZERO) + Vector3(0.0, 0.015, 0.0)
+		_append_projected(segments, point - Vector3.RIGHT * LIGHT_GROUND_CROSS, point + Vector3.RIGHT * LIGHT_GROUND_CROSS)
+		_append_projected(segments, point - Vector3.BACK * LIGHT_GROUND_CROSS, point + Vector3.BACK * LIGHT_GROUND_CROSS)
 	return segments
 
 ## Compatibility wrapper: the directional helper replaces the old flat arrow,
@@ -1931,10 +2376,9 @@ func footprint_segments(id: String) -> Array:
 	_append_projected_ring(segments, ring)
 	return segments
 
-## The Blender-style omni range sphere: three orthogonal great circles at the
-## real light_range, a 3-axis centre dot, and radius spokes. The sphere is
-## drawn even when it is below the ground plane; only a genuine intersection
-## adds the ground circle.
+## Clean 3D-app omni range helper: one camera-facing silhouette circle at the
+## real light_range plus the analytic ground-intersection circle when it crosses
+## y = 0. Avoids overlapping 3-ring cages and interior spokes.
 func omni_helper_segments(id: String) -> Array:
 	var segments: Array = []
 	if doc == null or _camera == null:
@@ -1951,27 +2395,72 @@ func omni_helper_segments(id: String) -> Array:
 	var radius := footprint_radius(obj)
 	if radius <= 0.001:
 		return segments
-	for plane in range(3):
-		var ring: Array = []
-		for index in range(OMNI_RING_SEGMENTS + 1):
-			var angle := TAU * float(index) / float(OMNI_RING_SEGMENTS)
-			var c := cos(angle) * radius
-			var s := sin(angle) * radius
-			if plane == 0:
-				ring.append(center + Vector3(c, s, 0.0))
-			elif plane == 1:
-				ring.append(center + Vector3(c, 0.0, s))
-			else:
-				ring.append(center + Vector3(0.0, c, s))
-		_append_projected_ring(segments, ring)
-	var dot := maxf(0.04, radius * OMNI_CENTER_DOT_RATIO)
-	_append_projected(segments, center - Vector3.RIGHT * dot, center + Vector3.RIGHT * dot)
-	_append_projected(segments, center - Vector3.UP * dot, center + Vector3.UP * dot)
-	_append_projected(segments, center - Vector3.BACK * dot, center + Vector3.BACK * dot)
-	for axis in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
-		_append_projected(segments, center, center + axis * radius)
+	var cam_basis := _camera.global_transform.basis
+	var right := cam_basis.x.normalized()
+	var up := cam_basis.y.normalized()
+	var ring: Array = []
+	for index in range(OMNI_RING_SEGMENTS + 1):
+		var angle := TAU * float(index) / float(OMNI_RING_SEGMENTS)
+		ring.append(center + right * (cos(angle) * radius) + up * (sin(angle) * radius))
+	_append_projected_ring(segments, ring)
 	segments.append_array(footprint_segments(id))
 	return segments
+
+func spot_helper_segments(id: String) -> Array:
+	var segments: Array = []
+	if doc == null or _camera == null:
+		return segments
+	var obj := doc.get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "light" or str(obj.get("light_type", "")) != "spot":
+		return segments
+	var node: Node3D = doc.nodes.get(id)
+	if node == null or not node.visible:
+		return segments
+	var xf := node.global_transform
+	var origin := xf.origin
+	var forward := -xf.basis.z.normalized()
+	var right := xf.basis.x.normalized()
+	var up := xf.basis.y.normalized()
+	var dist := clampf(float(obj.get("light_range", 10.0)), 1.0, 12.0)
+	var angle_rad := deg_to_rad(clampf(float(obj.get("light_spot_angle", 38.0)), 5.0, 85.0))
+	var radius := tan(angle_rad) * dist
+	var center_end := origin + forward * dist
+	var ring: Array = []
+	for index in range(33):
+		var a := TAU * float(index) / 32.0
+		ring.append(center_end + right * (cos(a) * radius) + up * (sin(a) * radius))
+	_append_projected_ring(segments, ring)
+	for cardinal in [0.0, PI * 0.5, PI, PI * 1.5]:
+		var pt := center_end + right * (cos(cardinal) * radius) + up * (sin(cardinal) * radius)
+		_append_projected(segments, origin, pt)
+	_append_projected(segments, origin, center_end)
+	return segments
+
+
+func area_helper_segments(id: String) -> Array:
+	var segments: Array = []
+	if doc == null or _camera == null:
+		return segments
+	var obj := doc.get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "light" or str(obj.get("light_type", "")) != "area":
+		return segments
+	var node: Node3D = doc.nodes.get(id)
+	if node == null or not node.visible:
+		return segments
+	var xf := node.global_transform
+	var origin := xf.origin
+	var forward := -xf.basis.z.normalized()
+	var right := xf.basis.x.normalized() * (clampf(float(obj.get("light_area_width", 1.8)), 0.2, 8.0) * 0.5)
+	var up := xf.basis.y.normalized() * (clampf(float(obj.get("light_area_height", 1.2)), 0.2, 8.0) * 0.5)
+	var c0 := origin - right + up
+	var c1 := origin + right + up
+	var c2 := origin + right - up
+	var c3 := origin - right - up
+	_append_projected_ring(segments, [c0, c1, c2, c3, c0])
+	var target_pt := origin + forward * 1.6
+	_append_projected(segments, origin, target_pt)
+	return segments
+
 
 ## One dispatch for drawing and hit testing, so a visible helper line is
 ## always a hittable line. Unsupported light data receives no fake geometry.
@@ -1990,13 +2479,51 @@ func marker_helper_segments(id: String) -> Array:
 				return directional_helper_segments(id)
 			if light_type == "omni":
 				return omni_helper_segments(id)
+			if light_type == "spot":
+				return spot_helper_segments(id)
+			if light_type == "area":
+				return area_helper_segments(id)
+		"force_field":
+			return force_field_helper_segments(id)
 	return []
 
-## Selected helpers use the bright focus token; all others use the time token.
+
+## A force field's range is the one property that is invisible in the stage
+## but decides which particles and cloth vertices it can move. Draw the ground
+## circle plus a vertical arc so the radius reads from any orbit angle.
+func force_field_helper_segments(id: String) -> Array:
+	var segments: Array = []
+	if doc == null or _camera == null:
+		return segments
+	var obj := doc.get_object(id)
+	if obj.is_empty() or str(obj.get("kind", "")) != "force_field":
+		return segments
+	var node: Node3D = doc.nodes.get(id)
+	if node == null or not node.visible:
+		return segments
+	var cfg: Dictionary = doc.physics_system.normalize_force_field(
+		obj.get("force_field", {}))
+	var radius := float(cfg.get("radius", 0.0))
+	if radius <= 0.01:
+		return segments
+	var origin := node.global_position
+	var ground: Array = []
+	for index in range(OMNI_RING_SEGMENTS + 1):
+		var angle := TAU * float(index) / float(OMNI_RING_SEGMENTS)
+		ground.append(origin + Vector3(cos(angle) * radius, 0.0, sin(angle) * radius))
+	_append_projected_ring(segments, ground)
+	var arc: Array = []
+	for index in range(OMNI_RING_SEGMENTS + 1):
+		var angle := PI * float(index) / float(OMNI_RING_SEGMENTS)
+		arc.append(origin + Vector3(cos(angle) * radius, sin(angle) * radius, 0.0))
+	_append_projected_ring(segments, arc)
+	return segments
+
+## Selected helpers use crisp white; unselected helpers use subtle translucent white.
 func helper_color(id: String) -> Color:
 	if doc != null and id != "" and id == doc.selected_id:
-		return Kit.FOCUS_BRIGHT
-	return Kit.TIME
+		return HELPER_WHITE_SELECTED
+	return HELPER_WHITE_IDLE
 
 ## Render mode and look-through are clean frames; no editing helper may leak.
 func helpers_visible() -> bool:
@@ -2014,20 +2541,26 @@ func _marker_overlay_distance(id: String, point: Vector2) -> float:
 			best = minf(best, point.distance_to(closest))
 	return best
 
-## Draw the projected camera body/frustum and the sun/omni helpers. Every
-## segment comes from the same helper the hit test uses, so a visible line is
-## always hittable. Selected objects use FOCUS_BRIGHT, others TIME.
+## Draw clean, borderless white projected helpers for cameras, lights and the
+## selected force field. Unselected omni lights omit their large range sphere to
+## prevent viewport clutter when multiple lights exist.
 func _draw_object_overlays() -> void:
 	if doc == null or _camera == null or not helpers_visible():
 		return
 	for obj in doc.objects:
 		var kind := str(obj.get("kind", ""))
-		if kind != "camera" and kind != "light":
+		if kind != "camera" and kind != "light" and kind != "force_field":
 			continue
 		var id := str(obj.get("id", ""))
 		if id == "" or not bool(obj.get("visible", true)):
 			continue
-		if kind == "light" and not LIGHT_HELPER_TYPES.has(str(obj.get("light_type", "directional"))):
+		if kind == "light":
+			var light_type := str(obj.get("light_type", "directional"))
+			if not LIGHT_HELPER_TYPES.has(light_type):
+				continue
+			if (light_type == "omni" or light_type == "spot") and id != doc.selected_id:
+				continue
+		elif kind == "force_field" and id != doc.selected_id:
 			continue
 		var node: Node3D = doc.nodes.get(id)
 		if node == null or not node.visible:
@@ -2040,7 +2573,6 @@ func _draw_object_overlays() -> void:
 			var points: PackedVector2Array = poly
 			if points.size() < 2:
 				continue
-			draw_polyline(points, MARKER_OVERLAY_DARK, MARKER_OVERLAY_UNDERLAY_WIDTH, true)
 			draw_polyline(points, color, MARKER_OVERLAY_WIDTH, true)
 
 ## The stage feedback for the current selection: an AABB box, a dot for a
@@ -2070,40 +2602,99 @@ func selection_feedback() -> Dictionary:
 
 
 func _draw_selection() -> void:
+	if doc != null and doc.selected_ids.size() > 1:
+		for sid in doc.selected_ids:
+			var aabb_m: AABB = doc.get_object_aabb(sid)
+			if aabb_m.size.length() >= 0.002:
+				_draw_aabb_brackets(aabb_m, HELPER_WHITE_SELECTED if sid == doc.selected_id else Color(1.0, 1.0, 1.0, 0.55))
+		return
 	var feedback := selection_feedback()
 	if feedback.is_empty():
 		return
 	var aabb: AABB = feedback.get("aabb", AABB())
 	if aabb.size.length() >= 0.002:
-		var corners := _aabb_corners(aabb)
-		var points: Array = []
-		for c in corners:
-			if _camera.is_position_behind(c):
-				points.append(null)
-			else:
-				points.append(_to_ui(_camera.unproject_position(c)))
-		var edges := [
-			[0, 1], [1, 3], [3, 2], [2, 0],
-			[4, 5], [5, 7], [7, 6], [6, 4],
-			[0, 4], [1, 5], [2, 6], [3, 7],
-		]
-		var color := Kit.ACCENT * Color(1, 1, 1, 0.8)
-		for edge in edges:
-			var a = points[edge[0]]
-			var b = points[edge[1]]
-			if a != null and b != null:
-				draw_line(a, b, Color(0.01, 0.01, 0.01, 0.45), 3.0, true)
-				draw_line(a, b, color, 1.4, true)
+		_draw_aabb_brackets(aabb, HELPER_WHITE_SELECTED)
+		return
+	var selected_obj: Dictionary = doc.get_selected_object() if doc != null else {}
+	var selected_kind := str(selected_obj.get("kind", ""))
+	if selected_kind == "camera" or selected_kind == "light":
 		return
 	var world: Vector3 = feedback.get("dot", Vector3.ZERO)
 	if _camera.is_position_behind(world):
 		return
-	var p := _to_ui(_camera.unproject_position(world))
-	draw_arc(p, 15.0, 0.0, TAU, 28, Kit.ACCENT * Color(1, 1, 1, 0.75), 1.5, true)
+	var dot_pt := _to_ui(_camera.unproject_position(world))
+	draw_arc(dot_pt, 10.0, 0.0, TAU, 24, HELPER_WHITE_SELECTED, MARKER_OVERLAY_WIDTH, true)
 
-## Update the 3D gizmo and rebuild the projected handles it is tapped through.
-## No gizmo pixels are drawn here: the stage SubViewport owns the geometry, and
-## this overlay only keeps the screen-space hit points in step with it.
+
+func _draw_aabb_brackets(aabb: AABB, color: Color) -> void:
+	var corners := _aabb_corners(aabb)
+	var points: Array = []
+	for c in corners:
+		if _camera.is_position_behind(c):
+			points.append(null)
+		else:
+			points.append(_to_ui(_camera.unproject_position(c)))
+	for corner_index in range(8):
+		var corner_pt = points[corner_index]
+		if corner_pt == null:
+			continue
+		for neighbor_index in AABB_CORNER_NEIGHBORS[corner_index]:
+			var neighbor_pt = points[neighbor_index]
+			if neighbor_pt == null:
+				continue
+			var tick := (corner_pt as Vector2).lerp(neighbor_pt as Vector2, 0.20)
+			draw_line(corner_pt, tick, color, MARKER_OVERLAY_WIDTH, true)
+
+
+func _draw_modeling_overlay() -> void:
+	if not modeling_mode or modeling_select_mode == "object" or doc == null or _camera == null:
+		return
+	var obj := doc.get_selected_object()
+	var node: Node3D = doc.get_selected_node()
+	if obj.is_empty() or node == null or str(obj.get("kind", "")) != "editable_mesh":
+		return
+	var data := EditableMeshScript.normalize(obj.get("editable_mesh", {}))
+	var verts: Array = data["vertices"]
+	var xf := node.global_transform
+	if modeling_select_mode == "vertex":
+		for i in range(verts.size()):
+			var wp := xf * (verts[i] as Vector3)
+			if _camera.is_position_behind(wp):
+				continue
+			var sp := _to_ui(_camera.unproject_position(wp))
+			var sel := modeling_selected_indices.has(i)
+			draw_circle(sp, 5.0 if sel else 3.0, Kit.FOCUS_BRIGHT if sel else Color(1, 1, 1, 0.45))
+	elif modeling_select_mode == "edge":
+		var edge_list := EditableMeshScript.edges(data)
+		for i in range(edge_list.size()):
+			var e: Array = edge_list[i]
+			var w0 := xf * (verts[int(e[0])] as Vector3)
+			var w1 := xf * (verts[int(e[1])] as Vector3)
+			if _camera.is_position_behind(w0) or _camera.is_position_behind(w1):
+				continue
+			var sel := modeling_selected_indices.has(i)
+			draw_line(_to_ui(_camera.unproject_position(w0)), _to_ui(_camera.unproject_position(w1)),
+				Kit.FOCUS_BRIGHT if sel else Color(1, 1, 1, 0.35), 2.2 if sel else 1.0, true)
+	elif modeling_select_mode == "face":
+		var faces: Array = data["faces"]
+		for i in range(faces.size()):
+			var wc := xf * EditableMeshScript.face_center(data, i)
+			if _camera.is_position_behind(wc):
+				continue
+			var sp := _to_ui(_camera.unproject_position(wc))
+			var sel := modeling_selected_indices.has(i)
+			draw_circle(sp, 5.5 if sel else 3.2, Kit.FOCUS_BRIGHT if sel else Color(1, 1, 1, 0.45))
+			if sel:
+				var poly: Array = faces[i]
+				var pts := PackedVector2Array()
+				for vi in poly:
+					var wp := xf * (verts[int(vi)] as Vector3)
+					if not _camera.is_position_behind(wp):
+						pts.append(_to_ui(_camera.unproject_position(wp)))
+				if pts.size() >= 3:
+					draw_colored_polygon(pts, Color(1.0, 1.0, 1.0, 0.14))
+
+
 func _draw_gizmo() -> void:
 	_gizmo_handles.clear()
 	if _gizmo == null or _camera == null:
@@ -2115,16 +2706,26 @@ func _draw_gizmo() -> void:
 		_gizmo.set_visible_gizmo(false)
 		return
 	var on := tool != "select" and doc != null and doc.selected_id != "" and not render_mode
+	if on and modeling_mode and modeling_select_mode != "object" and modeling_selected_indices.is_empty():
+		on = false
+	var part := _transformable_import_part()
+	if on and doc != null and doc.selected_part_path != "" and part == null:
+		# Mesh, light, camera and skeleton rows are selection-only. Falling
+		# back to the import root here would move the whole model from a part
+		# tap, which is exactly the bug this gate prevents.
+		on = false
 	var node: Node3D = null
+	var origin := Vector3.ZERO
 	if on:
-		node = doc.get_selected_node()
-		if node == null or not node.visible or _camera.is_position_behind(node.global_position):
+		node = part if part != null else doc.get_selected_node()
+		origin = _gizmo_target_origin()
+		var node_visible := node != null and (node.is_visible_in_tree() if part != null else node.visible)
+		if not node_visible or _camera.is_position_behind(origin):
 			on = false
 	_gizmo.set_visible_gizmo(on)
 	if not on:
 		_hover_axis = ""
 		return
-	var origin := node.global_position
 	_gizmo.px_per_dp = float(_viewport.size.y) / maxf(1.0, size.y)
 	_gizmo.set_tool(tool)
 	_gizmo.set_active_axis(_gizmo_axis)

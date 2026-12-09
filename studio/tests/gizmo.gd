@@ -14,7 +14,7 @@ const AXES := ["x", "y", "z"]
 const MOVED_TIP := 92.0
 const MIN_ARM := 72.0
 const MAX_ARM := 160.0
-const NAV_SIZE := 116.0
+const NAV_SIZE := 92.0
 const CAPTURE_DIR := "/tmp/opencode/i4-fix-r2"
 
 ## Fired by the overlapping-capture helper so the test can watch one capture
@@ -104,6 +104,8 @@ func _ready() -> void:
 	await _test_nested_capture_suppression()
 	print("GIZMO STEP: default gizmo scale")
 	await _test_default_gizmo_scale()
+	print("GIZMO STEP: hud top-right inset and float header action")
+	await _test_hud_top_right_and_float_action()
 
 	if _capture_requested():
 		print("GIZMO STEP: captures")
@@ -949,6 +951,33 @@ func _test_default_gizmo_scale() -> void:
 		"the gizmo size range stays 0.5-2.0")
 	prefs.free()
 	DirAccess.remove_absolute(path)
+
+
+func _test_hud_top_right_and_float_action() -> void:
+	_check(_nav != null and _nav.position.x > _view.size.x * 0.5 and _nav.position.y < _view.size.y * 0.5,
+		"the navigation gizmo sits in the top-right corner")
+	_check(_view.has_method("set_hud_right_inset"),
+		"EditorView exposes set_hud_right_inset()")
+	if _view.has_method("set_hud_right_inset"):
+		var before_x: float = _nav.position.x
+		_view.call("set_hud_right_inset", 280.0)
+		await get_tree().process_frame
+		_check(absf((before_x - _nav.position.x) - 280.0) <= 1.0,
+			"set_hud_right_inset shifts the navigation gizmo left by the drawer width")
+		_view.call("set_hud_right_inset", 0.0)
+		await get_tree().process_frame
+	var FloatScript = load("res://src/app/render_float.gd")
+	var panel: PanelContainer = FloatScript.new()
+	add_child(panel)
+	await get_tree().process_frame
+	_check(panel.has_method("add_header_action"), "FloatPanel exposes add_header_action()")
+	if panel.has_method("add_header_action"):
+		var btn: Button = panel.call("add_header_action", "render_preview", "clapperboard", "Live preview", true)
+		_check(btn != null and btn.custom_minimum_size.x >= 44.0 and btn.custom_minimum_size.y >= 44.0,
+			"float header action keeps a 44 dp target")
+		panel.call("set_header_action_active", "render_preview", true)
+		_check(btn.button_pressed, "float header toggle reflects active state")
+	panel.queue_free()
 
 
 # -------------------------------------------------------------------------

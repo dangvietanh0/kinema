@@ -9,6 +9,7 @@ extends RefCounted
 ## during `_clear_runtime()`; `reset()` clears subsystem state instead.
 
 const ClipMixerScript = preload("res://src/core/clip_mixer.gd")
+const SpeedCurveScript = preload("res://src/core/speed_curve.gd")
 const POSITION := Animation.TYPE_POSITION_3D
 const ROTATION := Animation.TYPE_ROTATION_3D
 const SCALE := Animation.TYPE_SCALE_3D
@@ -324,6 +325,10 @@ func _sanitize_curve_segment(raw: Dictionary) -> Dictionary:
 		out["x2"] = clampf(float(handles[2]), 0.0, 1.0)
 		out["y2"] = clampf(float(handles[3]), -2.0, 3.0)
 	out["preset"] = preset
+	if family == "preset" and raw.has("params"):
+		var clean_params: Dictionary = SpeedCurveScript.sanitize_params(preset, raw.get("params", {}))
+		if not clean_params.is_empty():
+			out["params"] = clean_params
 	out["samples"] = samples
 	out["restore_transition"] = restore
 	return out
@@ -416,8 +421,9 @@ func delete_graph(id: String) -> Dictionary:
 	return {"ok": true, "id": id, "reason": ""}
 
 
-## Apply a saved shape to an explicit object/channel/span. The existing bake
-## paths own the transaction, so this only validates and delegates.
+## Apply a saved shape to an explicit object/channel/span. Supports plain
+## two-keyframe spans as well as existing cubic/preset segments. The existing
+## bake paths own the transaction, so this only validates and delegates.
 func apply_graph(id: String, object_id: String, channel: String,
 		start: float, end: float) -> Dictionary:
 	last_error = ""
@@ -437,8 +443,17 @@ func apply_graph(id: String, object_id: String, channel: String,
 			keys = _document.get_channel_keys(object_id, channel)
 		if keys.size() < 2:
 			return _graph_failure("The channel has no keys.")
-		return _graph_failure(GRAPH_APPLY_PLAIN_REASON)
-	if str(record.get("family", "")) == "baked":
+		var has_start := false
+		var has_end := false
+		for key in keys:
+			var t := float(key.get("time", -1.0))
+			if absf(t - start) <= 0.001:
+				has_start = true
+			if absf(t - end) <= 0.001:
+				has_end = true
+		if not has_start or not has_end:
+			return _graph_failure(GRAPH_APPLY_SPAN_REASON)
+	elif str(record.get("family", "")) == "baked":
 		return _graph_failure(BAKED_APPLY_REASON)
 	var result: Dictionary
 	if str(saved.get("family", "")) == "cubic":
@@ -448,7 +463,7 @@ func apply_graph(id: String, object_id: String, channel: String,
 			str(saved.get("preset", "custom")))
 	else:
 		result = _document.bake_curve_family_segment(object_id, channel, start, end,
-			str(saved.get("preset", "")))
+			str(saved.get("preset", "")), saved.get("params", {}))
 	if not bool(result.get("ok", false)):
 		return _graph_failure(str(result.get("reason", GRAPH_APPLY_SPAN_REASON)))
 	last_error = ""
@@ -458,9 +473,8 @@ func apply_graph(id: String, object_id: String, channel: String,
 
 
 ## Replace an existing saved graph's shape from the record that owns exactly
-## (object, channel, start, end). The id and name survive; only the authored
-## cubic shape changes. Generated/baked records are refused because they carry
-## keys, not an authored curve.
+## (object, channel, start, end). The id and name survive; both authored cubic
+## and parametric preset shapes are supported. Engine-baked records are refused.
 func replace_graph(id: String, object_id: String, channel: String,
 		start: float, end: float) -> Dictionary:
 	last_error = ""
@@ -474,7 +488,7 @@ func replace_graph(id: String, object_id: String, channel: String,
 	var record := _span_record(object_id, channel, start, end)
 	if record.is_empty():
 		return _graph_failure(GRAPH_SAVE_MISSING_REASON)
-	if str(record.get("family", "")) != "cubic":
+	if not (str(record.get("family", "")) in CURVE_GRAPH_FAMILIES):
 		return _graph_failure(BAKED_SAVE_REASON)
 	var raw: Dictionary = record.duplicate(true)
 	raw["name"] = str(_graphs[index].get("name", "Curve"))
@@ -530,6 +544,10 @@ func _sanitize_curve_graph(raw: Dictionary) -> Dictionary:
 		out["y1"] = clampf(float(handles[1]), -2.0, 3.0)
 		out["x2"] = clampf(float(handles[2]), 0.0, 1.0)
 		out["y2"] = clampf(float(handles[3]), -2.0, 3.0)
+	elif family == "preset" and raw.has("params"):
+		var clean_params: Dictionary = SpeedCurveScript.sanitize_params(preset, raw.get("params", {}))
+		if not clean_params.is_empty():
+			out["params"] = clean_params
 	out["samples"] = samples
 	out["restore_transition"] = clampf(restore, 0.0, 4.0)
 	return out
@@ -538,7 +556,7 @@ func _sanitize_curve_graph(raw: Dictionary) -> Dictionary:
 ## Fixed key order so a save/load/save round trip is byte-stable.
 func _graph_record(id: String, clean: Dictionary) -> Dictionary:
 	var record := {"id": id}
-	for key in ["name", "family", "preset", "x1", "y1", "x2", "y2",
+	for key in ["name", "family", "preset", "x1", "y1", "x2", "y2", "params",
 			"samples", "restore_transition"]:
 		if clean.has(key):
 			record[key] = clean[key]
@@ -883,16 +901,28 @@ func evaluate(time: float) -> Dictionary:
 	if _document == null:
 		return {"objects": {}, "bones": {}}
 	var animations: Dictionary = {}
+	var clip_curves: Dictionary = {}
 	for id in _clips.keys():
 		var anim: Animation = _clips[id].get("animation")
 		if anim != null:
 			animations[id] = anim
+		var curves: Variant = _clips[id].get("curve_segments", [])
+		if curves is Array and not (curves as Array).is_empty():
+			clip_curves[id] = curves
+	var node_to_id: Dictionary = {}
+	for obj_id in _document.nodes.keys():
+		var n: Node = _document.nodes[obj_id]
+		if n != null:
+			node_to_id[str(n.name)] = str(obj_id)
+			if _document.is_inside_tree() and n.is_inside_tree() and _document.is_ancestor_of(n):
+				node_to_id[str(_document.get_path_to(n))] = str(obj_id)
 	var object_ids := PackedStringArray()
 	for obj in _document.objects:
 		object_ids.append(str(obj.get("id", "")))
 	var base_poses := _base_poses()
 	var bones := _bone_paths()
-	var result: Dictionary = ClipMixerScript.evaluate(animations, _layers, time, object_ids, base_poses, bones)
+	var result: Dictionary = ClipMixerScript.evaluate(
+		animations, _layers, time, object_ids, base_poses, bones, clip_curves, node_to_id)
 	_merge_node_aliases(result)
 	return result
 
@@ -975,11 +1005,18 @@ func _merge_node_aliases(result: Dictionary) -> void:
 	var objects: Dictionary = result.get("objects", {})
 	for id in _document.nodes.keys():
 		var node: Node = _document.nodes[id]
-		var alias := str(node.name)
-		if alias == str(id) or not objects.has(alias):
+		if node == null:
 			continue
-		objects[id] = objects[alias]
-		objects.erase(alias)
+		var aliases: Array[String] = [str(node.name)]
+		if _document.is_inside_tree() and node.is_inside_tree() and _document.is_ancestor_of(node):
+			var rel := str(_document.get_path_to(node))
+			if rel != "" and not aliases.has(rel):
+				aliases.append(rel)
+		for alias in aliases:
+			if alias == str(id) or not objects.has(alias):
+				continue
+			objects[id] = objects[alias]
+			objects.erase(alias)
 	result["objects"] = objects
 
 

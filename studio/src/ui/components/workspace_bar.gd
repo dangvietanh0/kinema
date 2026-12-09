@@ -35,6 +35,7 @@ const ACTION_ICONS := {
 	"menu": "menu",
 	"exit_camera": "x",
 }
+const SCENE_FULL_BREAK := 640.0
 
 var _layout_mode := "studio"
 var _workspace := "scene"
@@ -43,6 +44,8 @@ var _dirty := false
 var _camera_mode := ""
 var _available_width := -1.0
 var _compact_labels := false
+var _scene_toggles_visible := false
+var _compact_drawer_override := -1  # -1 auto, 0 full, 1 compact
 
 var _row: HBoxContainer
 var _switch_host: HBoxContainer
@@ -52,6 +55,9 @@ var _tool_host: ScrollContainer
 var _tool_touch: Control
 var _scroll_left: Button
 var _scroll_right: Button
+var _scene_toggles: HBoxContainer
+var _scene_buttons: Dictionary = {}
+var _scene_active: Dictionary = {}
 var _touch_mode := false
 var _touch_active := false
 var _touch_index := -1
@@ -174,6 +180,19 @@ func _ensure_built() -> void:
 		_row.add_child(_back_button)
 		_row.move_child(_back_button, 0)
 
+	if _scene_toggles == null:
+		_scene_toggles = HBoxContainer.new()
+		_scene_toggles.name = "SceneToggles"
+		_scene_toggles.unique_name_in_owner = true
+		_scene_toggles.add_theme_constant_override("separation", 2)
+		_scene_toggles.visible = false
+		_row.add_child(_scene_toggles)
+	_ensure_scene_button("add", "plus", "Add object", false)
+	_ensure_scene_button("scene_tree", "layers", "Scene tree", true)
+	_ensure_scene_button("inspector", "sliders-horizontal", "Properties", true)
+	_ensure_scene_button("render", "clapperboard", "Render & Export", true)
+	_ensure_scene_button("panel", "layers", "Scene panel", true)
+
 	_undo_button = _ensure_action_button("undo", "Undo")
 	_redo_button = _ensure_action_button("redo", "Redo")
 	_save_button = _ensure_action_button("save", "Save project")
@@ -272,6 +291,74 @@ func _ensure_action_button(action_id: String, tooltip: String) -> Button:
 	var button := _make_action_button(action_id, tooltip)
 	_row.add_child(button)
 	return button
+
+
+func _ensure_scene_button(id: String, icon_name: String, tooltip: String, toggle := false) -> Button:
+	var existing := _scene_buttons.get(id) as Button
+	if existing != null:
+		return existing
+	var button: Button = Kit.icon_button(icon_name, tooltip)
+	button.name = "SceneBtn_" + id
+	button.toggle_mode = toggle
+	button.focus_mode = Control.FOCUS_NONE
+	button.set_meta("action_id", id)
+	button.set_meta("action_icon", icon_name)
+	button.set_meta("label", tooltip)
+	button.pressed.connect(func() -> void: action_requested.emit(id))
+	_scene_toggles.add_child(button)
+	_scene_buttons[id] = button
+	return button
+
+
+func set_scene_toggles_visible(enabled: bool) -> void:
+	_scene_toggles_visible = enabled
+	_refresh_visibility()
+	_refresh_tool_scroll()
+
+
+func set_compact_drawer_mode(narrow: bool) -> void:
+	_compact_drawer_override = 1 if narrow else 0
+	_refresh_visibility()
+
+
+func scene_button(id: String) -> Button:
+	return _scene_buttons.get(id, null) as Button
+
+
+func set_scene_action_active(id: String, active: bool) -> void:
+	_scene_active[id] = active
+	var button := scene_button(id)
+	if button == null:
+		return
+	if button.toggle_mode:
+		button.set_pressed_no_signal(active)
+	_refresh_scene_button_style(id)
+
+
+func _refresh_scene_button_style(id: String) -> void:
+	var button := scene_button(id)
+	if button == null:
+		return
+	for state in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
+		button.remove_theme_stylebox_override(state)
+	for key in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color"]:
+		button.remove_theme_color_override(key)
+	button.focus_mode = Control.FOCUS_NONE
+	if bool(_scene_active.get(id, false)):
+		var active_style := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Color(0, 0, 0, 0), 0)
+		active_style.border_color = Kit.FOCUS_BRIGHT
+		active_style.border_width_bottom = 2
+		for state in ["normal", "hover", "pressed", "hover_pressed"]:
+			button.add_theme_stylebox_override(state, active_style.duplicate())
+		for key in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color"]:
+			button.add_theme_color_override(key, Kit.FOCUS_BRIGHT)
+	elif _touch_mode:
+		var normal := button.get_theme_stylebox("normal")
+		if normal != null:
+			button.add_theme_stylebox_override("hover", normal.duplicate())
+		var pressed := button.get_theme_stylebox("pressed")
+		if pressed != null:
+			button.add_theme_stylebox_override("hover_pressed", pressed.duplicate())
 
 
 func set_layout_mode(mode: String) -> void:
@@ -376,6 +463,15 @@ func _apply_mode() -> void:
 		button.add_theme_constant_override("icon_max_width", 18)
 		if desktop:
 			Kit.exempt_from_hit_floor(button)
+	for sid in _scene_buttons.keys():
+		var sbtn: Button = _scene_buttons[sid]
+		if sbtn == null:
+			continue
+		sbtn.custom_minimum_size = button_size
+		sbtn.add_theme_constant_override("icon_max_width", 18)
+		if desktop:
+			Kit.exempt_from_hit_floor(sbtn)
+		_refresh_scene_button_style(str(sid))
 	var tab_height := tab_height()
 	if _segments != null:
 		_segments.custom_minimum_size.y = tab_height
@@ -429,6 +525,27 @@ func _apply_dirty_state() -> void:
 func _refresh_visibility() -> void:
 	var camera := _camera_mode != ""
 	var narrow := _available_width > 0.0 and _available_width < NARROW_BAR
+	var full_scene := _available_width <= 0.0 or _available_width >= SCENE_FULL_BREAK
+	if _compact_drawer_override == 1:
+		full_scene = false
+	elif _compact_drawer_override == 0:
+		full_scene = true
+	if _divider != null:
+		_divider.visible = not camera and not _scene_toggles_visible
+	if _tool_host != null:
+		_tool_host.visible = not camera and not _scene_toggles_visible
+	if _tool_touch != null and (_scene_toggles_visible or camera):
+		_tool_touch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if _scene_toggles != null:
+		_scene_toggles.visible = not camera and _scene_toggles_visible and not narrow
+		if _scene_toggles.visible:
+			for id in ["add", "scene_tree", "inspector", "render"]:
+				var b := scene_button(id)
+				if b != null:
+					b.visible = true if id == "add" else full_scene
+			var pbtn := scene_button("panel")
+			if pbtn != null:
+				pbtn.visible = not full_scene
 	_undo_button.visible = not camera and not narrow
 	_redo_button.visible = not camera and not narrow
 	_save_button.visible = not camera
@@ -623,6 +740,12 @@ func _page_tools(direction: int) -> void:
 func _refresh_tool_scroll() -> void:
 	if _tool_host == null or _scroll_left == null or _scroll_right == null:
 		return
+	if _scene_toggles_visible or _camera_mode != "":
+		if _scroll_left.visible:
+			_scroll_left.visible = false
+		if _scroll_right.visible:
+			_scroll_right.visible = false
+		return
 	var h_bar := _tool_host.get_h_scroll_bar()
 	if h_bar == null:
 		return
@@ -720,6 +843,8 @@ func _button_at_global(point: Vector2, root: Node) -> BaseButton:
 func _apply_touch_button_styles() -> void:
 	for id in _action_buttons.keys():
 		_apply_touch_button_style(_action_buttons[id] as Button)
+	for sid in _scene_buttons.keys():
+		_refresh_scene_button_style(str(sid))
 	_apply_touch_button_style(_scroll_left)
 	_apply_touch_button_style(_scroll_right)
 

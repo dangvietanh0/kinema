@@ -69,22 +69,33 @@ class MiniCurve extends Control:
 			return
 		var family := str(record.get("family", ""))
 		var points := PackedVector2Array()
+		var values: Array[float] = []
 		var samples := 40
 		var x1 := float(record.get("x1", 1.0 / 3.0))
 		var y1 := float(record.get("y1", 1.0 / 3.0))
 		var x2 := float(record.get("x2", 2.0 / 3.0))
 		var y2 := float(record.get("y2", 2.0 / 3.0))
 		var preset := str(record.get("preset", ""))
+		var params: Variant = record.get("params", {})
+		var lo := 0.0
+		var hi := 1.0
 		for i in range(samples + 1):
 			var t := float(i) / float(samples)
 			var value := 0.0
 			if family == "cubic":
 				value = SpeedCurveScript.cubic_ease(t, x1, y1, x2, y2)
 			else:
-				value = SpeedCurveScript.evaluate(preset, t)
+				value = SpeedCurveScript.evaluate(preset, t, params)
+			values.append(value)
+			lo = minf(lo, value)
+			hi = maxf(hi, value)
+		var vspan := maxf(0.001, hi - lo)
+		for i in range(samples + 1):
+			var t := float(i) / float(samples)
+			var norm := clampf((values[i] - lo) / vspan, 0.0, 1.0)
 			points.append(Vector2(
 				rect.position.x + t * rect.size.x,
-				rect.end.y - clampf(value, 0.0, 1.0) * rect.size.y))
+				rect.end.y - norm * rect.size.y))
 		if points.size() > 1:
 			draw_polyline(points, Kit.FOCUS_BRIGHT, 1.5, true)
 

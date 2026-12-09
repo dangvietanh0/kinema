@@ -94,6 +94,8 @@ func _rig_to_json(rig: Dictionary) -> Dictionary:
 		"active_bone": str(rig.get("active_bone", "")),
 		"imported": bool(rig.get("imported", false)),
 		"skeleton_path": str(rig.get("skeleton_path", "")),
+		"joint_proxy": bool(rig.get("joint_proxy", false)),
+		"joint_node_paths": (rig.get("joint_node_paths", []) as Array).duplicate(),
 	}
 
 
@@ -118,6 +120,8 @@ func load_data(data: Dictionary, nodes: Dictionary) -> void:
 			continue
 		var skeleton := _skeleton_for(node, rig)
 		if bool(rig.get("imported", false)):
+			if skeleton == null and bool(rig.get("joint_proxy", false)):
+				skeleton = _rebuild_joint_proxy_skeleton(rig, node)
 			if skeleton != null:
 				if str(rig.get("skeleton_path", "")) == "":
 					rig["skeleton_path"] = str(node.get_path_to(skeleton))
@@ -133,6 +137,17 @@ func load_data(data: Dictionary, nodes: Dictionary) -> void:
 			# Bone channels only: the document object's transform stays
 			# authoritative on load. This runs inside the loading guard.
 			PoseLibrary.apply_bones(skeleton, pose)
+		if skeleton != null and bool(rig.get("joint_proxy", false)):
+			_sync_joint_proxy_nodes(rig, skeleton)
+	if _document != null:
+		for obj in _document.objects:
+			if str(obj.get("kind", "")) != "import":
+				continue
+			var oid := str(obj.get("id", ""))
+			if oid != "" and _rig_for_object(oid).is_empty() and nodes.has(oid):
+				var existing_skel := _find_skeleton(nodes[oid])
+				if existing_skel != null:
+					adopt_imported_skeleton(oid, nodes[oid])
 	if not _rigs.is_empty():
 		_active_rig = str(_rigs[0]["object_id"])
 
@@ -205,6 +220,8 @@ func _rig_from_json(raw: Dictionary) -> Dictionary:
 		"active_bone": active_bone,
 		"imported": bool(raw.get("imported", false)),
 		"skeleton_path": str(raw.get("skeleton_path", "")),
+		"joint_proxy": bool(raw.get("joint_proxy", false)),
+		"joint_node_paths": (raw.get("joint_node_paths", []) as Array).duplicate(),
 	}
 
 
@@ -705,15 +722,31 @@ func _build_skeleton(rig: Dictionary, node: Node3D) -> void:
 	skeleton.name = "Skeleton3D"
 	node.add_child(skeleton)
 	var bones: Array = rig.get("bones", [])
+	var seen_names: Dictionary = {}
 	for i in range(bones.size()):
-		skeleton.add_bone(str(bones[i].get("name", "Bone%d" % i)))
+		var raw_name := str(bones[i].get("name", "")).strip_edges()
+		if raw_name == "":
+			raw_name = "Bone%d" % i
+		var unique_name := raw_name
+		var suffix := 1
+		while seen_names.has(unique_name):
+			unique_name = "%s_%d" % [raw_name, suffix]
+			suffix += 1
+		seen_names[unique_name] = true
+		bones[i]["name"] = unique_name
+		skeleton.add_bone(unique_name)
 	for i in range(bones.size()):
 		var bone: Dictionary = bones[i]
 		var parent := int(bone.get("parent", -1))
 		if parent >= i:
 			parent = -1
 		skeleton.set_bone_parent(i, parent)
-		var basis := Basis(bone.get("r", Quaternion.IDENTITY)).scaled(bone.get("s", Vector3.ONE))
+		var rot: Quaternion = bone.get("r", Quaternion.IDENTITY)
+		rot = rot.normalized() if rot.length_squared() > 0.000001 else Quaternion.IDENTITY
+		var rest_scale: Vector3 = bone.get("s", Vector3.ONE)
+		var basis := Basis(rot).orthonormalized()
+		if not rest_scale.is_equal_approx(Vector3.ONE):
+			basis = basis.scaled(rest_scale)
 		skeleton.set_bone_rest(i, Transform3D(basis, bone.get("p", Vector3.ZERO)))
 	skeleton.reset_bone_poses()
 	for bone_name in saved_pose.keys():
@@ -821,7 +854,7 @@ func start_bind(rig_id: String, mesh_object_id: String, _options: Dictionary) ->
 		_jobs[job_id] = _error_job("Mesh has %d vertices; the bind limit is 50,000 vertices." % total)
 		return job_id
 	var rig_node: Node3D = _document.nodes.get(rig_id)
-	var rig_space := rig_node.global_transform.affine_inverse() * mesh_node.global_transform
+	var rig_space := rig_node.global_transform.affine_inverse() * mesh_instance.global_transform
 	# A rebind happens after the mesh was locked to the rig. Keep the source
 	# transform captured by the first bind so Unbind can restore it.
 	var source := {}
@@ -970,12 +1003,14 @@ func _finish_bind(job: Dictionary) -> void:
 	var mesh_instance: MeshInstance3D = job["mesh_instance"]
 	mesh_instance.mesh = mesh
 	var rig_node: Node3D = job["rig_node"]
-	var skeleton := _skeleton_for(rig_node, rig)
-	if skeleton != null:
-		mesh_instance.skin = skeleton.create_skin_from_rest_transforms()
-		mesh_instance.skeleton = mesh_instance.get_path_to(skeleton)
 	var mesh_node: Node3D = job["mesh_node"]
+	var mesh_rel := Transform3D.IDENTITY
+	if mesh_instance != mesh_node:
+		mesh_rel = mesh_node.global_transform.affine_inverse() * mesh_instance.global_transform
 	mesh_node.global_transform = rig_node.global_transform
+	var rig_node_skeleton := _skeleton_for(rig_node, rig)
+	if rig_node_skeleton != null:
+		_assign_skin_with_offset(mesh_instance, rig_node_skeleton, mesh_rel)
 	var metadata := {
 		"mesh_object_id": mesh_id,
 		"file": file,
@@ -1182,11 +1217,75 @@ func _apply_skin_record(rig: Dictionary, skin: Dictionary) -> bool:
 		if material != null:
 			mesh.surface_set_material(index, material)
 	mesh_instance.mesh = mesh
-	mesh_instance.skin = skeleton.create_skin_from_rest_transforms()
-	mesh_instance.skeleton = mesh_instance.get_path_to(skeleton)
+	var mesh_rel := Transform3D.IDENTITY
+	if mesh_instance != mesh_node:
+		mesh_rel = mesh_node.global_transform.affine_inverse() * mesh_instance.global_transform
 	if rig_node != null:
 		mesh_node.global_transform = rig_node.global_transform
+	_assign_skin_with_offset(mesh_instance, skeleton, mesh_rel)
 	return true
+
+
+func _assign_skin_with_offset(mesh_instance: MeshInstance3D, skeleton: Skeleton3D, mesh_rel: Transform3D) -> void:
+	if mesh_instance == null or skeleton == null:
+		return
+	var skin := skeleton.create_skin_from_rest_transforms()
+	if not mesh_rel.is_equal_approx(Transform3D.IDENTITY):
+		for i in range(skin.get_bind_count()):
+			skin.set_bind_pose(i, skin.get_bind_pose(i) * mesh_rel)
+	mesh_instance.skin = skin
+	mesh_instance.skeleton = mesh_instance.get_path_to(skeleton)
+
+
+## Returns all object IDs that should travel together in glTF/GLB export
+## when exporting `object_id` (bound meshes <-> owning rig).
+func paired_object_ids_for_export(object_id: String) -> Array:
+	var out: Array = []
+	if object_id == "":
+		return out
+	out.append(object_id)
+	for rig in _rigs:
+		var rig_obj_id := str(rig.get("object_id", ""))
+		var skins: Array = rig.get("skins", [])
+		if rig_obj_id == object_id:
+			for s in skins:
+				var mesh_id := str((s as Dictionary).get("mesh_object_id", ""))
+				if mesh_id != "" and not out.has(mesh_id):
+					out.append(mesh_id)
+		else:
+			for s in skins:
+				if str((s as Dictionary).get("mesh_object_id", "")) == object_id:
+					if rig_obj_id != "" and not out.has(rig_obj_id):
+						out.append(rig_obj_id)
+					break
+	return out
+
+
+## Normalizes an exported Skeleton3D clone for clean Blender/Maya/Unity glTF
+## import (unit rest scale when near-1, normalized quaternions, unique names).
+static func prepare_skeleton_for_export(skeleton: Skeleton3D) -> void:
+	if skeleton == null or skeleton.get_bone_count() == 0:
+		return
+	var seen: Dictionary = {}
+	for i in range(skeleton.get_bone_count()):
+		var bname := skeleton.get_bone_name(i).strip_edges()
+		if bname == "":
+			bname = "Bone_%d" % i
+		var unique := bname
+		var suffix := 1
+		while seen.has(unique):
+			unique = "%s_%d" % [bname, suffix]
+			suffix += 1
+		seen[unique] = true
+		if unique != skeleton.get_bone_name(i):
+			skeleton.set_bone_name(i, unique)
+		var rest := skeleton.get_bone_rest(i)
+		var q := rest.basis.get_rotation_quaternion().normalized()
+		var s := rest.basis.get_scale()
+		var clean_basis := Basis(q).orthonormalized()
+		if not s.is_equal_approx(Vector3.ONE):
+			clean_basis = clean_basis.scaled(s)
+		skeleton.set_bone_rest(i, Transform3D(clean_basis, rest.origin))
 
 
 func _source_mesh(rig: Dictionary, skin: Dictionary) -> Mesh:
@@ -1426,6 +1525,8 @@ func apply_pose(rig_id: String, pose_id: String) -> void:
 	var skeleton := _skeleton_for(node, rig)
 	_begin("Apply pose")
 	PoseLibrary.apply(skeleton, node, pose)
+	if bool(rig.get("joint_proxy", false)):
+		_sync_joint_proxy_nodes(rig, skeleton)
 	_end()
 	_emit_rigs()
 
@@ -1457,6 +1558,33 @@ func apply_saved_pose(rig_id: String, pose_id: String) -> bool:
 	_end()
 	_emit_rigs()
 	return true
+
+
+## Commit a transform edit for one node of an adopted imported hierarchy. The
+## node path is relative to the generated Model wrapper, matching
+## `joint_node_paths`. Editing through the bone pose keeps the per-frame proxy
+## sync, save data and undo snapshots in agreement.
+func set_joint_proxy_node_transform(object_id: String, part_path: String,
+		position: Vector3, rotation: Quaternion, p_scale: Vector3) -> bool:
+	var rig := _rig_for_object(object_id)
+	if rig.is_empty() or not bool(rig.get("joint_proxy", false)):
+		return false
+	var rel := part_path.trim_prefix("Model/")
+	var paths: Array = rig.get("joint_node_paths", [])
+	var index := paths.find(rel)
+	if index < 0:
+		return false
+	var bones: Array = rig.get("bones", [])
+	if index >= bones.size():
+		return false
+	var bone := str((bones[index] as Dictionary).get("name", ""))
+	if bone == "":
+		return false
+	return set_bone_pose(object_id, bone, {
+		"p": PoseLibrary.vec3_to_array(position),
+		"r": PoseLibrary.quat_to_array(rotation),
+		"s": PoseLibrary.vec3_to_array(p_scale),
+	})
 
 
 func set_bone_pose(rig_id: String, bone: String, patch: Dictionary) -> bool:
@@ -1497,6 +1625,9 @@ func set_bone_pose(rig_id: String, bone: String, patch: Dictionary) -> bool:
 	if _document.autokey:
 		for channel in changed:
 			_document.insert_pose_channel(rig_id, bone, channel, values[channel])
+	var rig := _rig_for_object(rig_id)
+	if bool(rig.get("joint_proxy", false)):
+		_sync_joint_proxy_nodes(rig, skeleton)
 	return true
 
 
@@ -1630,19 +1761,46 @@ func adopt_imported_skeleton(object_id: String, node: Node) -> bool:
 		return true
 	var skeleton := _find_skeleton(node)
 	if skeleton == null:
-		return false
-	var bones: Array = []
-	for i in range(skeleton.get_bone_count()):
-		var rest := skeleton.get_bone_rest(i)
-		var length := DEFAULT_BONE_LENGTH
-		for child in range(skeleton.get_bone_count()):
+		return _adopt_hierarchical_joint_skeleton(object_id, node)
+	var bone_count := skeleton.get_bone_count()
+	if bone_count <= 0:
+		return _adopt_hierarchical_joint_skeleton(object_id, node)
+
+	# Compute accurate bone lengths in skeleton global-rest space (not mixing
+	# local rest origin with global rest origin).
+	var global_origins: Array[Vector3] = []
+	for i in range(bone_count):
+		global_origins.append(skeleton.get_bone_global_rest(i).origin)
+	var raw_lengths: Array[float] = []
+	raw_lengths.resize(bone_count)
+	for i in range(bone_count):
+		var origin := global_origins[i]
+		var child_sum := Vector3.ZERO
+		var child_hits := 0
+		for child in range(bone_count):
 			if skeleton.get_bone_parent(child) == i:
-				var child_rest := skeleton.get_bone_global_rest(child)
-				length = maxf(rest.origin.distance_to(child_rest.origin), 0.0001)
-				break
+				var d := origin.distance_to(global_origins[child])
+				if d > 0.0001:
+					child_sum += global_origins[child]
+					child_hits += 1
+		if child_hits > 0:
+			raw_lengths[i] = maxf(origin.distance_to(child_sum / float(child_hits)), 0.0001)
+		else:
+			raw_lengths[i] = -1.0
+
+	var bones: Array = []
+	for i in range(bone_count):
+		var rest := skeleton.get_bone_rest(i)
+		var parent := skeleton.get_bone_parent(i)
+		var length := raw_lengths[i]
+		if length <= 0.0:
+			if parent >= 0 and raw_lengths[parent] > 0.0:
+				length = clampf(raw_lengths[parent] * 0.45, 0.02, 0.40)
+			else:
+				length = DEFAULT_BONE_LENGTH
 		bones.append({
 			"name": skeleton.get_bone_name(i),
-			"parent": skeleton.get_bone_parent(i),
+			"parent": parent,
 			"p": rest.origin,
 			"r": rest.basis.get_rotation_quaternion().normalized(),
 			"s": rest.basis.get_scale(),
@@ -1663,6 +1821,8 @@ func adopt_imported_skeleton(object_id: String, node: Node) -> bool:
 		"active_bone": str(bones[0].get("name", "")),
 		"imported": true,
 		"skeleton_path": str(node.get_path_to(skeleton)),
+		"joint_proxy": false,
+		"joint_node_paths": [],
 	}
 	_next_rig += 1
 	_rigs.append(rig)
@@ -1673,16 +1833,175 @@ func adopt_imported_skeleton(object_id: String, node: Node) -> bool:
 	return true
 
 
+func _adopt_hierarchical_joint_skeleton(object_id: String, node: Node) -> bool:
+	var model := node.get_node_or_null("Model") as Node3D
+	if model == null:
+		return false
+	var entries: Array = []
+	_collect_joint_nodes(model, model, -1, 0, entries)
+	var max_depth := 0
+	var non_zero_offsets := 0
+	for e in entries:
+		var depth := int((e as Dictionary).get("depth", 0))
+		max_depth = maxi(max_depth, depth)
+		if ((e as Dictionary).get("node", null) as Node3D).position.length() > 0.001:
+			non_zero_offsets += 1
+	# Require at least a real 2-level articulated joint chain (avoid turning a
+	# single flat mesh or single-level multi-part prop into a fake rig).
+	if entries.size() < 2 or max_depth < 2 or non_zero_offsets == 0:
+		return false
+
+	var skeleton := Skeleton3D.new()
+	skeleton.name = "Skeleton3D"
+	# Keep proxy Skeleton3D as a sibling of Model so Model's import_parts()
+	# hierarchy stays identical to the original glTF/GLB tree.
+	node.add_child(skeleton)
+	var bones: Array = []
+	var joint_paths: Array = []
+	var used_names: Dictionary = {}
+	for i in range(entries.size()):
+		var entry := entries[i] as Dictionary
+		var jnode := entry["node"] as Node3D
+		var raw_name := str(jnode.name).strip_edges()
+		if raw_name == "":
+			raw_name = "Joint_%d" % i
+		var bname := raw_name
+		var suffix := 2
+		while used_names.has(bname):
+			bname = "%s_%d" % [raw_name, suffix]
+			suffix += 1
+		used_names[bname] = true
+		skeleton.add_bone(bname)
+		var parent_idx := int(entry.get("parent", -1))
+		skeleton.set_bone_parent(i, parent_idx)
+		skeleton.set_bone_rest(i, jnode.transform)
+		joint_paths.append(str(model.get_path_to(jnode)))
+	skeleton.reset_bone_poses()
+
+	for i in range(entries.size()):
+		var g_origin := skeleton.get_bone_global_rest(i).origin
+		var length := 0.25
+		for c in range(entries.size()):
+			if skeleton.get_bone_parent(c) == i:
+				var d := g_origin.distance_to(skeleton.get_bone_global_rest(c).origin)
+				if d > 0.0001:
+					length = d
+					break
+		var rest := skeleton.get_bone_rest(i)
+		bones.append({
+			"name": skeleton.get_bone_name(i),
+			"parent": skeleton.get_bone_parent(i),
+			"p": rest.origin,
+			"r": rest.basis.get_rotation_quaternion().normalized(),
+			"s": rest.basis.get_scale(),
+			"length": length,
+			"influence_scale": 1.0,
+		})
+
+	var rig := {
+		"id": "rig_%d" % _next_rig,
+		"object_id": object_id,
+		"name": str(_document.get_object(object_id).get("name", "Rig")),
+		"bones": bones,
+		"skins": [],
+		"ik": [],
+		"poses": [],
+		"pose": {},
+		"active_bone": str(bones[0].get("name", "")),
+		"imported": true,
+		"skeleton_path": str(node.get_path_to(skeleton)),
+		"joint_proxy": true,
+		"joint_node_paths": joint_paths,
+	}
+	_next_rig += 1
+	_rigs.append(rig)
+	_active_rig = object_id
+	_emit_rigs()
+	if _document != null and _document.has_signal("rig_adopted"):
+		_document.rig_adopted.emit(object_id, bones.size())
+	return true
+
+
+func _collect_joint_nodes(cur: Node3D, root: Node3D, parent_idx: int, depth: int, out: Array) -> void:
+	for child in cur.get_children():
+		if not (child is Node3D) or child is Skeleton3D or child is Light3D or child is Camera3D:
+			continue
+		var cnode := child as Node3D
+		var my_idx := out.size()
+		out.append({"node": cnode, "parent": parent_idx, "depth": depth + 1})
+		_collect_joint_nodes(cnode, root, my_idx, depth + 1, out)
+
+
+func _rebuild_joint_proxy_skeleton(rig: Dictionary, node: Node3D) -> Skeleton3D:
+	if node == null:
+		return null
+	var existing := node.get_node_or_null("Skeleton3D") as Skeleton3D
+	if existing != null:
+		return existing
+	var bones: Array = rig.get("bones", [])
+	if bones.is_empty():
+		return null
+	var skeleton := Skeleton3D.new()
+	skeleton.name = "Skeleton3D"
+	node.add_child(skeleton)
+	for i in range(bones.size()):
+		var b := bones[i] as Dictionary
+		skeleton.add_bone(str(b.get("name", "Joint_%d" % i)))
+	for i in range(bones.size()):
+		var b := bones[i] as Dictionary
+		skeleton.set_bone_parent(i, int(b.get("parent", -1)))
+		var rot: Quaternion = b.get("r", Quaternion.IDENTITY)
+		var scl: Vector3 = b.get("s", Vector3.ONE)
+		var pos: Vector3 = b.get("p", Vector3.ZERO)
+		skeleton.set_bone_rest(i, Transform3D(Basis(rot).scaled(scl), pos))
+	skeleton.reset_bone_poses()
+	rig["skeleton_path"] = str(node.get_path_to(skeleton))
+	return skeleton
+
+
+func _sync_joint_proxy_nodes(rig: Dictionary, skeleton: Skeleton3D) -> void:
+	if _document == null or skeleton == null:
+		return
+	var node: Node3D = _document.nodes.get(str(rig.get("object_id", "")))
+	if node == null:
+		return
+	var model := node.get_node_or_null("Model") as Node3D
+	if model == null:
+		return
+	var paths: Array = rig.get("joint_node_paths", [])
+	var count := mini(paths.size(), skeleton.get_bone_count())
+	for i in range(count):
+		var rel := str(paths[i])
+		if rel == "":
+			continue
+		var jnode := model.get_node_or_null(NodePath(rel)) as Node3D
+		if jnode == null:
+			continue
+		jnode.position = skeleton.get_bone_pose_position(i)
+		jnode.quaternion = skeleton.get_bone_pose_rotation(i)
+		jnode.scale = skeleton.get_bone_pose_scale(i)
+
+
 func _find_skeleton(node: Node) -> Skeleton3D:
 	if node == null:
 		return null
-	if node is Skeleton3D:
-		return node
-	for child in node.get_children():
-		var found := _find_skeleton(child)
-		if found != null:
-			return found
-	return null
+	var best: Skeleton3D = null
+	var best_count := 0
+	var stack: Array[Node] = [node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is Skeleton3D:
+			var skel := cur as Skeleton3D
+			var cnt := skel.get_bone_count()
+			if cnt > best_count:
+				best = skel
+				best_count = cnt
+			elif best == null:
+				best = skel
+		var children := cur.get_children()
+		for i in range(children.size() - 1, -1, -1):
+			stack.append(children[i])
+	return best
 
 
 # -------------------------------------------------------------------------
@@ -1694,13 +2013,19 @@ func advance(_delta: float) -> void:
 		return
 	for rig in _rigs:
 		_sync_bound_transforms(rig)
+		var oid := str(rig.get("object_id", ""))
 		var has_chain := false
 		for chain in rig.get("ik", []):
 			if bool(chain.get("enabled", true)) and _document.nodes.has(str(chain.get("target_object_id", ""))):
 				has_chain = true
 				break
 		if has_chain:
-			solve_ik(str(rig.get("object_id", "")))
+			solve_ik(oid)
+		if bool(rig.get("joint_proxy", false)):
+			var node: Node3D = _document.nodes.get(oid)
+			var skel := _skeleton_for(node, rig)
+			if skel != null:
+				_sync_joint_proxy_nodes(rig, skel)
 
 
 func _sync_bound_transforms(rig: Dictionary) -> void:
@@ -1709,10 +2034,11 @@ func _sync_bound_transforms(rig: Dictionary) -> void:
 	var rig_node: Node3D = _document.nodes.get(str(rig.get("object_id", "")))
 	if rig_node == null:
 		return
+	var target_xform := rig_node.global_transform
 	for skin in rig.get("skins", []):
 		var mesh_node: Node3D = _document.nodes.get(str(skin.get("mesh_object_id", "")))
-		if mesh_node != null:
-			mesh_node.global_transform = rig_node.global_transform
+		if mesh_node != null and not mesh_node.global_transform.is_equal_approx(target_xform):
+			mesh_node.global_transform = target_xform
 
 
 # -------------------------------------------------------------------------

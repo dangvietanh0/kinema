@@ -79,6 +79,12 @@ const DEFAULTS := {
 	"media.proxy_fps": 12,
 	"media.proxy_max_width": 1280,
 	"rig.show_overlay": true,
+	## Customized defaults for the editable curve families, keyed by base
+	## family. Empty means the factory parameters win.
+	"curve_presets.bounce": {},
+	"curve_presets.elastic": {},
+	"curve_presets.back": {},
+	"curve_presets.spring": {},
 }
 
 const ENUMS := {

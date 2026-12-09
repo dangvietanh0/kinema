@@ -7,6 +7,8 @@ extends VBoxContainer
 signal assigned(material_id: String)
 signal changed(material_id: String)
 signal delete_requested(material_id: String)
+signal import_material_requested
+signal export_material_requested(material_id: String)
 
 var _doc = null
 var _target: Dictionary = {}
@@ -15,6 +17,8 @@ var _list: VBoxContainer
 var _empty_label: Label
 var _new_button: Button
 var _duplicate_button: Button
+var _import_button: Button
+var _export_button: Button
 var _rows: Dictionary = {}
 
 
@@ -51,6 +55,8 @@ func refresh() -> void:
 		_selected = ""
 		if _duplicate_button != null:
 			_duplicate_button.visible = false
+		if _export_button != null:
+			_export_button.disabled = true
 
 
 ## Creates a material through the same single-undo path as the New button and
@@ -91,6 +97,8 @@ func select(material_id: String) -> void:
 		return
 	_selected = material_id
 	_duplicate_button.visible = true
+	if _export_button != null:
+		_export_button.disabled = false
 	for id in _rows.keys():
 		var row: Dictionary = _rows[id]
 		var button: Button = row.get("select", null)
@@ -120,6 +128,26 @@ func _build() -> void:
 	_duplicate_button.visible = false
 	_duplicate_button.pressed.connect(_on_duplicate)
 	header.add_child(_duplicate_button)
+
+	var exchange_row := HBoxContainer.new()
+	exchange_row.add_theme_constant_override("separation", 6)
+	add_child(exchange_row)
+	_import_button = Kit.text_button("Import Shader/Mat", "upload", false, true)
+	_import_button.custom_minimum_size = Vector2(96.0, 44.0)
+	_import_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_import_button.tooltip_text = "Import .gdshader, .tres, .res, .shader, .glsl, .blend, .glb, .mtlx or .kmat"
+	_import_button.pressed.connect(func() -> void: import_material_requested.emit())
+	exchange_row.add_child(_import_button)
+	_export_button = Kit.text_button("Export", "download", false, true)
+	_export_button.custom_minimum_size = Vector2(72.0, 44.0)
+	_export_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_export_button.disabled = _selected == ""
+	_export_button.tooltip_text = "Export selected material (.glb, .gltf, .mtlx, .kmat, .gdshader)"
+	_export_button.pressed.connect(func() -> void:
+		if _selected != "":
+			export_material_requested.emit(_selected)
+	)
+	exchange_row.add_child(_export_button)
 
 	var materials = _doc.material_system if _doc != null else null
 	var ids: PackedStringArray = materials.material_ids() if materials != null else PackedStringArray()
@@ -159,7 +187,9 @@ func _add_row(material_id: String, record: Dictionary) -> void:
 	select.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	select.pressed.connect(func() -> void: select_material(material_id))
 	row.add_child(select)
-	var badge := Kit.mono_label(str(record.get("shading", "pbr")).to_upper(), 9, Kit.TEXT_DIM)
+	var has_custom := str(record.get("custom_shader_code", "")) != "" or str(record.get("custom_shader_res", "")) != ""
+	var badge_text := "SHD" if has_custom else str(record.get("shading", "pbr")).to_upper()
+	var badge := Kit.mono_label(badge_text, 9, Kit.FOCUS if has_custom else Kit.TEXT_DIM)
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(badge)
 	var assign := Kit.text_button("Assign", "", false, false)
