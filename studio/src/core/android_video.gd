@@ -6,8 +6,9 @@ extends RefCounted
 ## reason and never touches `JavaClassWrapper`. GDScript only builds manifests
 ## and polls the Java thread; it never pretends to encode video itself.
 
-const ENCODER_CLASS := "studio.kinema.media.KinemaVideoEncoder"
-const FRAMES_CLASS := "studio.kinema.media.KinemaVideoFrames"
+const ENCODER_CLASS := "studio.prodot.media.ProdotVideoEncoder"
+const FRAMES_CLASS := "studio.prodot.media.ProdotVideoFrames"
+const STORAGE_CLASS := "studio.prodot.media.ProdotStorage"
 const REASON := "MP4 encoding uses the Android MediaCodec backend. Build the Android APK to export MP4."
 const FRAMES_REASON := "Video frame extraction uses the Android MediaCodec backend. Build the Android APK to import MP4/MOV references."
 const DEFAULT_PATTERN := "frame_%04d.png"
@@ -28,6 +29,7 @@ static func video_reference_supported(platform: String = OS.get_name()) -> bool:
 
 var _encoder = null
 var _frames = null
+var _storage = null
 var _checked := false
 var _available := false
 var _reason := REASON
@@ -41,7 +43,7 @@ func available() -> bool:
 	_reason = REASON
 	if not is_android():
 		return false
-	# Inside the Godot Android Editor, custom APK Java sources (studio.kinema.media.*)
+	# Inside the Godot Android Editor, custom APK Java sources (studio.prodot.media.*)
 	# are not bundled in classes.dex; avoid triggering a C++ JavaClassWrapper error.
 	if OS.has_feature("editor"):
 		_reason = REASON
@@ -80,6 +82,29 @@ func frames_available() -> bool:
 			return false
 		_frames = wrapper.wrap(FRAMES_CLASS)
 	return _frames != null
+
+
+func storage_available() -> bool:
+	if not is_android() or OS.has_feature("editor"):
+		return false
+	if _storage == null:
+		if not Engine.has_singleton("JavaClassWrapper"):
+			return false
+		var wrapper = Engine.get_singleton("JavaClassWrapper")
+		if wrapper == null:
+			return false
+		_storage = wrapper.wrap(STORAGE_CLASS)
+	return _storage != null
+
+
+func publish_media(source_path: String, display_name: String, mime_type: String, relative_subdir: String = "Prodot Studio/rendered") -> Dictionary:
+	if not storage_available():
+		return {"ok": false, "published": false, "error": "Shared Android storage bridge is unavailable."}
+	var raw = _storage.publishMedia(source_path, relative_subdir, mime_type, display_name)
+	var parsed: Variant = JSON.parse_string(str(raw))
+	if parsed is Dictionary:
+		return parsed as Dictionary
+	return {"ok": false, "published": false, "error": "Unreadable storage bridge result."}
 
 
 func capabilities() -> Dictionary:
@@ -228,6 +253,7 @@ func build_manifest(options: Dictionary) -> Dictionary:
 		"width": even_width,
 		"height": even_height,
 		"fps": fps,
+		"start": start,
 		"bitrate": maxi(1, int(options.get("bitrate", 12000000))),
 		"audioBitrate": maxi(8000, int(options.get("audio_bitrate", options.get("audioBitrate", 192000)))),
 		"frameDir": raw_frame_dir,

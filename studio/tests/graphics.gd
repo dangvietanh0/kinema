@@ -372,7 +372,7 @@ func _test_settings_risk_ui() -> void:
 	_check(emitted == [false], "restore requests the mobile-safe profile")
 
 	_check(EditorAppScript.RISK_CONFIRM_TITLE == "Enable high-end Forward+ effects?", "the confirmation title is exact")
-	_check(EditorAppScript.RISK_CONFIRM_BODY == "Kinema will run the real Forward+ feature set. Some Android GPUs crash or overheat with these effects. If the next launch fails to reach the editor, Kinema returns to the mobile-safe profile automatically.", "the confirmation body is exact")
+	_check(EditorAppScript.RISK_CONFIRM_BODY == "Prodot Studio will run the real Forward+ feature set. Some Android GPUs crash or overheat with these effects. If the next launch fails to reach the editor, Prodot Studio returns to the mobile-safe profile automatically.", "the confirmation body is exact")
 	var actions: Array = EditorAppScript.RISK_CONFIRM_ACTIONS
 	_check(actions.size() == 2, "the confirmation has two actions")
 	_check(str(actions[0].get("text", "")) == "Cancel", "the confirmation can be cancelled")
@@ -382,3 +382,21 @@ func _test_settings_risk_ui() -> void:
 
 	_reset_risk(false, "idle", "")
 	panel.free()
+
+	# Task 5: Forward+ runtime optimizations & render optimization profiles.
+	var gdict: Dictionary = Gfx.to_dict()
+	for k in ["gi_half_res", "ssao_half_res", "shadow_16bit", "occlusion_culling", "lod_bias"]:
+		_check(gdict.has(k), "Gfx.to_dict() persists Forward+ optimization '%s'" % k)
+	_check(Prefs.get_value("render.opt_preset", "") in ["fast", "balanced", "full"],
+		"Prefs exposes render.opt_preset")
+	_check(Prefs.get_value("render.reuse_probe", null) != null,
+		"Prefs exposes render.reuse_probe")
+	_check(Gfx.has_method("render_optimization_profile"),
+		"Gfx exposes render_optimization_profile()")
+	if Gfx.has_method("render_optimization_profile"):
+		var fast_p: Dictionary = Gfx.call("render_optimization_profile", "fast")
+		var full_p: Dictionary = Gfx.call("render_optimization_profile", "full")
+		_check(not bool(fast_p.get("gi", true)) and float(fast_p.get("scale", 1.0)) <= 0.75,
+			"fast render optimization disables GI and lowers scale")
+		_check(bool(full_p.get("shadows", false)) and is_equal_approx(float(full_p.get("scale", 0.0)), 1.0),
+			"full render optimization preserves shadows and 100% scale")

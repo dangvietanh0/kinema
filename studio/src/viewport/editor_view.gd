@@ -167,6 +167,13 @@ var _draft_active := false
 var _draft_idle := 0.0
 var _playback_active := false
 var _draft_chip: Control
+var _preview_headlight: DirectionalLight3D = null
+var _capture_probe_depth := 0
+var _reuse_probe: SubViewport = null
+var _reuse_probe_cam: Camera3D = null
+var _reuse_probe_grid_was_on := true
+var _reuse_probe_markers_were_hidden := false
+var _reuse_probe_draft_was_active := false
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -222,6 +229,14 @@ func _build_viewport() -> void:
 	_camera.current = true
 	_viewport.add_child(_camera)
 
+	_preview_headlight = DirectionalLight3D.new()
+	_preview_headlight.name = "PreviewHeadlight"
+	_preview_headlight.shadow_enabled = false
+	_preview_headlight.light_energy = 0.85
+	_preview_headlight.light_color = Color(0.97, 0.98, 1.0)
+	_preview_headlight.rotation_degrees = Vector3(-24.0, 22.0, 0.0)
+	_camera.add_child(_preview_headlight)
+
 	_build_stage()
 
 	# The gizmo is parented once to the stage SubViewport. It is not part of
@@ -232,25 +247,93 @@ func _build_viewport() -> void:
 	_gizmo.set_visible_gizmo(false)
 	_viewport.add_child(_gizmo)
 
-	Gfx.apply_viewport(_viewport)
+	_sync_viewport_shading()
 	if not Gfx.changed.is_connected(_on_graphics_changed):
 		Gfx.changed.connect(_on_graphics_changed)
 
-func _on_graphics_changed() -> void:
+func preview_lighting_active() -> bool:
+	return not render_mode and _capture_probe_depth <= 0
+
+func _sync_preview_lights(full_render: bool) -> void:
+	if doc == null:
+		return
+	for raw_node in doc.nodes.values():
+		var node := raw_node as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		for child in node.find_children("*", "Light3D", true, false):
+			if not (child is Light3D):
+				continue
+			var light := child as Light3D
+			if full_render:
+				if light.has_meta("_prodot_preview_mask"):
+					light.light_cull_mask = int(light.get_meta("_prodot_preview_mask"))
+					light.remove_meta("_prodot_preview_mask")
+				if light.has_meta("_prodot_preview_shadow"):
+					light.shadow_enabled = bool(light.get_meta("_prodot_preview_shadow"))
+					light.remove_meta("_prodot_preview_shadow")
+			else:
+				if not light.has_meta("_prodot_preview_mask"):
+					light.set_meta("_prodot_preview_mask", light.light_cull_mask)
+				if not light.has_meta("_prodot_preview_shadow"):
+					light.set_meta("_prodot_preview_shadow", light.shadow_enabled)
+				light.light_cull_mask = 0
+				light.shadow_enabled = false
+	if full_render:
+		_restore_doc_light_shadows()
+
+func _sync_viewport_shading() -> void:
+	var full_render := render_mode or _capture_probe_depth > 0
+	if _preview_headlight != null:
+		_preview_headlight.visible = not full_render
+	_sync_preview_lights(full_render)
+	if full_render:
+		Gfx.apply_globals()
+		if _viewport != null:
+			Gfx.apply_viewport(_viewport)
+		if _env_node != null and _env_node.environment != null:
+			Gfx.apply_environment(_env_node.environment)
+			apply_document_sky()
+		if _reflection_probe != null:
+			_reflection_probe.visible = Gfx.reflection_probe
+			if Gfx.reflection_probe:
+				_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+		_sync_voxel_gi()
+		if _draft_active and _capture_probe_depth <= 0:
+			_apply_draft_state()
+		return
+	# Lightweight Preview (Workbench): no scene shadows, no scene lights, and
+	# no heavy GI / screen-space post-processing effects.
+	RenderingServer.directional_shadow_atlas_set_size(256, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(0)
+	RenderingServer.positional_soft_shadow_filter_set_quality(0)
 	if _viewport != null:
-		Gfx.apply_viewport(_viewport)
+		_viewport.msaa_3d = Viewport.MSAA_DISABLED
+		_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+		_viewport.use_taa = false
+		_viewport.positional_shadow_atlas_size = 0
+		_viewport.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
+		_viewport.mesh_lod_threshold = 1.6
 	if _env_node != null and _env_node.environment != null:
-		Gfx.apply_environment(_env_node.environment)
+		var env := _env_node.environment
+		env.ssao_enabled = false
+		env.ssil_enabled = false
+		env.ssr_enabled = false
+		env.sdfgi_enabled = false
+		env.glow_enabled = false
+		env.volumetric_fog_enabled = false
+		env.fog_enabled = false
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.76, 0.80, 0.86)
+		env.ambient_light_energy = 0.48
 		apply_document_sky()
 	if _reflection_probe != null:
-		_reflection_probe.visible = Gfx.reflection_probe
-		if Gfx.reflection_probe:
-			_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
-	_sync_voxel_gi()
-	# A settings edit during an interaction must not silently restore full
-	# quality; the draft pass is the last word until the gesture ends.
-	if _draft_active:
-		_apply_draft_state()
+		_reflection_probe.visible = false
+	if _voxel_gi != null:
+		_voxel_gi.visible = false
+
+func _on_graphics_changed() -> void:
+	_sync_viewport_shading()
 	_repaint()
 
 func refresh_reflection_probe() -> void:
@@ -578,6 +661,7 @@ func set_document(document: Node3D) -> void:
 	if doc.has_signal("sky_changed") and not doc.sky_changed.is_connected(_on_sky_changed):
 		doc.sky_changed.connect(_on_sky_changed)
 	apply_document_sky()
+	_sync_viewport_shading()
 	_frame_all(false)
 	call_deferred("_reframe_after_layout")
 	queue_redraw()
@@ -608,55 +692,25 @@ func set_snap_values(translate: float, rotate: float, scale: float) -> void:
 	rotate_snap = clampf(rotate, 0.1, 180.0)
 	scale_snap = clampf(scale, 0.001, 10.0)
 
-## Enter or leave the live render preview. Editing overlays, locators and the
-## grid are hidden; the quality pass is forced back to the user's full
-## settings. The document transport is owned by the editor.
+## Toggle between lightweight Preview (no scene lights, shadows, or heavy
+## effects) and interactive Real-Time Render (full lighting and Gfx while
+## keeping all tools, orbit, selection, and gizmos usable).
 func set_render_mode(enabled: bool) -> void:
 	if render_mode == enabled:
 		return
 	if enabled and look_through:
 		exit_look_through()
 	render_mode = enabled
-	if enabled:
-		_render_grid_was_on = _grid_on
-		_render_draft_was_on = _draft_enabled
-		_render_hud_was_on = _hud_root != null and _hud_root.visible
-		_render_markers_were_hidden = doc == null or doc.markers_hidden
-		_grid_on = false
-		grid_changed.emit(false)
-		_set_grid_strength(0.0)
-		set_hud_visible(false)
-		if _nav_gizmo != null:
-			# The nav gizmo is part of the HUD but is also checked on its own;
-			# hide the control, not only its ancestor.
-			_nav_gizmo.visible = false
-		set_draft_quality(false)
-		if doc != null:
-			doc.markers_hidden = true
-			doc.update_marker_scales(_camera)
-		_touches.clear()
-		_mode = "idle"
-		_gizmo_axis = ""
-		_hud_text = ""
-		if _viewport != null:
-			_viewport.render_target_update_mode = (
-				SubViewport.UPDATE_ALWAYS if doc != null and doc.is_playing
-				else SubViewport.UPDATE_ONCE
-			)
-	else:
-		_grid_on = _render_grid_was_on
-		grid_changed.emit(_grid_on)
-		_set_grid_strength(1.0 if _render_grid_was_on else 0.0)
-		set_hud_visible(_render_hud_was_on)
-		if _nav_gizmo != null:
-			_nav_gizmo.visible = true
-		set_draft_quality(_render_draft_was_on)
-		if doc != null:
-			doc.markers_hidden = _render_markers_were_hidden
-			doc.update_marker_scales(_camera)
-		if _viewport != null and not _interactive and not _playback_active:
+	set_draft_quality(Gfx.draft_editing if Gfx != null else true)
+	_sync_viewport_shading()
+	_apply_viewport_size()
+	if _viewport != null:
+		if enabled and doc != null and doc.is_playing:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		elif not _interactive and not _playback_active:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_sync_fps_visibility()
+	_draw_gizmo()
 	_repaint()
 	queue_redraw()
 
@@ -771,6 +825,7 @@ func _apply_orbit_camera() -> void:
 # -------------------------------------------------------------------------
 
 func _on_scene_changed() -> void:
+	_sync_viewport_shading()
 	_gizmo_dirty = true
 	_redraw_needed = true
 	_draw_gizmo()
@@ -794,6 +849,7 @@ func _on_part_selection_changed(_object_id: String, _part_path: String) -> void:
 	queue_redraw()
 
 func _on_object_changed(_id: String) -> void:
+	_sync_preview_lights(render_mode or _capture_probe_depth > 0)
 	_gizmo_dirty = true
 	_repaint()
 
@@ -897,7 +953,7 @@ func set_fps_visible(on: bool) -> void:
 
 func _sync_fps_visibility() -> void:
 	if _fps_label != null:
-		_fps_label.visible = _fps_wanted and not render_mode and not look_through
+		_fps_label.visible = _fps_wanted and not look_through
 
 func set_hud_visible(on: bool) -> void:
 	if _hud_root != null:
@@ -935,11 +991,7 @@ func _end_draft() -> void:
 	if not _draft_active:
 		return
 	_draft_active = false
-	if _viewport != null:
-		Gfx.apply_viewport(_viewport)
-	if _env_node != null and _env_node.environment != null:
-		Gfx.apply_environment(_env_node.environment)
-	Gfx.apply_globals()
+	_sync_viewport_shading()
 	_apply_viewport_size()
 	_refresh_draft_chip()
 	_repaint()
@@ -1117,10 +1169,6 @@ func _tween_view(new_target: Vector3, new_distance: float) -> void:
 # -------------------------------------------------------------------------
 
 func _gui_input(event: InputEvent) -> void:
-	if render_mode:
-		# The render preview is a viewing surface, not an editing one. The
-		# transport is a sibling control, so its taps still arrive normally.
-		return
 	if look_through:
 		# Look-through is a camera view: orbit, pan, gizmo and tap selection
 		# are all editing gestures and are ignored. The Exit control is a
@@ -1239,7 +1287,7 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 ## so a drag never depends on a hover state.
 func _update_hover(point: Vector2) -> void:
 	var next := ""
-	if not render_mode and not look_through and tool != "select" and doc != null and doc.selected_id != "":
+	if not look_through and tool != "select" and doc != null and doc.selected_id != "":
 		next = _hit_gizmo(point)
 	if next == _hover_axis:
 		return
@@ -1401,7 +1449,7 @@ func _on_multi_selection_changed(_ids: PackedStringArray) -> void:
 
 
 func _pick(point: Vector2) -> void:
-	if doc == null or render_mode or look_through:
+	if doc == null or look_through:
 		return
 	if modeling_mode and modeling_select_mode != "object":
 		var sel_obj := doc.get_selected_object()
@@ -1591,7 +1639,7 @@ func gizmo_hit_radius() -> float:
 
 
 func _hit_gizmo(point: Vector2) -> String:
-	if render_mode or look_through or tool == "select" or doc == null or doc.selected_id == "":
+	if look_through or tool == "select" or doc == null or doc.selected_id == "":
 		return ""
 	# Rebuild the projected handles from the current camera before testing, so
 	# a tap after an orbit or a selection change never uses stale points.
@@ -2527,7 +2575,7 @@ func helper_color(id: String) -> Color:
 
 ## Render mode and look-through are clean frames; no editing helper may leak.
 func helpers_visible() -> bool:
-	return not render_mode and not look_through
+	return not look_through and _capture_probe_depth <= 0
 
 func _marker_overlay_segments(id: String) -> Array:
 	return marker_helper_segments(id)
@@ -2705,7 +2753,7 @@ func _draw_gizmo() -> void:
 	if _gizmo_suppressed:
 		_gizmo.set_visible_gizmo(false)
 		return
-	var on := tool != "select" and doc != null and doc.selected_id != "" and not render_mode
+	var on := tool != "select" and doc != null and doc.selected_id != "" and _capture_probe_depth <= 0
 	if on and modeling_mode and modeling_select_mode != "object" and modeling_selected_indices.is_empty():
 		on = false
 	var part := _transformable_import_part()
@@ -2927,6 +2975,123 @@ func _set_gizmo_suppressed(on: bool) -> void:
 		_gizmo.set_suppressed(_gizmo_suppressed)
 
 
+func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dictionary:
+	var opt: Dictionary = Gfx.render_optimization_profile() if Gfx != null else {"shadows": true, "gi": false, "ssao": true, "ssil": false, "ssr": false, "volumetric_fog": false, "msaa_cap": 2, "scale": 1.0}
+	var capped_msaa := mini(clampi(requested_msaa, 0, 3), int(opt.get("msaa_cap", 3)))
+	probe.msaa_3d = Gfx.MSAA_MODES[capped_msaa] if Gfx != null else capped_msaa
+	probe.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
+	var scale := clampf(float(opt.get("scale", 1.0)), 0.5, 1.0)
+	probe.scaling_3d_scale = scale
+	probe.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and Gfx != null and Gfx.is_forward()) else Viewport.SCALING_3D_MODE_BILINEAR
+	if _env_node != null and _env_node.environment != null:
+		var env := _env_node.environment
+		env.ssao_enabled = bool(opt.get("ssao", true)) and (Gfx == null or Gfx.renderer_name() != "gl_compatibility")
+		env.ssil_enabled = bool(opt.get("ssil", false)) and Gfx != null and Gfx.is_forward()
+		env.ssr_enabled = bool(opt.get("ssr", false)) and Gfx != null and Gfx.is_forward()
+		env.volumetric_fog_enabled = bool(opt.get("volumetric_fog", false)) and Gfx != null and Gfx.is_forward()
+		if not bool(opt.get("gi", false)):
+			env.sdfgi_enabled = false
+			if _voxel_gi != null:
+				_voxel_gi.visible = false
+	if not bool(opt.get("shadows", true)):
+		probe.positional_shadow_atlas_size = 0
+		RenderingServer.directional_shadow_atlas_set_size(256, true)
+		if doc != null:
+			for raw_node in doc.nodes.values():
+				var node := raw_node as Node3D
+				if node != null:
+					for light in node.find_children("*", "Light3D", true, false):
+						if light is Light3D:
+							(light as Light3D).shadow_enabled = false
+	else:
+		probe.positional_shadow_atlas_size = Gfx.SHADOW_ATLAS[clampi(Gfx.shadow_quality, 0, 3)] if Gfx != null else 2048
+	return opt
+
+
+func _restore_doc_light_shadows() -> void:
+	if doc == null:
+		return
+	for obj in doc.objects:
+		if str(obj.get("kind", "")) != "light":
+			continue
+		var id := str(obj.get("id", ""))
+		var node: Node3D = doc.nodes.get(id)
+		if node == null:
+			continue
+		var light := node.get_node_or_null("Light") as Light3D
+		if light != null:
+			light.shadow_enabled = bool(obj.get("light_shadow", true))
+
+
+func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool = false) -> bool:
+	if _viewport == null or _camera == null or probe_size.x < 2 or probe_size.y < 2:
+		return false
+	end_capture_probe()
+	_reuse_probe_draft_was_active = _draft_active
+	if _draft_active:
+		_end_draft()
+	_capture_probe_depth += 1
+	_sync_viewport_shading()
+	_reuse_probe_grid_was_on = _grid_on
+	_set_grid_strength(0.0)
+	_set_gizmo_suppressed(true)
+	_reuse_probe_markers_were_hidden = doc == null or doc.markers_hidden
+	if doc != null:
+		doc.markers_hidden = true
+		doc.update_marker_scales(_camera)
+	var probe := SubViewport.new()
+	probe.size = probe_size
+	probe.world_3d = _viewport.world_3d
+	probe.transparent_bg = transparent_bg
+	probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_apply_capture_opt_to_probe(probe, msaa)
+	var shot_camera := Camera3D.new()
+	shot_camera.near = _camera.near
+	shot_camera.far = _camera.far
+	shot_camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	probe.add_child(shot_camera)
+	shot_camera.current = true
+	add_child(probe)
+	_reuse_probe = probe
+	_reuse_probe_cam = shot_camera
+	return true
+
+
+func capture_probe_frame(xform: Transform3D, fov: float) -> Image:
+	if _reuse_probe == null or _reuse_probe_cam == null:
+		return null
+	_reuse_probe_cam.fov = fov
+	_reuse_probe_cam.global_transform = xform
+	_reuse_probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	if _reuse_probe == null:
+		return null
+	return _reuse_probe.get_texture().get_image()
+
+
+func end_capture_probe() -> void:
+	if _reuse_probe == null:
+		return
+	_reuse_probe.queue_free()
+	_reuse_probe = null
+	_reuse_probe_cam = null
+	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_restore_doc_light_shadows()
+	_sync_viewport_shading()
+	_set_gizmo_suppressed(false)
+	if doc != null:
+		doc.markers_hidden = _reuse_probe_markers_were_hidden
+		doc.update_marker_scales(_camera)
+	if _grid_mesh != null:
+		_set_grid_strength(1.0 if _reuse_probe_grid_was_on else 0.0)
+	if _gizmo != null:
+		_draw_gizmo()
+	if _reuse_probe_draft_was_active and _draft_enabled and (_interactive or _playback_active):
+		_begin_draft()
+	queue_redraw()
+
+
 func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image:
 	if _viewport == null or _camera == null:
 		return null
@@ -2939,6 +3104,8 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	if _draft_active:
 		_end_draft()
 		await RenderingServer.frame_post_draw
+	_capture_probe_depth += 1
+	_sync_viewport_shading()
 	var grid_visible := _grid_on
 	_set_grid_strength(0.0)
 	# The transform gizmo lives in the stage world, so a world-sharing probe
@@ -2957,9 +3124,9 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	var factor := clampf(float(long_edge) / maxf(float(base.x), float(base.y)), 0.1, 8.0)
 	var probe := SubViewport.new()
 	probe.size = Vector2i(maxi(2, roundi(base.x * factor)), maxi(2, roundi(base.y * factor)))
-	probe.msaa_3d = msaa
 	probe.world_3d = _viewport.world_3d
 	probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_apply_capture_opt_to_probe(probe, msaa)
 	var shot_camera := Camera3D.new()
 	shot_camera.fov = _camera.fov
 	shot_camera.near = _camera.near
@@ -2972,6 +3139,9 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	await RenderingServer.frame_post_draw
 	var image := probe.get_texture().get_image()
 	probe.queue_free()
+	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_restore_doc_light_shadows()
+	_sync_viewport_shading()
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden
@@ -2997,6 +3167,8 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	if _draft_active:
 		_end_draft()
 		await RenderingServer.frame_post_draw
+	_capture_probe_depth += 1
+	_sync_viewport_shading()
 	var grid_visible := _grid_on
 	_set_grid_strength(0.0)
 	# The transform gizmo lives in the stage world, so a world-sharing probe
@@ -3010,10 +3182,10 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 		doc.update_marker_scales(_camera)
 	var probe := SubViewport.new()
 	probe.size = size
-	probe.msaa_3d = msaa
 	probe.world_3d = _viewport.world_3d
 	probe.transparent_bg = transparent_bg
 	probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_apply_capture_opt_to_probe(probe, msaa)
 	var shot_camera := Camera3D.new()
 	shot_camera.fov = fov
 	shot_camera.near = _camera.near
@@ -3027,6 +3199,9 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	await RenderingServer.frame_post_draw
 	var image := probe.get_texture().get_image()
 	probe.queue_free()
+	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_restore_doc_light_shadows()
+	_sync_viewport_shading()
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden

@@ -1,4 +1,4 @@
-Kinema Studio — bundled license notices
+Prodot Studio — bundled license notices
 =======================================
 
 Godot Engine 4.7.2-stable
@@ -18,5 +18,5 @@ The Godot COPYRIGHT.txt file documents the licenses of the engine and the
 third-party libraries compiled into the Android runtime. The font and icon
 notices apply to the files in the paths listed above.
 
-Kinema Studio's original source is licensed under the MIT License; see the
+Prodot Studio's original source is licensed under the MIT License; see the
 repository's LICENSE and THIRD_PARTY.md for the project-level notice.

@@ -43,6 +43,11 @@ var _format_gltf_btn: Button
 var _format_tscn_btn: Button
 var _exported_with_selection := false
 var _result_text := ""
+var _opt_section: VBoxContainer
+var _opt_preset_btns: Dictionary = {}
+var _opt_shadows_btn: Button
+var _opt_gi_btn: Button
+var _opt_reuse_btn: Button
 
 
 func _ready() -> void:
@@ -184,6 +189,7 @@ func _bind() -> void:
 		refresh()
 	_ensure_format_row()
 	_ensure_compositor_tab()
+	_ensure_render_optimization_section()
 
 
 func _ensure_compositor_tab() -> void:
@@ -263,6 +269,82 @@ func _ensure_format_row() -> void:
 	parent.add_child(row)
 	parent.move_child(row, btn_idx)
 	_sync_format_ui()
+
+
+func _ensure_render_optimization_section() -> void:
+	if _render_box == null or _opt_section != null:
+		return
+	var sec := VBoxContainer.new()
+	sec.name = "RenderOptimizationSection"
+	sec.add_theme_constant_override("separation", 6)
+	_render_box.add_child(Kit.vsep())
+	_render_box.add_child(sec)
+	_opt_section = sec
+	sec.add_child(Kit.section_label("Render Optimization"))
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	sec.add_child(row)
+	var group := ButtonGroup.new()
+	group.allow_unpress = false
+	var current_preset := str(Prefs.get_value("render.opt_preset", "balanced"))
+	for pair in [["fast", "Fast"], ["balanced", "Balanced"], ["full", "Full"]]:
+		var pid := str(pair[0])
+		var btn := Kit.text_toggle(str(pair[1]), "", true)
+		btn.custom_minimum_size = Vector2(44.0, 44.0)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.button_group = group
+		btn.button_pressed = pid == current_preset
+		btn.toggled.connect(func(on: bool) -> void:
+			if on:
+				Prefs.set_value("render.opt_preset", pid)
+				_sync_render_opt_ui()
+		)
+		row.add_child(btn)
+		_opt_preset_btns[pid] = btn
+
+	var toggles := HBoxContainer.new()
+	toggles.add_theme_constant_override("separation", 4)
+	sec.add_child(toggles)
+	_opt_shadows_btn = Kit.text_toggle("Shadows", "", true)
+	_opt_shadows_btn.custom_minimum_size = Vector2(44.0, 44.0)
+	_opt_shadows_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_opt_shadows_btn.toggled.connect(func(on: bool) -> void:
+		Prefs.set_value("render.opt_shadows", on)
+	)
+	toggles.add_child(_opt_shadows_btn)
+
+	_opt_gi_btn = Kit.text_toggle("GI", "", true)
+	_opt_gi_btn.custom_minimum_size = Vector2(44.0, 44.0)
+	_opt_gi_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_opt_gi_btn.toggled.connect(func(on: bool) -> void:
+		Prefs.set_value("render.opt_gi", on)
+	)
+	toggles.add_child(_opt_gi_btn)
+
+	_opt_reuse_btn = Kit.text_toggle("Reuse Viewport", "", true)
+	_opt_reuse_btn.custom_minimum_size = Vector2(44.0, 44.0)
+	_opt_reuse_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_opt_reuse_btn.tooltip_text = "Reuse one SubViewport across sequence frames to save Vulkan memory."
+	_opt_reuse_btn.toggled.connect(func(on: bool) -> void:
+		Prefs.set_value("render.reuse_probe", on)
+	)
+	sec.add_child(_opt_reuse_btn)
+	_sync_render_opt_ui()
+
+
+func _sync_render_opt_ui() -> void:
+	var preset := str(Prefs.get_value("render.opt_preset", "balanced"))
+	for pid in _opt_preset_btns.keys():
+		(_opt_preset_btns[pid] as Button).set_pressed_no_signal(str(pid) == preset)
+	if _opt_shadows_btn != null:
+		_opt_shadows_btn.set_pressed_no_signal(bool(Prefs.get_value("render.opt_shadows", true)))
+		_opt_shadows_btn.disabled = preset != "balanced"
+	if _opt_gi_btn != null:
+		_opt_gi_btn.set_pressed_no_signal(bool(Prefs.get_value("render.opt_gi", false)))
+		_opt_gi_btn.disabled = preset != "balanced"
+	if _opt_reuse_btn != null:
+		_opt_reuse_btn.set_pressed_no_signal(bool(Prefs.get_value("render.reuse_probe", true)))
 
 
 func set_export_format(fmt: String) -> void:

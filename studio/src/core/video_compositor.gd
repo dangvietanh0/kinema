@@ -1,5 +1,5 @@
 extends RefCounted
-## Multi-layer Video & Image Compositor for Kinema Studio.
+## Multi-layer Video & Image Compositor for Prodot Studio.
 ##
 ## Composites ordered layers ("solid", "video", "image", "scene_3d") with
 ## opacity, blend modes (normal/add/multiply/screen/overlay), 2D offset/scale,

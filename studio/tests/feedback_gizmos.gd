@@ -651,12 +651,12 @@ func _test_visibility() -> void:
 		return
 	_check(_view.helpers_visible(), "helpers are visible in normal editing")
 	_view.render_mode = true
-	_check(not _view.helpers_visible(), "helpers are hidden in render mode")
+	_check(_view.helpers_visible(), "helpers remain visible in interactive real-time render")
 	_view.render_mode = false
 	_view.look_through = true
 	_check(not _view.helpers_visible(), "helpers are hidden in look-through")
 	_view.look_through = false
-	_check(_view.helpers_visible(), "helpers return after render/look-through")
+	_check(_view.helpers_visible(), "helpers return after look-through")
 
 
 func _test_light_sheet() -> void:

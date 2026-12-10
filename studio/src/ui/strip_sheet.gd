@@ -13,6 +13,7 @@ const FIELDS := [
 	{"key": "trim_start", "label": "Trim in", "axis": "S", "suffix": "s", "min": 0.0, "max": 600.0, "step": 0.01},
 	{"key": "trim_end", "label": "Trim out", "axis": "S", "suffix": "s", "min": 0.0, "max": 600.0, "step": 0.01},
 	{"key": "speed", "label": "Speed", "axis": "×", "suffix": "", "min": 0.05, "max": 8.0, "step": 0.01},
+	{"key": "repeat", "label": "Repeat", "axis": "×", "suffix": "", "min": 1.0, "max": 64.0, "step": 0.25},
 	{"key": "weight", "label": "Weight", "axis": "W", "suffix": "", "min": 0.0, "max": 1.0, "step": 0.01},
 	{"key": "fade_in", "label": "Fade in", "axis": "S", "suffix": "s", "min": 0.0, "max": 600.0, "step": 0.01},
 	{"key": "fade_out", "label": "Fade out", "axis": "S", "suffix": "s", "min": 0.0, "max": 600.0, "step": 0.01},

@@ -477,6 +477,11 @@ func _build_transform_section() -> void:
 		key_all.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		key_all.pressed.connect(_on_key_all)
 		_content.add_child(key_all)
+		var cur_loop: String = doc.object_anim_loop(_built_for) if doc != null and doc.has_method("object_anim_loop") else "none"
+		_add_option_row("Cycle Loop", ["none", "repeat", "ping_pong"], cur_loop, func(val: String) -> void:
+			if doc != null and doc.has_method("set_object_anim_loop"):
+				doc.set_object_anim_loop(_built_for, val)
+		)
 	_content.add_child(Kit.vsep())
 
 func _build_specifics(obj: Dictionary) -> void:
@@ -1191,7 +1196,7 @@ func _build_text(obj: Dictionary) -> void:
 	var is_3d := str(obj.get("kind", "text")) == "text3d"
 	_content.add_child(Kit.section_label("3D Text" if is_3d else "Text"))
 	var edit := Kit.line_edit("Enter text…")
-	edit.text = str(obj.get("text_content", "Kinema"))
+	edit.text = str(obj.get("text_content", "Prodot"))
 	edit.text_changed.connect(func(next_t: String) -> void:
 		if not _updating and doc != null and _built_for != "":
 			doc.set_text_property(_built_for, "text_content", next_t)

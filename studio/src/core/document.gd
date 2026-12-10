@@ -66,7 +66,7 @@ const ANIMATION_NAME := "Take 01"
 ## Project format 5 adds the saved curve-graph library at the project root.
 ## The loader accepts 1–5 and refuses anything newer without touching state.
 const FORMAT_VERSION := 5
-const NEWER_FORMAT_ERROR := "This project was made with a newer version of Kinema."
+const NEWER_FORMAT_ERROR := "This project was made with a newer version of Prodot Studio."
 const HISTORY_LIMIT := 40
 
 var project_id := ""
@@ -473,6 +473,8 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	var kind := str(raw.get("kind", "mesh"))
 	var obj := _base_object(str(raw.get("id", str(_next_id * 7))), str(raw.get("name", "Object")), kind)
 	obj["parent_id"] = str(raw.get("parent_id", ""))
+	var aloop := str(raw.get("anim_loop", "none"))
+	obj["anim_loop"] = aloop if aloop in ["none", "repeat", "ping_pong"] else "none"
 	obj["primitive"] = str(raw.get("primitive", "box"))
 	obj["visible"] = bool(raw.get("visible", true))
 	obj["position"] = _json_to_vec3(raw.get("position", [0, 0, 0]))
@@ -493,7 +495,7 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	obj["light_shadow"] = bool(raw.get("light_shadow", true))
 	obj["light_shadow_opacity"] = clampf(float(raw.get("light_shadow_opacity", 1.0)), 0.0, 1.0)
 	obj["light_volumetric"] = clampf(float(raw.get("light_volumetric", 1.5)), 0.0, 16.0)
-	obj["text_content"] = str(raw.get("text_content", "Kinema"))
+	obj["text_content"] = str(raw.get("text_content", "Prodot"))
 	obj["text_depth"] = clampf(float(raw.get("text_depth", 0.14)), 0.01, 1.5)
 	obj["text_size"] = clampf(float(raw.get("text_size", 0.48)), 0.1, 4.0)
 	obj["text_align"] = clampi(int(raw.get("text_align", 1)), 0, 2)
@@ -590,6 +592,7 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 		"name": p_name,
 		"kind": kind,
 		"parent_id": "",
+		"anim_loop": "none",
 		"primitive": "box",
 		"visible": true,
 		"position": Vector3.ZERO,
@@ -610,7 +613,7 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 		"light_shadow": true,
 		"light_shadow_opacity": 1.0,
 		"light_volumetric": 1.5,
-		"text_content": "Kinema",
+		"text_content": "Prodot",
 		"text_depth": 0.14,
 		"text_size": 0.48,
 		"text_align": 1,
@@ -978,7 +981,7 @@ func _build_text3d_visual(node: Node3D, obj: Dictionary) -> void:
 
 
 func _sync_label3d(lbl: Label3D, obj: Dictionary) -> void:
-	lbl.text = str(obj.get("text_content", "Kinema"))
+	lbl.text = str(obj.get("text_content", "Prodot"))
 	lbl.font = Kit.font_medium if Kit != null and Kit.font_medium != null else ThemeDB.fallback_font
 	lbl.font_size = 72
 	lbl.pixel_size = 0.006 * (clampf(float(obj.get("text_size", 0.48)), 0.1, 4.0) / 0.48)
@@ -993,7 +996,7 @@ func _sync_label3d(lbl: Label3D, obj: Dictionary) -> void:
 
 
 func _sync_textmesh(tm: TextMesh, obj: Dictionary) -> void:
-	tm.text = str(obj.get("text_content", "Kinema"))
+	tm.text = str(obj.get("text_content", "Prodot"))
 	tm.font = Kit.font_semibold if Kit != null and Kit.font_semibold != null else ThemeDB.fallback_font
 	tm.font_size = 96
 	tm.pixel_size = 0.005 * (clampf(float(obj.get("text_size", 0.48)), 0.1, 4.0) / 0.48)
@@ -1113,7 +1116,7 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 		material.albedo_color = Color(0.22, 0.22, 0.22)
 		board.material_override = material
 		node.add_child(board)
-		push_warning("Kinema: could not load imported model '%s'." % rel)
+		push_warning("Prodot Studio: could not load imported model '%s'." % rel)
 		return
 	_sanitize_imported_cameras(generated)
 	generated.name = "Model"
@@ -3491,6 +3494,47 @@ func _curve_value(channel: String, v0: Variant, v1: Variant, fraction: float) ->
 	return v0
 
 
+func object_anim_loop(id: String) -> String:
+	var obj := get_object(id)
+	var mode := str(obj.get("anim_loop", "none"))
+	return mode if mode in ["none", "repeat", "ping_pong"] else "none"
+
+
+func set_object_anim_loop(id: String, mode: String) -> void:
+	var clean := mode if mode in ["none", "repeat", "ping_pong"] else "none"
+	var obj := get_object(id)
+	if obj.is_empty() or str(obj.get("anim_loop", "none")) == clean:
+		return
+	begin_edit("Set object loop")
+	obj["anim_loop"] = clean
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+	_apply_curve_overrides(current_time)
+
+
+func wrapped_object_time(id: String, channel: String, time: float) -> float:
+	var t := clampf(time, 0.0, duration)
+	if loop and duration > 0.001 and time > duration:
+		t = fposmod(time, duration)
+	var mode := object_anim_loop(id)
+	if mode == "none" or animation == null:
+		return t
+	var track := get_track(id, channel)
+	if track < 0 or animation.track_get_key_count(track) < 2:
+		return t
+	var first_t := animation.track_get_key_time(track, 0)
+	var last_t := animation.track_get_key_time(track, animation.track_get_key_count(track) - 1)
+	var span := last_t - first_t
+	if span <= 0.0001 or t <= last_t:
+		return t
+	if mode == "repeat":
+		return first_t + fposmod(t - first_t, span)
+	var cycle := fposmod(t - first_t, span * 2.0)
+	return first_t + (cycle if cycle <= span else span * 2.0 - cycle)
+
+
 func sample_channel(id: String, channel: String, time: float) -> Variant:
 	## Interpolated value at an arbitrary time. Cubic and preset curve records
 	## evaluate analytically between their two endpoint keyframes so the track
@@ -3498,7 +3542,7 @@ func sample_channel(id: String, channel: String, time: float) -> Variant:
 	var track := get_track(id, channel)
 	if track < 0:
 		return null
-	var t := clampf(time, 0.0, duration)
+	var t := wrapped_object_time(id, channel, time)
 	var record := curve_segment_at(id, channel, t)
 	if not record.is_empty():
 		var family := str(record.get("family", ""))
@@ -3561,10 +3605,61 @@ func _evaluate_curve_record(record: Dictionary, channel: String,
 func _apply_curve_overrides(time: float) -> void:
 	if animation == null or animation_system == null:
 		return
+	var t := clampf(time, 0.0, duration)
+	if loop and duration > 0.001 and time > duration:
+		t = fposmod(time, duration)
+	var applied_channels := {}
+	for obj in objects:
+		var obj_id := str(obj.get("id", ""))
+		if obj_id == "" or object_anim_loop(obj_id) == "none":
+			continue
+		var node: Node3D = nodes.get(obj_id) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		for channel in CHANNELS:
+			var track := get_track(obj_id, channel)
+			if track < 0 or animation.track_get_key_count(track) < 2:
+				continue
+			var wt := wrapped_object_time(obj_id, channel, t)
+			if absf(wt - t) > 0.00001 or not curve_segment_at(obj_id, channel, wt).is_empty():
+				var value: Variant = sample_channel(obj_id, channel, t)
+				_apply_channel_value(node, channel, value)
+				applied_channels[obj_id + ":" + channel] = true
+		if rig_system != null:
+			var skel: Skeleton3D = rig_system.skeleton_for_object(obj_id)
+			if skel != null:
+				var b_prefix: String = rig_system._bone_track_prefix(obj_id)
+				var aloop := object_anim_loop(obj_id)
+				for ti in range(animation.get_track_count()):
+					var tp := str(animation.track_get_path(ti))
+					if not tp.begins_with(b_prefix):
+						continue
+					if animation.track_get_key_count(ti) < 2:
+						continue
+					var first_t := animation.track_get_key_time(ti, 0)
+					var last_t := animation.track_get_key_time(ti, animation.track_get_key_count(ti) - 1)
+					var span := last_t - first_t
+					if span <= 0.0001 or t <= last_t:
+						continue
+					var wt := t
+					if aloop == "repeat":
+						wt = first_t + fposmod(t - first_t, span)
+					elif aloop == "ping_pong":
+						var cyc := fposmod(t - first_t, span * 2.0)
+						wt = first_t + (cyc if cyc <= span else span * 2.0 - cyc)
+					var bone_name := tp.substr(b_prefix.length())
+					var bidx := skel.find_bone(bone_name)
+					if bidx < 0:
+						continue
+					if animation.track_get_type(ti) == Animation.TYPE_ROTATION_3D:
+						skel.set_bone_pose_rotation(bidx, animation.rotation_track_interpolate(ti, wt).normalized())
+					elif animation.track_get_type(ti) == Animation.TYPE_POSITION_3D:
+						skel.set_bone_pose_position(bidx, animation.position_track_interpolate(ti, wt))
+					elif animation.track_get_type(ti) == Animation.TYPE_SCALE_3D:
+						skel.set_bone_pose_scale(bidx, animation.scale_track_interpolate(ti, wt))
 	var segments := curve_segments()
 	if segments.is_empty():
 		return
-	var t := clampf(time, 0.0, duration)
 	for raw in segments:
 		if not (raw is Dictionary):
 			continue
@@ -3572,12 +3667,15 @@ func _apply_curve_overrides(time: float) -> void:
 		var family := str(record.get("family", ""))
 		if family != "cubic" and family != "preset":
 			continue
-		var start := float(record.get("start", 0.0))
-		var end := float(record.get("end", 0.0))
-		if t < start - 0.000001 or t > end + 0.000001:
-			continue
 		var obj_id := str(record.get("object", ""))
 		var channel := str(record.get("channel", ""))
+		if applied_channels.has(obj_id + ":" + channel):
+			continue
+		var wt := wrapped_object_time(obj_id, channel, t)
+		var start := float(record.get("start", 0.0))
+		var end := float(record.get("end", 0.0))
+		if wt < start - 0.000001 or wt > end + 0.000001:
+			continue
 		var node: Node3D = nodes.get(obj_id) as Node3D
 		if node == null or not is_instance_valid(node):
 			continue
@@ -3588,17 +3686,21 @@ func _apply_curve_overrides(time: float) -> void:
 		var v1: Variant = _track_key_value_at(track, end)
 		if v0 == null or v1 == null:
 			continue
-		var value: Variant = _evaluate_curve_record(record, channel, v0, v1, t)
-		match channel:
-			"position":
-				if value is Vector3:
-					node.position = value as Vector3
-			"rotation":
-				if value is Quaternion:
-					node.quaternion = (value as Quaternion).normalized()
-			"scale":
-				if value is Vector3:
-					node.scale = value as Vector3
+		var value: Variant = _evaluate_curve_record(record, channel, v0, v1, wt)
+		_apply_channel_value(node, channel, value)
+
+
+func _apply_channel_value(node: Node3D, channel: String, value: Variant) -> void:
+	match channel:
+		"position":
+			if value is Vector3:
+				node.position = value as Vector3
+		"rotation":
+			if value is Quaternion:
+				node.quaternion = (value as Quaternion).normalized()
+		"scale":
+			if value is Vector3:
+				node.scale = value as Vector3
 
 
 ## Bakes all active cubic/preset curve records onto an external export Animation
@@ -3659,6 +3761,69 @@ func bake_curves_onto_animation(export_anim: Animation, name_remap: Dictionary =
 					inserted_idx = export_anim.scale_track_insert_key(ti, sample_time, _as_vec3(sample_value))
 			if inserted_idx >= 0:
 				export_anim.track_set_key_transition(ti, inserted_idx, 1.0)
+	for obj in objects:
+		var obj_id := str(obj.get("id", ""))
+		if obj_id == "" or object_anim_loop(obj_id) == "none":
+			continue
+		var live_node: Node3D = nodes.get(obj_id) as Node3D
+		if live_node == null:
+			continue
+		var exported_name := str(name_remap.get(str(live_node.name), str(live_node.name)))
+		for channel in CHANNELS:
+			var src_track := get_track(obj_id, channel)
+			if src_track < 0 or animation.track_get_key_count(src_track) < 2:
+				continue
+			var first_t := animation.track_get_key_time(src_track, 0)
+			var last_t := animation.track_get_key_time(src_track, animation.track_get_key_count(src_track) - 1)
+			var span := last_t - first_t
+			if span <= 0.0001 or duration <= last_t + 0.001:
+				continue
+			var track_path := NodePath("%s:%s" % [exported_name, channel])
+			var track_type := int(TRACK_TYPES.get(channel, Animation.TYPE_VALUE))
+			var ti := export_anim.find_track(track_path, track_type)
+			if ti < 0:
+				continue
+			var aloop := object_anim_loop(obj_id)
+			var step_dt := 1.0 / maxf(12.0, float(fps))
+			if aloop == "repeat":
+				var first_val: Variant = sample_channel(obj_id, channel, first_t)
+				var last_val: Variant = sample_channel(obj_id, channel, last_t)
+				# The jump from the cycle's last value to the next cycle's first
+				# value must be shorter than a frame, otherwise a sample just
+				# before the boundary (e.g. t=1.999) lands in a backward lerp.
+				var wrap_eps := 0.0001
+				var cyc_start := last_t
+				while cyc_start < duration - 0.002:
+					var cyc_end := minf(duration, cyc_start + span)
+					# Jump cleanly at cyc_start from last_val to first_val without backward lerp.
+					_insert_export_key(export_anim, ti, channel, maxf(last_t, cyc_start - wrap_eps), last_val)
+					_insert_export_key(export_anim, ti, channel, cyc_start, first_val)
+					var sub := cyc_start + step_dt
+					while sub < cyc_end - 0.003:
+						_insert_export_key(export_anim, ti, channel, sub, sample_channel(obj_id, channel, sub))
+						sub += step_dt
+					var tail_t := cyc_end - wrap_eps if cyc_end < duration - wrap_eps else cyc_end
+					_insert_export_key(export_anim, ti, channel, tail_t, sample_channel(obj_id, channel, tail_t))
+					cyc_start += span
+			else:
+				var t := last_t + step_dt
+				while t <= duration + 0.0001:
+					var sample_t := minf(t, duration)
+					_insert_export_key(export_anim, ti, channel, sample_t, sample_channel(obj_id, channel, sample_t))
+					t += step_dt
+
+
+func _insert_export_key(export_anim: Animation, ti: int, channel: String, time: float, val: Variant) -> void:
+	var idx := -1
+	match channel:
+		"position":
+			idx = export_anim.position_track_insert_key(ti, time, _as_vec3(val))
+		"rotation":
+			idx = export_anim.rotation_track_insert_key(ti, time, _as_quat(val))
+		"scale":
+			idx = export_anim.scale_track_insert_key(ti, time, _as_vec3(val))
+	if idx >= 0:
+		export_anim.track_set_key_transition(ti, idx, 1.0)
 
 func get_key_index_at(id: String, channel: String, time: float, tolerance: float = 0.04) -> int:
 	var track := get_track(id, channel)

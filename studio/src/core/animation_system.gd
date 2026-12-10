@@ -110,6 +110,7 @@ func _ensure_default_layer(duration: float) -> void:
 		"trim_start": 0.0,
 		"trim_end": maxf(MIN_DURATION, duration),
 		"speed": 1.0,
+		"repeat": 1.0,
 		"weight": 1.0,
 		"fade_in": 0.0,
 		"fade_out": 0.0,
@@ -151,7 +152,7 @@ func _ensure_active() -> void:
 				if _clips.has(str(strip.get("clip", ""))):
 					valid.append(strip)
 				else:
-					push_warning("Kinema: dropped a strip that referenced a missing clip.")
+					push_warning("Prodot Studio: dropped a strip that referenced a missing clip.")
 			layer["strips"] = valid
 
 
@@ -765,6 +766,7 @@ func add_strip(layer_id: String, clip_id: String, start: float) -> String:
 		"trim_start": 0.0,
 		"trim_end": length,
 		"speed": 1.0,
+		"repeat": 1.0,
 		"weight": 1.0,
 		"fade_in": 0.0,
 		"fade_out": 0.0,
@@ -797,6 +799,8 @@ func update_strip(strip_id: String, patch: Dictionary) -> void:
 		strip["trim_end"] = minf(length, float(strip.get("trim_start", 0.0)) + 0.001)
 	if patch.has("speed"):
 		strip["speed"] = clampf(float(patch["speed"]), 0.05, 8.0)
+	if patch.has("repeat"):
+		strip["repeat"] = clampf(float(patch["repeat"]), 1.0, 64.0)
 	if patch.has("weight"):
 		strip["weight"] = clampf(float(patch["weight"]), 0.0, 1.0)
 	if patch.has("ease"):
@@ -875,7 +879,9 @@ func local_time(strip: Dictionary, time: float) -> float:
 	var trim_start := clampf(float(strip.get("trim_start", 0.0)), 0.0, length)
 	var trim_end := clampf(float(strip.get("trim_end", length)), trim_start + 0.001, length)
 	var speed := maxf(0.05, float(strip.get("speed", 1.0)))
-	var span := (trim_end - trim_start) / speed
+	var repeat := clampf(float(strip.get("repeat", 1.0)), 1.0, 64.0)
+	var seg_len := maxf(0.001, trim_end - trim_start)
+	var span := (seg_len * repeat) / speed
 	var start := maxf(0.0, float(strip.get("start", 0.0)))
 	var u := 0.0
 	if span > 0.00001:
@@ -885,9 +891,11 @@ func local_time(strip: Dictionary, time: float) -> float:
 		u = 0.0
 	elif not is_equal_approx(ease, 1.0):
 		u = pow(u, ease)
-	var local := trim_start + u * (trim_end - trim_start)
-	if clip.loop_mode != Animation.LOOP_NONE:
-		local = fposmod(local, length)
+	var local := trim_start + u * seg_len * repeat
+	if repeat > 1.0001 or clip.loop_mode != Animation.LOOP_NONE:
+		local = trim_start + fposmod(local - trim_start, seg_len)
+		if trim_start <= 0.0001 and absf(trim_end - length) <= 0.0001:
+			local = fposmod(local, length)
 	else:
 		local = clampf(local, trim_start, trim_end)
 	return local
@@ -917,12 +925,17 @@ func evaluate(time: float) -> Dictionary:
 			if _document.is_inside_tree() and n.is_inside_tree() and _document.is_ancestor_of(n):
 				node_to_id[str(_document.get_path_to(n))] = str(obj_id)
 	var object_ids := PackedStringArray()
+	var object_loops: Dictionary = {}
 	for obj in _document.objects:
-		object_ids.append(str(obj.get("id", "")))
+		var oid := str(obj.get("id", ""))
+		object_ids.append(oid)
+		var aloop := str(obj.get("anim_loop", "none"))
+		if aloop != "none":
+			object_loops[oid] = aloop
 	var base_poses := _base_poses()
 	var bones := _bone_paths()
 	var result: Dictionary = ClipMixerScript.evaluate(
-		animations, _layers, time, object_ids, base_poses, bones, clip_curves, node_to_id)
+		animations, _layers, time, object_ids, base_poses, bones, clip_curves, node_to_id, object_loops)
 	_merge_node_aliases(result)
 	return result
 
@@ -1246,7 +1259,7 @@ func import_gltf_animations(object_id: String, node: Node) -> PackedStringArray:
 func on_imported_scene(object_id: String, node: Node) -> void:
 	var dropped := import_gltf_animations(object_id, node)
 	if not dropped.is_empty():
-		push_warning("Kinema: dropped %d unsupported imported animation track(s): %s" % [dropped.size(), ", ".join(dropped)])
+		push_warning("Prodot Studio: dropped %d unsupported imported animation track(s): %s" % [dropped.size(), ", ".join(dropped)])
 
 
 func _scan_players(node: Node, out: Array) -> void:
@@ -1469,7 +1482,7 @@ func _load_layers(raw_layers: Variant) -> void:
 				continue
 			var clip_id := str(raw_strip.get("clip", ""))
 			if not _clips.has(clip_id):
-				push_warning("Kinema: dropped a loaded strip that referenced a missing clip.")
+				push_warning("Prodot Studio: dropped a loaded strip that referenced a missing clip.")
 				continue
 			var strip_id := str(raw_strip.get("id", ""))
 			if strip_id == "":
@@ -1482,6 +1495,7 @@ func _load_layers(raw_layers: Variant) -> void:
 				"trim_start": clampf(float(raw_strip.get("trim_start", 0.0)), 0.0, length),
 				"trim_end": clampf(float(raw_strip.get("trim_end", length)), 0.0, length),
 				"speed": clampf(float(raw_strip.get("speed", 1.0)), 0.05, 8.0),
+				"repeat": clampf(float(raw_strip.get("repeat", 1.0)), 1.0, 64.0),
 				"weight": clampf(float(raw_strip.get("weight", 1.0)), 0.0, 1.0),
 				"fade_in": maxf(0.0, float(raw_strip.get("fade_in", 0.0))),
 				"fade_out": maxf(0.0, float(raw_strip.get("fade_out", 0.0))),
@@ -1559,7 +1573,8 @@ func _strip_end(strip: Dictionary) -> float:
 	var trim_start := clampf(float(strip.get("trim_start", 0.0)), 0.0, length)
 	var trim_end := clampf(float(strip.get("trim_end", length)), trim_start + 0.001, length)
 	var speed := maxf(0.05, float(strip.get("speed", 1.0)))
-	return maxf(0.0, float(strip.get("start", 0.0))) + (trim_end - trim_start) / speed
+	var repeat := clampf(float(strip.get("repeat", 1.0)), 1.0, 64.0)
+	return maxf(0.0, float(strip.get("start", 0.0))) + ((trim_end - trim_start) * repeat) / speed
 
 
 func _strip_covers(strip: Dictionary, time: float) -> bool:
@@ -1581,7 +1596,7 @@ func _clamp_fades(strip: Dictionary, clip_length: float) -> void:
 		var factor := span / (fade_in + fade_out)
 		fade_in *= factor
 		fade_out *= factor
-		push_warning("Kinema: clamped strip fades to the strip duration.")
+		push_warning("Prodot Studio: clamped strip fades to the strip duration.")
 	strip["fade_in"] = fade_in
 	strip["fade_out"] = fade_out
 

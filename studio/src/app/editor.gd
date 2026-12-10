@@ -60,7 +60,7 @@ const GifEncoder = preload("res://src/core/gif_encoder.gd")
 ## The Forward+ risk confirmation is owned here so every surface uses the same
 ## copy. `Enable risk` is a primary action, not a destructive one.
 const RISK_CONFIRM_TITLE := "Enable high-end Forward+ effects?"
-const RISK_CONFIRM_BODY := "Kinema will run the real Forward+ feature set. Some Android GPUs crash or overheat with these effects. If the next launch fails to reach the editor, Kinema returns to the mobile-safe profile automatically."
+const RISK_CONFIRM_BODY := "Prodot Studio will run the real Forward+ feature set. Some Android GPUs crash or overheat with these effects. If the next launch fails to reach the editor, Prodot Studio returns to the mobile-safe profile automatically."
 const RISK_CONFIRM_ACTIONS := [
 	{"text": "Cancel", "compact": true},
 	{"text": "Enable risk", "primary": true, "destructive": false},
@@ -4467,7 +4467,7 @@ static func fbx_conversion_copy() -> Dictionary:
 			"Open the model in Blender.",
 			"File → Export → glTF 2.0.",
 			"Choose glTF Binary (.glb).",
-			"Import the .glb in Kinema.",
+			"Import the .glb in Prodot Studio.",
 		],
 		"actions": [
 			{"text": "Choose another file", "primary": true},
@@ -4651,7 +4651,7 @@ func _export_glb(options: Dictionary) -> void:
 			title = "Export glTF"
 		elif fmt == "tscn":
 			title = "Export Godot Scene (.tscn)"
-		var suggested := "Kinema_%s.%s" % [_glb_project_slug(), ext]
+		var suggested := "Prodot_%s.%s" % [_glb_project_slug(), ext]
 		DisplayServer.file_dialog_show(
 			title, "", suggested, false,
 			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE,
@@ -4689,6 +4689,9 @@ func _export_glb_to(path: String, options: Dictionary) -> void:
 	var exporter = GlbExportScript.new()
 	var result: Dictionary = exporter.export_scene(doc, resolved, options)
 	if bool(result.get("ok", false)):
+		var pub_res: Dictionary = RenderExport.publish_file(resolved, ext, true)
+		if bool(pub_res.get("published", false)):
+			result["path"] = str(pub_res.get("path", resolved))
 		_render_panel.set_export_result(result)
 		if _overlay != null:
 			_overlay.toast("%s exported" % label, "check", Kit.SUCCESS)
@@ -4708,7 +4711,7 @@ func _default_glb_path(fmt: String = "glb") -> String:
 		int(now.get("year", 0)), int(now.get("month", 1)), int(now.get("day", 1)),
 		int(now.get("hour", 0)), int(now.get("minute", 0)), int(now.get("second", 0)),
 	]
-	return "user://exports/Kinema_%s_%s.%s" % [_glb_project_slug(), stamp, ext]
+	return "user://exports/Prodot_%s_%s.%s" % [_glb_project_slug(), stamp, ext]
 
 
 func _glb_project_slug() -> String:
@@ -4783,10 +4786,12 @@ func _export_png_sequence(options: Dictionary) -> void:
 		_export_failed("The ZIP archive could not be written.")
 		return
 	_clean_dir(frames_dir)
+	var pub_res: Dictionary = RenderExport.publish_file(output, "zip", true)
+	var reported_output := str(pub_res.get("path", output))
 	var duration: float = float(options.get("end", doc.sequence_duration())) - float(options.get("start", 0.0))
 	if _media_export != null:
 		_media_export.set_progress("done")
-		_media_export.set_result(output, _file_size(output), duration, "%d PNG frames" % int(result.get("frame_count", 0)))
+		_media_export.set_result(reported_output, _file_size(output) if FileAccess.file_exists(output) else 0, duration, "%d PNG frames" % int(result.get("frame_count", 0)))
 	_overlay.toast("PNG sequence exported", "check", Kit.SUCCESS)
 
 func _export_gif(options: Dictionary) -> void:
@@ -4847,10 +4852,13 @@ func _export_gif(options: Dictionary) -> void:
 	if not _write_gif_file(output, bytes):
 		_export_failed("The GIF file could not be written.")
 		return
+	var gif_size := _file_size(output)
+	var pub_res: Dictionary = RenderExport.publish_file(output, "gif", true)
+	var reported_output := str(pub_res.get("path", output))
 	var duration: float = float(frame_options["end"]) - float(frame_options["start"])
 	if _media_export != null:
 		_media_export.set_progress("done")
-		_media_export.set_result(output, _file_size(output), duration, "%d GIF frames" % frames.size())
+		_media_export.set_result(reported_output, gif_size, duration, "%d GIF frames" % frames.size())
 	_overlay.toast("GIF exported", "check", Kit.SUCCESS)
 
 ## Pure builders for the MP4 path, so the options the renderer and the Java
@@ -4952,10 +4960,13 @@ func _export_mp4(options: Dictionary) -> void:
 	if not bool(verified.get("ok", false)):
 		_export_failed(str(verified.get("error", "The MP4 file could not be verified.")))
 		return
+	var mp4_size := _file_size(resolved_output)
+	var pub_res: Dictionary = RenderExport.publish_file(resolved_output, "mp4", true)
+	var reported_output := str(pub_res.get("path", resolved_output))
 	var duration: float = float(frame_options["end"]) - float(frame_options["start"])
 	if _media_export != null:
 		_media_export.set_progress("done")
-		_media_export.set_result(resolved_output, _file_size(resolved_output), duration, "%d audio tracks" % audio.size() if not audio.is_empty() else "no audio")
+		_media_export.set_result(reported_output, mp4_size, duration, "%d audio tracks" % audio.size() if not audio.is_empty() else "no audio")
 	_overlay.toast("MP4 exported", "check", Kit.SUCCESS)
 
 func _export_camera(options: Dictionary) -> void:
@@ -4976,9 +4987,12 @@ func _export_camera(options: Dictionary) -> void:
 	if not bool(result.get("ok", false)):
 		_export_failed(str(result.get("error", "The camera export failed.")))
 		return
+	var cam_size := _file_size(output)
+	var pub_res: Dictionary = RenderExport.publish_file(output, "json", true)
+	var reported_output := str(pub_res.get("path", output))
 	if _media_export != null:
 		_media_export.set_progress("done")
-		_media_export.set_result(output, _file_size(output), duration, "camera track")
+		_media_export.set_result(reported_output, cam_size, duration, "camera track")
 	_overlay.toast("Camera track exported", "check", Kit.SUCCESS)
 
 func _write_gif_file(path: String, bytes: PackedByteArray) -> bool:
@@ -5007,7 +5021,7 @@ func _clean_dir(path: String) -> void:
 	if dir == null:
 		# The timeout and failure paths depend on this cleanup, so a silent
 		# no-op would leave a frames directory behind with no diagnostic.
-		push_warning("Kinema: could not open %s to clean it; frames may remain." % path)
+		push_warning("Prodot Studio: could not open %s to clean it; frames may remain." % path)
 		return
 	dir.list_dir_begin()
 	var name := dir.get_next()
@@ -5138,29 +5152,10 @@ func _enter_render_mode() -> void:
 		return
 	if _look_through:
 		_exit_look_through()
-	if _overlay != null and _overlay.has_modal():
-		_overlay.close_modal()
-	# Render preview runs the clip clock. Stop a sequence first so its stop
-	# handler restores the clip playhead before we save it.
-	if doc.is_sequence_playing():
-		doc.pause_sequence()
 	_render_mode = true
-	_render_saved_time = doc.current_time
-	_render_was_playing = doc.is_playing
-	_capture_render_chrome()
-	if _perf_overlay != null:
-		_perf_overlay.visible = false
-	if _overlay != null:
-		_overlay.clear_toast()
-	_set_render_chrome_hidden()
 	_view.set_render_mode(true)
 	if _render_hud != null:
-		_render_hud.visible = true
-	# A render starts at the first frame. The prior playhead is restored when
-	# the user returns to editing, so the review never loses their place.
-	doc.seek(0.0, true)
-	doc.play()
-	_sync_render_hud()
+		_render_hud.visible = false
 	_sync_context_state()
 
 
@@ -5168,21 +5163,10 @@ func _exit_render_mode() -> void:
 	if not _render_mode:
 		return
 	_render_mode = false
-	if doc != null:
-		doc.pause()
-		doc.seek(_render_saved_time, true)
-		# The restore is silent, so the sequence snapshot must be told about it
-		# here; otherwise a later sequence stop rewinds to a stale clip time.
-		_clip_time_before_sequence = float(doc.current_time)
-		if _render_was_playing:
-			doc.play()
 	if _view != null:
 		_view.set_render_mode(false)
 	if _render_hud != null:
 		_render_hud.visible = false
-	_restore_render_chrome()
-	_apply_shell()
-	_sync_render_hud()
 	_sync_context_state()
 
 
@@ -5359,13 +5343,14 @@ func _save_still_internal(image: Image = null) -> String:
 	_pending_still = null
 	if image == null:
 		return ""
-	var dir := "user://renders"
+	var dir := RenderExport.writable_output_root()
 	DirAccess.make_dir_recursive_absolute(dir)
 	var path := RenderExport.still_path(dir, _still_base_name())
 	if image.save_png(path) == OK:
-		_last_render_path = path
-		_overlay.toast("Still saved in app storage", "image", Kit.SUCCESS)
-		return path
+		var pub_res: Dictionary = RenderExport.publish_file(path, "png", true)
+		_last_render_path = str(pub_res.get("path", path))
+		_overlay.toast("Still saved to " + _last_render_path.get_base_dir() if bool(pub_res.get("published", false)) else "Still saved in app storage", "image", Kit.SUCCESS)
+		return _last_render_path
 	_overlay.toast("The still could not be written", "triangle-alert", Kit.DANGER)
 	return ""
 
@@ -5381,7 +5366,7 @@ func _still_base_name() -> String:
 		elif ch == " " or ch == "-" or ch == "_":
 			base += "-"
 	if base == "":
-		base = "kinema"
+		base = "prodot"
 	if base.length() > 36:
 		base = base.substr(0, 36)
 	return "%s-%d-%d" % [base, int(Time.get_unix_time_from_system()), Time.get_ticks_msec() % 1000]
@@ -5516,8 +5501,11 @@ func _keep_zip_internal() -> void:
 		return
 	var path := _pending_zip
 	_pending_zip = ""
-	_set_render_progress(1.0, "Sequence kept in app storage: " + path)
-	_overlay.toast("Sequence saved in app storage", "film", Kit.SUCCESS)
+	var pub_res: Dictionary = RenderExport.publish_file(path, "zip", true)
+	var final_path := str(pub_res.get("path", path))
+	_last_render_path = final_path
+	_set_render_progress(1.0, ("Sequence exported to: " if bool(pub_res.get("published", false)) else "Sequence kept in app storage: ") + final_path)
+	_overlay.toast("Sequence saved" if bool(pub_res.get("published", false)) else "Sequence saved in app storage", "film", Kit.SUCCESS)
 
 # -------------------------------------------------------------------------
 # Project menu and settings
@@ -5540,7 +5528,7 @@ func _open_project_menu(anchor: Control) -> void:
 		_project_menu.add_action("redo", "Redo", "redo-2",
 			doc.can_redo(), "Nothing to redo.")
 		_project_menu.add_separator()
-	_project_menu.add_action("physics", "Physics simulation", "gauge")
+	_project_menu.add_action("physics", "Physics simulation", "orbit")
 	_project_menu.add_action("rig", "Rigging & poses", "bone")
 	_project_menu.add_action("render_preview",
 		"Exit live preview" if _render_mode else "Live render preview", "clapperboard")
@@ -5560,9 +5548,10 @@ func _open_project_menu(anchor: Control) -> void:
 	_project_menu.add_action("reset_layout", "Reset layout", "rotate-ccw")
 	_project_menu.add_separator()
 	_project_menu.add_action("shortcuts", "Gesture guide and shortcuts", "keyboard")
-	_project_menu.add_action("about", "About Kinema", "info")
+	_project_menu.add_action("about", "About Prodot Studio", "info")
 	_project_menu.add_separator()
 	_project_menu.add_action("close", "Close project", "x")
+	_project_menu.add_credit("dangvietanh0", "https://github.com/dangvietanh0/")
 
 
 func _on_project_menu_row(id: String) -> void:
@@ -6353,7 +6342,7 @@ func _pick_import_material() -> void:
 			"*.gdshader, *.gdshaderinc, *.shader, *.tres, *.res;Godot Shaders & Resources",
 			"*.blend;Blender Scene Materials (.blend)",
 			"*.glsl, *.frag;GLSL / Shadertoy Fragment Shaders",
-			"*.glb, *.gltf, *.mtlx, *.kmat, *.json;Standard PBR Materials (glTF, MaterialX, Kinema)",
+			"*.glb, *.gltf, *.mtlx, *.kmat, *.json;Standard PBR Materials (glTF, MaterialX, Prodot Studio)",
 		])
 		var err := DisplayServer.file_dialog_show(
 			"Import Shader or Material", "", "", false,
@@ -6414,7 +6403,7 @@ func _pick_export_material(material_id: String) -> void:
 			"*.glb;glTF Binary Material Sphere",
 			"*.gltf;glTF JSON Material Sphere",
 			"*.mtlx;MaterialX Standard Surface",
-			"*.kmat;Kinema Node Graph Material",
+			"*.kmat;Prodot Studio Node Graph Material",
 			"*.gdshader;Godot 4 Spatial Shader",
 		])
 		DisplayServer.file_dialog_show(
@@ -6441,6 +6430,10 @@ func export_material_file(material_id: String, dest_path: String) -> Dictionary:
 	if doc == null or doc.material_system == null:
 		return {"ok": false, "error": "No material library"}
 	var res: Dictionary = MaterialExchangeScript.export_material(doc.material_system, material_id, dest_path)
+	if bool(res.get("ok", false)):
+		var pub_res: Dictionary = RenderExport.publish_file(str(res.get("path", dest_path)), str(res.get("format", "")), false)
+		if bool(pub_res.get("published", false)):
+			res["path"] = str(pub_res.get("path", dest_path))
 	if _overlay != null:
 		if bool(res.get("ok", false)):
 			_overlay.toast("Material exported (%s)" % str(res.get("format", "")).to_upper(), "check", Kit.SUCCESS)
@@ -6667,7 +6660,7 @@ func _show_help() -> void:
 	body.add_child(_help_row("1 – 4", "Select, move, rotate, scale"))
 	body.add_child(_help_row("Ctrl + Z / Shift + Z", "Undo / redo"))
 	body.add_child(_help_row("Ctrl + S", "Save project"))
-	_overlay.show_modal("Gesture guide", "Kinema is built for touch, not for a mouse.", body, [
+	_overlay.show_modal("Gesture guide", "Prodot Studio is built for touch, not for a mouse.", body, [
 		{"text": "Close", "primary": true},
 	])
 
@@ -6688,7 +6681,7 @@ func _help_row(key: String, description: String) -> Control:
 func _show_about() -> void:
 	var body := VBoxContainer.new()
 	body.add_theme_constant_override("separation", 10)
-	var intro := Kit.label("Kinema Studio is a local-first 3D animation workspace for touch screens. It uses the Godot renderer, animation system and scene runtime as its foundation.", 11, Kit.TEXT_MUTED)
+	var intro := Kit.label("Prodot Studio is a local-first 3D animation workspace for touch screens. It uses the Godot renderer, animation system and scene runtime as its foundation.", 11, Kit.TEXT_MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(intro)
 	body.add_child(Kit.vsep())
@@ -6696,6 +6689,8 @@ func _show_about() -> void:
 	body.add_child(_info_row("Engine", _engine_version()))
 	body.add_child(_info_row("Renderer", Gfx.display_name()))
 	body.add_child(_info_row("Project", doc.title if doc != null else "Untitled"))
+	body.add_child(_info_row("Credit", "dangvietanh0"))
+	body.add_child(_info_row("Git", "https://github.com/dangvietanh0/"))
 	body.add_child(Kit.vsep())
 	var note := Kit.label("Projects and imported models stay in on-device app storage. Stills are real PNG captures at the selected size and MSAA. Sequences are real PNG frames packaged as a ZIP; MP4 encoding is not included.", 9, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6706,7 +6701,7 @@ func _show_about() -> void:
 	var licenses := Kit.label("Engine: Godot (MIT). Fonts: IBM Plex Sans and IBM Plex Mono (SIL OFL). Icons: Lucide (ISC). Full notices are bundled with this build.", 9, Kit.TEXT_DIM)
 	licenses.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(licenses)
-	_overlay.show_modal("About Kinema", "A quiet tool for motion.", body, [
+	_overlay.show_modal("About Prodot Studio", "A quiet tool for motion.", body, [
 		{"text": "Close", "primary": true},
 	])
 

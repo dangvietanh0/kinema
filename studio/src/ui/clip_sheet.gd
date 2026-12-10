@@ -264,8 +264,10 @@ func _on_loop_toggled(enabled: bool) -> void:
 		return
 	if doc.has_method("begin_edit"):
 		doc.begin_edit("Clip loop")
-	doc.animation_system.set_clip_loop(doc.animation_system.active_clip_id(), enabled)
-	doc.set_loop(enabled)
+	var clip_id: String = doc.animation_system.active_clip_id()
+	doc.animation_system.set_clip_loop(clip_id, enabled)
+	if clip_id == doc.active_clip_id():
+		doc.set_loop(enabled)
 	if doc.has_method("end_edit"):
 		doc.end_edit()
 	changed.emit()

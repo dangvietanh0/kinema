@@ -719,6 +719,7 @@ func _test_android_backend() -> void:
 		],
 	})
 	_check(int(manifest.get("frameCount", 0)) == 144, "manifest frame count is range x fps")
+	_check(is_equal_approx(float(manifest.get("start", -1.0)), 0.0), "manifest carries range start")
 	_check(str(manifest.get("framePattern", "")) == "frame_%04d.png", "manifest keeps the frame pattern")
 	_check(Array(manifest.get("audio", [])).size() == 2, "manifest keeps both audio entries")
 	var audio_entry: Dictionary = Array(manifest.get("audio", []))[0]
@@ -730,10 +731,10 @@ func _test_android_backend() -> void:
 	_check(JSON.parse_string(json) is Dictionary, "manifest JSON parses")
 	var relative: Dictionary = backend.build_manifest({
 		"width": 1280, "height": 720, "fps": 24, "start": 0.0, "end": 1.0,
-		"frame_dir": "/tmp/frames", "project_dir": "/tmp/kinema_project",
+		"frame_dir": "/tmp/frames", "project_dir": "/tmp/prodot_project",
 		"audio": [{"file": "audio/step.wav"}],
 	})
-	_check(str(Array(relative.get("audio", []))[0].get("path", "")) == "/tmp/kinema_project/audio/step.wav", "manifest resolves relative audio paths against the project")
+	_check(str(Array(relative.get("audio", []))[0].get("path", "")) == "/tmp/prodot_project/audio/step.wav", "manifest resolves relative audio paths against the project")
 
 	_check(AndroidVideo.encode_timeout_seconds(0) >= 300.0, "MP4 poll timeout keeps a 300 s floor")
 	_check(is_equal_approx(AndroidVideo.encode_timeout_seconds(120), 300.0), "a short encode still gets the 300 s floor")
@@ -756,9 +757,9 @@ func _test_android_backend() -> void:
 	var stage := FileAccess.get_file_as_string(root.path_join("scripts/stage-android.sh"))
 	_check(stage.contains("studio/android/app/java"), "stage script copies the Java media sources")
 	_check(stage.contains("src/main/java"), "stage script targets the Android app java folder")
-	var java_dir := root.path_join("studio/android/app/java/studio/kinema/media")
-	var encoder_source := FileAccess.get_file_as_string(java_dir.path_join("KinemaVideoEncoder.java"))
-	var frames_source := FileAccess.get_file_as_string(java_dir.path_join("KinemaVideoFrames.java"))
+	var java_dir := root.path_join("studio/android/app/java/studio/prodot/media")
+	var encoder_source := FileAccess.get_file_as_string(java_dir.path_join("ProdotVideoEncoder.java"))
+	var frames_source := FileAccess.get_file_as_string(java_dir.path_join("ProdotVideoFrames.java"))
 	for method in [
 		"public static void encode(",
 		"public static int progress()",
@@ -768,16 +769,19 @@ func _test_android_backend() -> void:
 		"public static String capabilities()",
 		"public static String probe(",
 	]:
-		_check(encoder_source.contains(method), "KinemaVideoEncoder declares " + method)
-	_check(frames_source.contains("public static String extract("), "KinemaVideoFrames declares extract")
-	_check(frames_source.contains("MediaMetadataRetriever"), "KinemaVideoFrames uses MediaMetadataRetriever")
-	_check(frames_source.contains("reference.json"), "KinemaVideoFrames writes reference.json")
-	_check(frames_source.contains("OPTION_CLOSEST)"), "KinemaVideoFrames requests the closest frame, not only sync frames")
-	_check(encoder_source.contains("colorFormats"), "KinemaVideoEncoder inspects codec color formats")
-	_check(encoder_source.contains("COLOR_FormatYUV420SemiPlanar"), "KinemaVideoEncoder supports NV12/SemiPlanar")
-	_check(encoder_source.contains("fillNV12"), "KinemaVideoEncoder converts I420 to NV12 when needed")
-	_check(encoder_source.contains("getSupportedSampleRates"), "KinemaVideoEncoder reads AAC sample rates from codec capabilities")
-	_check(encoder_source.contains("idle"), "KinemaVideoEncoder bounds the end-of-stream drain")
+		_check(encoder_source.contains(method), "ProdotVideoEncoder declares " + method)
+	_check(frames_source.contains("public static String extract("), "ProdotVideoFrames declares extract")
+	_check(frames_source.contains("MediaMetadataRetriever"), "ProdotVideoFrames uses MediaMetadataRetriever")
+	_check(frames_source.contains("reference.json"), "ProdotVideoFrames writes reference.json")
+	_check(frames_source.contains("OPTION_CLOSEST)"), "ProdotVideoFrames requests the closest frame, not only sync frames")
+	_check(encoder_source.contains("colorFormats"), "ProdotVideoEncoder inspects codec color formats")
+	_check(encoder_source.contains("COLOR_FormatYUV420SemiPlanar"), "ProdotVideoEncoder supports NV12/SemiPlanar")
+	_check(encoder_source.contains("fillNV12"), "ProdotVideoEncoder converts I420 to NV12 when needed")
+	_check(encoder_source.contains("getSupportedSampleRates"), "ProdotVideoEncoder reads AAC sample rates from codec capabilities")
+	_check(encoder_source.contains("idle"), "ProdotVideoEncoder bounds the end-of-stream drain")
+	_check(encoder_source.contains("clampPcm(") and not encoder_source.contains("clamp(mix["), "ProdotVideoEncoder clamps 16-bit PCM audio without 8-bit byte truncation")
+	_check(encoder_source.contains("audio/raw") and encoder_source.contains("decodeWavDirect("), "ProdotVideoEncoder handles raw WAV PCM without MediaCodec raw decoder failures")
+	_check(encoder_source.contains("normalizeSampleTimestamps("), "ProdotVideoEncoder normalizes muxer sample timestamps")
 	_check(encoder_source.contains("if (!RUNNING.compareAndSet(false, true)) {\n            return;"), "a second encode does not corrupt the running encode state")
 
 
@@ -1050,12 +1054,12 @@ func _test_mp4_backend_contract() -> void:
 	# 8. Static Java regression guards. The Java path is never compiled or run
 	# on Linux; these only catch accidental removal of the contract.
 	var root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
-	var java_source := FileAccess.get_file_as_string(root.path_join("studio/android/app/java/studio/kinema/media/KinemaVideoEncoder.java"))
+	var java_source := FileAccess.get_file_as_string(root.path_join("studio/android/app/java/studio/prodot/media/ProdotVideoEncoder.java"))
 	for needle in ["MediaFormat.KEY_PROFILE", "MediaFormat.KEY_LEVEL", "MediaFormat.KEY_BITRATE_MODE",
 			"BITRATE_MODE_VBR", "AVCProfileHigh", "audioBitrate", "retry once"]:
-		_check(java_source.contains(needle), "KinemaVideoEncoder keeps " + needle)
-	_check(java_source.contains("supportsVbr("), "KinemaVideoEncoder gates VBR on the advertised bitrate modes")
-	_check(java_source.contains("MediaFormat.KEY_I_FRAME_INTERVAL, 1"), "KinemaVideoEncoder keeps a one second I-frame interval")
+		_check(java_source.contains(needle), "ProdotVideoEncoder keeps " + needle)
+	_check(java_source.contains("supportsVbr("), "ProdotVideoEncoder gates VBR on the advertised bitrate modes")
+	_check(java_source.contains("MediaFormat.KEY_I_FRAME_INTERVAL, 1"), "ProdotVideoEncoder keeps a one second I-frame interval")
 
 
 # -------------------------------------------------------------------------
@@ -1189,6 +1193,7 @@ func _test_ui() -> void:
 	_check(export_sheet.progress_text("encoding", 0, 0) == "Encoding video", "export progress shows the encoding phase")
 	_check(export_sheet.progress_text("verifying", 0, 0) == "Verifying", "export progress shows the verifying phase")
 	_check(export_sheet.format_ids() == ["png", "gif", "mp4", "camera"], "export sheet offers PNG, GIF, MP4 and a camera track")
+	_check(str(export_sheet.build_options().get("output_path", "")).contains("prodot_export"), "default export filename uses prodot_export")
 	var bare_export = MediaExportSheet.new()
 	bare_export.setup(null, null)
 	add_child(bare_export)

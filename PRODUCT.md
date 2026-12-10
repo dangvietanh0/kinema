@@ -12,7 +12,7 @@ Mobile and tablet 3D creators and animators using Android touchscreens (phones i
 
 ## Product Purpose
 
-Kinema Studio is a local, touch-first 3D creation, animation, physics simulation, and rendering studio built on Godot 4.7.2. Success means the 3D viewport commands 85–95% of the screen by default, tools adapt dynamically to the active task while keeping core gizmo/transform controls accessible, and secondary panels open and close cleanly on demand instead of crowding the canvas.
+Prodot Studio is a local, touch-first 3D creation, animation, physics simulation, and rendering studio built on Godot 4.7.2. Success means the 3D viewport commands 85–95% of the screen by default, tools adapt dynamically to the active task while keeping core gizmo/transform controls accessible, and secondary panels open and close cleanly on demand instead of crowding the canvas.
 
 ## Positioning
 
@@ -34,7 +34,7 @@ A pocket-sized 3D production studio combining Godot Forward+ rendering, keyframe
 
 ## Brand Commitments
 
-- Name: Kinema Studio.
+- Name: Prodot Studio (launcher label: ProdotST).
 - Visual tone: pure-black / near-black OLED-friendly monochrome chrome (`#000000` stage/BG, `#060606`–`#121212` surface ladder), restrained luminance hierarchy, semantic desaturated axis colors (`X/Y/Z`), single red `DANGER` token, IBM Plex Sans + IBM Plex Mono typography.
 
 ## Evidence on Hand

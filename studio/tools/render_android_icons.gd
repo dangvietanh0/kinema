@@ -20,6 +20,7 @@ const ADAPTIVE_SIZES := {
 	"mipmap-xxxhdpi": 432,
 }
 
+
 func _initialize() -> void:
 	var failures := 0
 	var icon := _svg("icon.svg")
@@ -27,7 +28,7 @@ func _initialize() -> void:
 	var monochrome := _svg("monochrome.svg")
 	var splash := _svg("splash.svg")
 	if icon == "" or foreground == "" or monochrome == "" or splash == "":
-		printerr("Kinema: icon SVG sources are missing.")
+		printerr("Prodot Studio: icon SVG sources are missing.")
 		quit(1)
 		return
 
@@ -36,14 +37,18 @@ func _initialize() -> void:
 	for dir in ADAPTIVE_SIZES:
 		failures += _render(foreground, RES_DIR + dir + "/icon_foreground.png", int(ADAPTIVE_SIZES[dir]))
 		failures += _render(monochrome, RES_DIR + dir + "/icon_monochrome.png", int(ADAPTIVE_SIZES[dir]))
-	failures += _render(splash, RES_DIR + "drawable-nodpi/kinema_splash.png", 1152)
+	failures += _render_splash(splash, RES_DIR + "drawable-nodpi/prodot_splash.png", 1152)
+	var old_splash := RES_DIR + "drawable-nodpi/kinema_splash.png"
+	if FileAccess.file_exists(old_splash):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(old_splash))
 
 	if failures == 0:
-		print("Kinema: Android icons rendered.")
+		print("Prodot Studio: Android icons rendered.")
 		quit(0)
 	else:
-		printerr("Kinema: %d icon(s) failed to render." % failures)
+		printerr("Prodot Studio: %d icon(s) failed to render." % failures)
 		quit(1)
+
 
 func _svg(file_name: String) -> String:
 	var path := ICON_DIR + file_name
@@ -54,16 +59,49 @@ func _svg(file_name: String) -> String:
 		return ""
 	return file.get_as_text()
 
+
 func _render(svg: String, path: String, target_size: int) -> int:
 	var image := Image.new()
-	var err := image.load_svg_from_string(svg, 8.0)
+	var err := image.load_svg_from_string(svg, 1.0)
 	if err != OK:
-		printerr("Kinema: could not rasterize %s." % path)
+		printerr("Prodot Studio: could not rasterize %s." % path)
 		return 1
-	image.resize(target_size, target_size, Image.INTERPOLATE_LANCZOS)
+	if image.get_width() < target_size or image.get_height() < target_size:
+		var scale := ceilf(float(target_size) / float(maxi(1, mini(image.get_width(), image.get_height()))))
+		err = image.load_svg_from_string(svg, maxf(1.0, scale))
+		if err != OK:
+			printerr("Prodot Studio: could not rasterize %s." % path)
+			return 1
+	if image.get_width() != target_size or image.get_height() != target_size:
+		image.resize(target_size, target_size, Image.INTERPOLATE_LANCZOS)
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	err = image.save_png(path)
 	if err != OK:
-		printerr("Kinema: could not write %s (error %d)." % [path, err])
+		printerr("Prodot Studio: could not write %s (error %d)." % [path, err])
+		return 1
+	return 0
+
+
+func _render_splash(svg: String, path: String, target_size: int) -> int:
+	var image := Image.new()
+	var err := image.load_svg_from_string(svg, 1.0)
+	if err != OK:
+		printerr("Prodot Studio: could not rasterize %s." % path)
+		return 1
+	# Preserve aspect ratio when the source splash SVG is portrait (e.g. 1284x2778):
+	# center-crop a square around the logo before resizing to Android's square splash slot.
+	var w := image.get_width()
+	var h := image.get_height()
+	if w != h:
+		var side := mini(w, h)
+		var x := int((w - side) / 2)
+		var y := int((h - side) / 2)
+		image = image.get_region(Rect2i(x, y, side, side))
+	if image.get_width() != target_size or image.get_height() != target_size:
+		image.resize(target_size, target_size, Image.INTERPOLATE_LANCZOS)
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	err = image.save_png(path)
+	if err != OK:
+		printerr("Prodot Studio: could not write %s (error %d)." % [path, err])
 		return 1
 	return 0

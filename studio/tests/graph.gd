@@ -52,6 +52,7 @@ func _ready() -> void:
 	await _test_graph_picker_docked()
 	await _test_graph_picker_restores_overlay()
 	await _test_graph_narrow_overlay()
+	await _test_loop_motion_graph()
 	_finish()
 
 
@@ -1965,3 +1966,60 @@ func _test_graph_narrow_overlay() -> void:
 		"Back closes the graph overlay before leaving the workspace")
 	main.queue_free()
 	await get_tree().process_frame
+
+
+func _test_loop_motion_graph() -> void:
+	print("GRAPH STEP: loop animation preserves motion graph easing")
+	var doc := await _new_doc("Loop Motion Graph")
+	var obj: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_selection(obj)
+	doc.set_duration(4.0)
+	doc.seek(0.0)
+	doc.set_object_transform(obj, Vector3.ZERO, Quaternion.IDENTITY, Vector3.ONE, false)
+	doc.insert_channel_key("position")
+	doc.seek(1.0)
+	doc.set_object_transform(obj, Vector3(10.0, 0.0, 0.0), Quaternion.IDENTITY, Vector3.ONE, false)
+	doc.insert_channel_key("position")
+	# Steep ease-in cubic curve: at u=0.5, x is much smaller than linear 5.0.
+	var res: Dictionary = doc.bake_cubic_segment(obj, "position", 0.0, 1.0, 0.85, 0.0, 1.0, 0.15)
+	_check(bool(res.get("ok", false)), "cubic curve segment applies cleanly")
+	var base_mid: Vector3 = doc.sample_channel(obj, "position", 0.5)
+	_check(base_mid.x < 2.0, "base cubic curve at t=0.5 is curved (x=%.3f < 2.0)" % base_mid.x)
+
+	# 1. Per-object repeat loop must evaluate Motion Graph at t=1.5 (cycle 2 u=0.5) and t=2.5 (cycle 3 u=0.5).
+	_check(doc.has_method("set_object_anim_loop"), "Document has set_object_anim_loop")
+	if doc.has_method("set_object_anim_loop"):
+		doc.call("set_object_anim_loop", obj, "repeat")
+		doc.seek(1.5)
+		await get_tree().process_frame
+		var node: Node3D = doc.nodes.get(obj)
+		_check(node != null and absf(node.position.x - base_mid.x) < 0.05,
+			"object repeat loop at t=1.5 honors Motion Graph curve (got %.3f, expected %.3f)" % [node.position.x if node else -1.0, base_mid.x])
+		doc.seek(2.5)
+		await get_tree().process_frame
+		_check(node != null and absf(node.position.x - base_mid.x) < 0.05,
+			"object repeat loop at t=2.5 honors Motion Graph curve (got %.3f, expected %.3f)" % [node.position.x if node else -1.0, base_mid.x])
+
+	# 2. Live AnimationPlayer playback wrapping past clip end + strip repeat must keep Motion Graph curves.
+	var sys = doc.animation_system
+	var strip_id: String = str(sys.layers()[0].get("strips", [])[0].get("id", ""))
+	sys.update_strip(strip_id, {"repeat": 2.0})
+	doc.seek_sequence(1.5)
+	await get_tree().process_frame
+	var seq_node: Node3D = doc.nodes.get(obj)
+	_check(seq_node != null and absf(seq_node.position.x - base_mid.x) < 0.05,
+		"repeated NLA strip at t=1.5 honors Motion Graph curve (got %.3f, expected %.3f)" % [seq_node.position.x if seq_node else -1.0, base_mid.x])
+
+	# 3. Live clip playback (`doc.play()`) with `doc.loop = true` evaluates Motion Graph on frame advances.
+	doc.set_duration(1.0)
+	doc.set_loop(true)
+	doc.seek(0.45)
+	doc.play()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var play_expected: Vector3 = doc.sample_channel(obj, "position", doc.current_time)
+	var play_node: Node3D = doc.nodes.get(obj)
+	_check(play_node != null and absf(play_node.position.x - play_expected.x) < 0.05,
+		"live looped play() matches Motion Graph curve at t=%.3f" % doc.current_time)
+	doc.pause()
+	doc.queue_free()

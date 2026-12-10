@@ -13,6 +13,7 @@ signal close_requested
 const AndroidVideo = preload("res://src/core/android_video.gd")
 const CameraExport = preload("res://src/core/camera_export.gd")
 const GifEncoder = preload("res://src/core/gif_encoder.gd")
+const RenderExport = preload("res://src/core/render_export.gd")
 
 const FORMATS := ["png", "gif", "mp4", "camera"]
 const CAMERA_REASON := "Add a scene camera to export a camera track."
@@ -701,7 +702,8 @@ func _labeled_option(label_text: String, option: OptionButton) -> HBoxContainer:
 
 
 func _default_output_path() -> String:
-	return "user://exports/kinema_export." + _extension_for(_format)
+	var root: String = RenderExport.writable_output_root() if OS.get_name() == "Android" else "user://exports"
+	return root.path_join("prodot_export." + _extension_for(_format))
 
 
 func _extension_for(format: String) -> String:

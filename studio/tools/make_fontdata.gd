@@ -1,5 +1,5 @@
 extends SceneTree
-## Regenerates the binary FontFile resources used by the Kinema Basalt preset.
+## Regenerates the binary FontFile resources used by the Prodot Studio Basalt preset.
 ## Run from the project root:
 ##   godot --headless --path studio --script res://tools/make_fontdata.gd
 ## `.fontdata` loads without an editor import pass, so a reimport cannot
@@ -21,8 +21,8 @@ func _initialize() -> void:
 		if err == OK:
 			err = ResourceSaver.save(font, target)
 		if err != OK:
-			printerr("Kinema: could not build %s (error %d)." % [target, err])
+			printerr("Prodot Studio: could not build %s (error %d)." % [target, err])
 			quit(1)
 			return
-		print("Kinema: wrote ", target)
+		print("Prodot Studio: wrote ", target)
 	quit()

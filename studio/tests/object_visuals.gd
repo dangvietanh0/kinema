@@ -225,10 +225,35 @@ func _test_editing_markers() -> void:
 			_check(marker.visible, "the 3D marker for %s is visible in the editing view" % id)
 	_view.set_render_mode(true)
 	await get_tree().process_frame
-	_check(_doc.markers_hidden == true, "render mode hides the document markers")
+	_check(_doc.markers_hidden == false, "interactive real-time render keeps document markers visible")
+	_check(_view.has_method("preview_lighting_active") and not bool(_view.call("preview_lighting_active")),
+		"real-time render disables lightweight preview lighting")
+	var dir_light_on := _doc.nodes[_light_id].get_node_or_null("Light") as Light3D
+	_check(dir_light_on != null and dir_light_on.visible and dir_light_on.light_cull_mask != 0,
+		"real-time render enables document Light3D illumination")
 	_view.set_render_mode(false)
 	await get_tree().process_frame
-	_check(_doc.markers_hidden == false, "leaving render mode restores the editing marker state")
+	_check(_doc.markers_hidden == false, "leaving real-time render preserves editing marker state")
+	_check(_view.has_method("preview_lighting_active") and bool(_view.call("preview_lighting_active")),
+		"preview mode enables lightweight preview lighting")
+	var dir_light_off := _doc.nodes[_light_id].get_node_or_null("Light") as Light3D
+	_check(dir_light_off != null and dir_light_off.light_cull_mask == 0 and not dir_light_off.shadow_enabled,
+		"preview mode disables document Light3D illumination and shadows")
+	_check(_view._viewport.positional_shadow_atlas_size == 0,
+		"preview mode disables positional shadow atlas")
+	var penv: Environment = _view._env_node.environment
+	_check(not penv.ssao_enabled and not penv.ssil_enabled and not penv.ssr_enabled and not penv.sdfgi_enabled and not penv.glow_enabled and not penv.volumetric_fog_enabled and not penv.fog_enabled,
+		"preview mode disables heavy environment post-processing effects")
+	# Toggling light_shadow while in Preview must take effect on entering Real-Time Render.
+	_doc.set_light_property(_light_id, "light_shadow", false)
+	await get_tree().process_frame
+	_view.set_render_mode(true)
+	await get_tree().process_frame
+	_check(not dir_light_on.shadow_enabled,
+		"light_shadow=false edited during preview applies when entering real-time render")
+	_view.set_render_mode(false)
+	_doc.set_light_property(_light_id, "light_shadow", true)
+	await get_tree().process_frame
 
 
 # -------------------------------------------------------------------------

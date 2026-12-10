@@ -1,7 +1,7 @@
 extends RefCounted
 ## Audio file loading, import and waveform inspection.
 ##
-## Kinema copies imported audio into `<project>/audio/` so a project folder is
+## Prodot Studio copies imported audio into `<project>/audio/` so a project folder is
 ## self-contained. WAV files also get a peak cache for the timeline lane; OGG
 ## and MP3 are playable but deliberately report "waveform unavailable" instead
 ## of drawing a decorative fake waveform.

@@ -89,6 +89,11 @@ var gi_bounce := 0.55
 var gi_cascades := 4
 var scale_3d := 1.0
 var max_fps := 60
+var gi_half_res := true
+var ssao_half_res := true
+var shadow_16bit := true
+var occlusion_culling := true
+var lod_bias := 1.2
 # Draft quality keeps the editor responsive while the camera, gizmo or
 # playback is moving. It is a preference, not a preset value: turning it off
 # should not mark the graphics preset as custom.
@@ -632,9 +637,10 @@ func apply_globals() -> void:
 	var profile := safe_forward_plus_profile()
 	var quality := int(profile["shadow_quality"])
 	Engine.max_fps = int(profile["max_fps"])
+	RenderingServer.gi_set_use_half_resolution(gi_half_res)
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
-	RenderingServer.directional_shadow_atlas_set_size(SHADOW_ATLAS[clampi(quality, 0, 3)], false)
+	RenderingServer.directional_shadow_atlas_set_size(SHADOW_ATLAS[clampi(quality, 0, 3)], shadow_16bit)
 
 func apply_viewport(viewport: Viewport) -> void:
 	if viewport == null:
@@ -643,7 +649,7 @@ func apply_viewport(viewport: Viewport) -> void:
 	var quality := clampi(int(profile["shadow_quality"]), 0, 3)
 	var scale := clampf(float(profile["scale_3d"]), 0.5, 1.0)
 	var msaa_idx := clampi(int(profile["msaa"]), 0, 3)
-	viewport.use_occlusion_culling = true
+	viewport.use_occlusion_culling = occlusion_culling
 	viewport.use_debanding = true
 	viewport.msaa_3d = MSAA_MODES[msaa_idx]
 	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (msaa_idx == 0 and preset != "performance") else Viewport.SCREEN_SPACE_AA_DISABLED
@@ -651,7 +657,8 @@ func apply_viewport(viewport: Viewport) -> void:
 	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and is_forward()) else Viewport.SCALING_3D_MODE_BILINEAR
 	viewport.use_taa = bool(profile["taa"]) and is_forward()
 	viewport.positional_shadow_atlas_size = SHADOW_ATLAS[quality]
-	viewport.mesh_lod_threshold = 1.4 if quality <= 1 else (0.85 if quality == 2 else 0.4)
+	var base_lod := 1.4 if quality <= 1 else (0.85 if quality == 2 else 0.4)
+	viewport.mesh_lod_threshold = base_lod * clampf(lod_bias, 0.5, 2.5)
 
 func apply_environment(env: Environment) -> void:
 	if env == null:
@@ -677,7 +684,7 @@ func apply_environment(env: Environment) -> void:
 		# adaptive_target is a 0..1 rate: 1.0 asks for the highest quality the
 		# selected preset can sustain, rather than a frame budget.
 		RenderingServer.environment_set_ssao_quality(
-			clampi(ssao_quality + 1, 1, 4), false, 1.0, 2, 0.0, 0.0
+			clampi(ssao_quality + 1, 1, 4), ssao_half_res, 1.0, 2, 0.0, 0.0
 		)
 	env.ssil_enabled = bool(profile["ssil"]) and forward
 	env.ssil_radius = 4.5
@@ -686,8 +693,8 @@ func apply_environment(env: Environment) -> void:
 	env.sdfgi_use_occlusion = true
 	env.sdfgi_read_sky_light = true
 	env.sdfgi_bounce_feedback = clampf(gi_bounce, 0.0, 1.5)
-	env.sdfgi_cascades = mini(gi_cascades, 3) if mobile_platform else clampi(gi_cascades, 1, 6)
-	env.sdfgi_min_cell_size = 0.30 if mobile_platform else 0.22
+	env.sdfgi_cascades = mini(gi_cascades, 2 if not risk_enabled else 3) if mobile_platform else clampi(gi_cascades, 1, 6)
+	env.sdfgi_min_cell_size = (0.35 if not risk_enabled else 0.30) if mobile_platform else 0.22
 	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
 	env.sdfgi_energy = clampf(gi_energy, 0.0, 3.0)
 	env.sdfgi_normal_bias = 1.1
@@ -783,6 +790,11 @@ func to_dict() -> Dictionary:
 		"gi_cascades": gi_cascades,
 		"scale_3d": scale_3d,
 		"max_fps": max_fps,
+		"gi_half_res": gi_half_res,
+		"ssao_half_res": ssao_half_res,
+		"shadow_16bit": shadow_16bit,
+		"occlusion_culling": occlusion_culling,
+		"lod_bias": lod_bias,
 		"draft_editing": draft_editing,
 		"renderer_preference": renderer_preference,
 		"renderer_pending": renderer_pending,
@@ -843,6 +855,45 @@ func set_draft_editing(enabled: bool) -> void:
 	draft_editing = enabled
 	save_preferences()
 	changed.emit()
+
+
+func render_optimization_profile(preset_override: String = "") -> Dictionary:
+	var mode := preset_override if preset_override in ["fast", "balanced", "full"] else str(Prefs.get_value("render.opt_preset", "balanced"))
+	if mode == "fast":
+		return {
+			"preset": "fast",
+			"shadows": false,
+			"gi": false,
+			"ssao": false,
+			"ssil": false,
+			"ssr": false,
+			"volumetric_fog": false,
+			"msaa_cap": 1,
+			"scale": 0.75,
+		}
+	if mode == "full":
+		return {
+			"preset": "full",
+			"shadows": true,
+			"gi": gi_enabled,
+			"ssao": ssao,
+			"ssil": ssil,
+			"ssr": ssr,
+			"volumetric_fog": volumetric_fog,
+			"msaa_cap": 3,
+			"scale": 1.0,
+		}
+	return {
+		"preset": "balanced",
+		"shadows": bool(Prefs.get_value("render.opt_shadows", true)),
+		"gi": bool(Prefs.get_value("render.opt_gi", false)),
+		"ssao": ssao,
+		"ssil": false,
+		"ssr": false,
+		"volumetric_fog": false,
+		"msaa_cap": 2,
+		"scale": clampf(float(Prefs.get_value("render.opt_scale", 1.0)), 0.5, 1.0),
+	}
 
 const RENDERERS := ["forward_plus", "mobile", "gl_compatibility"]
 

@@ -9,7 +9,7 @@ extends Control
 const DocumentScript = preload("res://src/core/document.gd")
 const MainScript = preload("res://src/app/main.gd")
 
-const NEWER_FORMAT := "This project was made with a newer version of Kinema."
+const NEWER_FORMAT := "This project was made with a newer version of Prodot Studio."
 const BAKED_SAVE_REASON := "Baked segments carry keys. Convert to cubic before saving."
 const BAKED_APPLY_REASON := "Baked segments carry keys. Convert to cubic before applying."
 const PLAIN_APPLY_REASON := "Only cubic or preset segments can take a saved graph."

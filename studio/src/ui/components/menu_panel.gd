@@ -327,6 +327,40 @@ func add_separator() -> void:
 	_apply_geometry()
 
 
+func add_credit(author: String, url: String) -> void:
+	_rows_box.add_child(Kit.vsep())
+	var margin := MarginContainer.new()
+	margin.name = "CreditFooter"
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 6)
+	margin.add_theme_constant_override("margin_bottom", 8)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 2)
+	margin.add_child(col)
+	var credit_label := Kit.label("Credit: " + author, 11, Kit.TEXT_MUTED, 500)
+	credit_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	credit_label.clip_text = true
+	col.add_child(credit_label)
+	var git_btn := Kit.text_button("git: " + url, "git-branch", false, true)
+	git_btn.name = "CreditGitButton"
+	git_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	git_btn.custom_minimum_size = Vector2(0, 32.0 if _layout_mode == "desktop" else 44.0)
+	git_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	git_btn.add_theme_font_size_override("font_size", 11)
+	git_btn.add_theme_color_override("font_color", Kit.TEXT_DIM)
+	git_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	git_btn.clip_text = true
+	git_btn.tooltip_text = url
+	git_btn.pressed.connect(func() -> void:
+		close()
+		OS.shell_open(url)
+	)
+	col.add_child(git_btn)
+	_rows_box.add_child(margin)
+	_apply_geometry()
+
+
 func row_count() -> int:
 	return _rows.size()
 

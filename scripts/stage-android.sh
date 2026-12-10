@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the Kinema Studio project and Android resources into a pinned Godot
+# Stage the Prodot Studio project and Android resources into a pinned Godot
 # source tree before a Gradle build.
 #
 # Usage:
@@ -33,7 +33,7 @@ if ! grep -q '^minor = 7$' "$GODOT_SRC/version.py" \
     exit 1
 fi
 
-echo "Staging Kinema Studio into $APP"
+echo "Staging Prodot Studio into $APP"
 
 # Project data is read directly from the APK's assets directory at runtime.
 # Only runtime files are copied: the project manifest, fonts/icons, and source.
@@ -76,7 +76,7 @@ for required in \
     "$APP/res/values/themes.xml" \
     "$APP/res/mipmap-anydpi-v26/icon.xml" \
     "$APP/res/mipmap-xxxhdpi/icon_foreground.png" \
-    "$APP/res/drawable-nodpi/kinema_splash.png"; do
+    "$APP/res/drawable-nodpi/prodot_splash.png"; do
     if [[ ! -f "$required" ]]; then
         echo "error: missing staged file: $required" >&2
         exit 1

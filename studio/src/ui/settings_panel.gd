@@ -13,6 +13,7 @@ signal risk_change_requested(enabled: bool)
 signal open_import_requested
 
 const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "about"]
+const RenderExport = preload("res://src/core/render_export.gd")
 const LABELS := {
 	"general": "General",
 	"editor": "Editor",
@@ -37,7 +38,7 @@ const ICONS := {
 	"rig": "bone",
 	"about": "info",
 }
-const PACKAGE_NAME := "studio.kinema.app"
+const PACKAGE_NAME := "studio.prodot.app"
 const APP_VERSION := "0.1.5"
 const ScaleSliderScript = preload("res://src/ui/components/scale_slider.gd")
 
@@ -332,7 +333,7 @@ func _page_header(parent: Control, title: String, subtitle: String) -> void:
 
 func _general(parent: Control) -> void:
 	parent.add_child(Kit.section_label("Application"))
-	_info_line(parent, "Name", "Kinema Studio")
+	_info_line(parent, "Name", "Prodot Studio")
 	_info_line(parent, "Version", APP_VERSION)
 	_info_line(parent, "Engine", _engine_version())
 	_info_line(parent, "Package", PACKAGE_NAME)
@@ -817,6 +818,18 @@ func _graphics(parent: Control) -> void:
 		if editor != null and editor.get("_view") != null:
 			editor.get("_view").call("set_draft_quality", value)
 	)
+	_toggle_row(parent, "Half-resolution GI", "Run Forward+ SDFGI / VoxelGI at half resolution for faster frame times", Gfx.gi_half_res, func(value: bool) -> void:
+		Gfx.set_option("gi_half_res", value)
+	)
+	_toggle_row(parent, "Half-resolution SSAO", "Halve SSAO pass cost on mobile Vulkan", Gfx.ssao_half_res, func(value: bool) -> void:
+		Gfx.set_option("ssao_half_res", value)
+	)
+	_toggle_row(parent, "16-bit shadow atlas", "Cut directional shadow atlas bandwidth in half", Gfx.shadow_16bit, func(value: bool) -> void:
+		Gfx.set_option("shadow_16bit", value)
+	)
+	_toggle_row(parent, "Occlusion culling", "Skip obscured meshes before shading", Gfx.occlusion_culling, func(value: bool) -> void:
+		Gfx.set_option("occlusion_culling", value)
+	)
 	var draft_note := Kit.label("Full quality returns after 0.45 s idle and before every capture. The Draft tag only appears while the preview is actually reduced.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	draft_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(draft_note)
@@ -1052,7 +1065,7 @@ func _render(parent: Control) -> void:
 	)
 	var estimate := Kit.mono_label("%d frames · PNG sequence · estimate %s" % [count, _estimate_size(count)], Kit.TYPE_MONO, Kit.TEXT_MUTED)
 	parent.add_child(estimate)
-	var output := Kit.label("Output: %s" % str(Prefs.get_value("render.output_dir", "user://renders")), Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	var output := Kit.label("Output: %s" % (RenderExport.default_output_root() if str(Prefs.get_value("render.output_dir", "user://renders")) == "user://renders" else str(Prefs.get_value("render.output_dir", "user://renders"))), Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	output.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(output)
 
@@ -1159,7 +1172,7 @@ func _media(parent: Control) -> void:
 	_info_line(parent, "PNG still / sequence", "Every platform")
 	_info_line(parent, "GIF", "Encoded in the app")
 	_info_line(parent, "MP4", "Android encoder only")
-	var mp4 := Kit.label("On this platform MP4 reports unavailable; Kinema never fakes an encoder. Export PNG frames or a GIF instead.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	var mp4 := Kit.label("On this platform MP4 reports unavailable; Prodot Studio never fakes an encoder. Export PNG frames or a GIF instead.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	mp4.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(mp4)
 
@@ -1184,7 +1197,7 @@ func _rig(parent: Control) -> void:
 
 func _about(parent: Control) -> void:
 	parent.add_child(Kit.section_label("Build"))
-	_info_line(parent, "App", "Kinema Studio")
+	_info_line(parent, "App", "Prodot Studio")
 	_info_line(parent, "Version", APP_VERSION)
 	_info_line(parent, "Engine", _engine_version())
 	_info_line(parent, "Package", PACKAGE_NAME)
@@ -1192,6 +1205,8 @@ func _about(parent: Control) -> void:
 	_info_line(parent, "Renderer", Gfx.display_name())
 	_info_line(parent, "Driver", RenderingServer.get_current_rendering_driver_name())
 	_info_line(parent, "Adapter", RenderingServer.get_video_adapter_name())
+	_info_line(parent, "Credit", "dangvietanh0")
+	_info_line(parent, "Git", "https://github.com/dangvietanh0/")
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Licenses"))
@@ -1210,7 +1225,7 @@ func _about(parent: Control) -> void:
 
 
 func _build_info() -> String:
-	return "Kinema Studio %s · engine %s · package %s · %s · %s · %s" % [
+	return "Prodot Studio %s · engine %s · package %s · %s · %s · %s" % [
 		APP_VERSION,
 		_engine_version(),
 		PACKAGE_NAME,

@@ -67,7 +67,7 @@ func _build_top() -> void:
 	mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mark.add_theme_stylebox_override("panel", Kit.flat_style(Kit.SURFACE_3, Kit.R_CONTROL, Color(0, 0, 0, 0), 0))
 	row.add_child(mark)
-	var mark_label := Kit.mono_label("K", Kit.TYPE_EMPHASIS, Kit.TEXT)
+	var mark_label := Kit.mono_label("P", Kit.TYPE_EMPHASIS, Kit.TEXT)
 	mark_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mark_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	mark.add_child(mark_label)
@@ -76,14 +76,14 @@ func _build_top() -> void:
 	brand.add_theme_constant_override("separation", 5)
 	brand.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(brand)
-	brand.add_child(Kit.label("KINEMA", Kit.TYPE_EMPHASIS, Kit.TEXT, 600))
+	brand.add_child(Kit.label("PRODOT", Kit.TYPE_EMPHASIS, Kit.TEXT, 600))
 	brand.add_child(Kit.label("STUDIO", Kit.TYPE_EMPHASIS, Kit.TEXT_DIM, 500))
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
 
-	var about := Kit.icon_button("info", "About Kinema", 44, 18)
+	var about := Kit.icon_button("info", "About Prodot Studio", 44, 18)
 	about.pressed.connect(_show_about)
 	row.add_child(about)
 
@@ -325,25 +325,39 @@ func _recent_style(hover: bool, _last: bool) -> StyleBoxFlat:
 
 func _build_footer(parent: Control) -> void:
 	var version := Engine.get_version_info()
-	var version_text := "KINEMA 0.1 · GODOT %s" % str(version.get("string", "4.x"))
+	var version_text := "PRODOT STUDIO 0.1 · GODOT %s" % str(version.get("string", "4.x"))
 	var stored_text := "Stored on this device"
+	var credit_text := "Credit: dangvietanh0 · https://github.com/dangvietanh0/"
 	if _wide:
+		var stack := VBoxContainer.new()
+		stack.add_theme_constant_override("separation", 4)
+		parent.add_child(stack)
 		var footer := HBoxContainer.new()
 		footer.add_theme_constant_override("separation", 12)
-		parent.add_child(footer)
+		stack.add_child(footer)
 		footer.add_child(Kit.mono_label(version_text, Kit.TYPE_MONO, Kit.TEXT_DIM))
 		var spacer := Control.new()
 		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		footer.add_child(spacer)
 		footer.add_child(Kit.label(stored_text, Kit.TYPE_CAPTION, Kit.TEXT_DIM))
+		var credit := Kit.label(credit_text, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+		credit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		stack.add_child(credit)
 	else:
 		# A phone footer is a stack, not a race for horizontal space. Sharing one
 		# row clipped the version string on a 412 dp canvas.
 		var footer := VBoxContainer.new()
 		footer.add_theme_constant_override("separation", 3)
 		parent.add_child(footer)
-		footer.add_child(Kit.mono_label(version_text, Kit.TYPE_MONO, Kit.TEXT_DIM))
-		footer.add_child(Kit.label(stored_text, Kit.TYPE_CAPTION, Kit.TEXT_DIM))
+		var v_lbl := Kit.mono_label(version_text, Kit.TYPE_MONO, Kit.TEXT_DIM)
+		v_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		footer.add_child(v_lbl)
+		var s_lbl := Kit.label(stored_text, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+		s_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		footer.add_child(s_lbl)
+		var c_lbl := Kit.label(credit_text, Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+		c_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		footer.add_child(c_lbl)
 
 # -------------------------------------------------------------------------
 # Sheets
@@ -480,7 +494,7 @@ func _open_project_menu(entry: Dictionary) -> void:
 func _show_about() -> void:
 	var body := VBoxContainer.new()
 	body.add_theme_constant_override("separation", 10)
-	var intro := Kit.label("Kinema Studio is a local-first 3D animation workspace for touch screens, built on the Godot renderer and animation system.", Kit.TYPE_BODY, Kit.TEXT_MUTED)
+	var intro := Kit.label("Prodot Studio is a local-first 3D animation workspace for touch screens, built on the Godot renderer and animation system.", Kit.TYPE_BODY, Kit.TEXT_MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(intro)
 	body.add_child(Kit.vsep())
@@ -488,6 +502,8 @@ func _show_about() -> void:
 	body.add_child(_info_row("Engine", _engine_version()))
 	body.add_child(_info_row("Renderer", Gfx.display_name()))
 	body.add_child(_info_row("Storage", "On-device app storage only"))
+	body.add_child(_info_row("Credit", "dangvietanh0"))
+	body.add_child(_info_row("Git", "https://github.com/dangvietanh0/"))
 	body.add_child(Kit.vsep())
 	var limits := Kit.label("Import: glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ. On Android, an OBJ may not resolve sibling MTL/texture files through SAF. Export: PNG, GIF, MP4, Camera, GLB, glTF and Godot Scene (.tscn).", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	limits.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -495,7 +511,7 @@ func _show_about() -> void:
 	var note := Kit.label("Fonts: IBM Plex Sans and IBM Plex Mono (SIL OFL). Icons: Lucide (ISC). Both are bundled with their licenses.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(note)
-	_overlay.show_modal("About Kinema", "Local-first 3D animation", body, [{"text": "Close", "primary": true}])
+	_overlay.show_modal("About Prodot Studio", "Local-first 3D animation", body, [{"text": "Close", "primary": true}])
 
 func _info_row(key: String, value: String) -> Control:
 	var row := HBoxContainer.new()

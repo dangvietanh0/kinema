@@ -10,7 +10,7 @@ extends RefCounted
 
 const EDITOR_ONLY_GROUP := "kinema_editor_only"
 const MARKER_META := "kinema_marker_colors"
-const ROOT_NAME := "KinemaScene"
+const ROOT_NAME := "ProdotScene"
 const CLIP_NAME := "Clip"
 const RigSystemScript = preload("res://src/core/rig_system.gd")
 const SkinningScript = preload("res://src/core/skinning.gd")

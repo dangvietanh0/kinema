@@ -190,7 +190,7 @@ func _on_new_project_requested(title: String, template: String) -> void:
 	var record: Dictionary = Store.create_record(title)
 	if record.is_empty():
 		_opening = false
-		_show_home_error("The project folder could not be created.", "Check that Kinema has free storage space.")
+		_show_home_error("The project folder could not be created.", "Check that Prodot Studio has free storage space.")
 		return
 	_open_editor(record, template, false)
 	_opening = false
@@ -204,14 +204,14 @@ func _on_open_project_requested(id: String) -> void:
 		_opening = false
 		_show_home_error("This project could not be opened.", "The project file may be missing or incomplete.")
 		return
-	## A file from a newer Kinema is refused at the shell: no editor is built,
+	## A file from a newer Prodot Studio is refused at the shell: no editor is built,
 	## so the browser and every open surface stay exactly as they were.
 	var loaded_format: Variant = loaded.get("data", {}).get("format", 1)
 	if (loaded_format is float or loaded_format is int) \
 			and int(loaded_format) > DocumentScript.FORMAT_VERSION:
 		_opening = false
-		_show_home_error("This project was made with a newer version of Kinema.",
-			"Update Kinema to open this project.")
+		_show_home_error("This project was made with a newer version of Prodot Studio.",
+			"Update Prodot Studio to open this project.")
 		return
 	_open_editor(loaded, "", true)
 	_opening = false

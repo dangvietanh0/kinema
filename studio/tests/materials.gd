@@ -569,7 +569,7 @@ func _test_texture_import() -> void:
 	bad.close()
 	var unsupported: Dictionary = Store.import_texture(sources.path_join("bad.gif"), _project_dir, "Bad")
 	_check(not bool(unsupported.get("ok", true)), "an unsupported extension is refused")
-	_check(str(unsupported.get("error", "")) == "Kinema imports PNG, JPEG and WebP textures.",
+	_check(str(unsupported.get("error", "")) == "Prodot Studio imports PNG, JPEG and WebP textures.",
 		"the unsupported extension error is exact")
 
 	var broken := FileAccess.open(sources.path_join("broken.png"), FileAccess.WRITE)
@@ -1320,11 +1320,11 @@ func _test_node_graph_and_exchange() -> void:
 	var kmat_path := _tmp_dir.path_join("marble.kmat")
 	_check(bool(Exchange.export_material(ms, mid, glb_path).get("ok", false)), "GLB material sphere exports")
 	_check(bool(Exchange.export_material(ms, mid, mtlx_path).get("ok", false)), "MaterialX .mtlx exports")
-	_check(bool(Exchange.export_material(ms, mid, kmat_path).get("ok", false)), "Kinema .kmat node material exports")
+	_check(bool(Exchange.export_material(ms, mid, kmat_path).get("ok", false)), "Prodot Studio .kmat node material exports")
 	_check(bool(Exchange.import_material(ms, glb_path, _project_dir).get("ok", false)), "GLB material imports back")
 	_check(bool(Exchange.import_material(ms, mtlx_path, _project_dir).get("ok", false)), "MaterialX .mtlx imports back")
 	var kmat_res: Dictionary = Exchange.import_material(ms, kmat_path, _project_dir)
-	_check(bool(kmat_res.get("ok", false)), "Kinema .kmat node material imports back")
+	_check(bool(kmat_res.get("ok", false)), "Prodot Studio .kmat node material imports back")
 	var restored_id := str(kmat_res.get("material_id", ""))
 	if restored_id != "":
 		_check(ms.viewport_material_for(restored_id) is ShaderMaterial,

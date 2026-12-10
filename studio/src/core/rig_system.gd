@@ -1182,7 +1182,7 @@ func _apply_skin_record(rig: Dictionary, skin: Dictionary) -> bool:
 	var sidecar := _sidecar_path(str(skin.get("file", "")))
 	var data: Dictionary = Skinning.read_sidecar(sidecar)
 	if not data.get("ok", false):
-		push_warning("Kinema: %s" % str(data.get("error", "skin sidecar could not be read")))
+		push_warning("Prodot Studio: %s" % str(data.get("error", "skin sidecar could not be read")))
 		return false
 	var counts: Array = skin.get("surface_counts", [])
 	if counts.is_empty():
@@ -1197,7 +1197,7 @@ func _apply_skin_record(rig: Dictionary, skin: Dictionary) -> bool:
 	for i in range(bone_names.size()):
 		var current := skeleton.find_bone(str(bone_names[i]))
 		if current < 0:
-			push_warning("Kinema: skin references missing bone '%s'; keeping the mesh static." % str(bone_names[i]))
+			push_warning("Prodot Studio: skin references missing bone '%s'; keeping the mesh static." % str(bone_names[i]))
 			return false
 		remap[i] = current
 	var mesh := ArrayMesh.new()

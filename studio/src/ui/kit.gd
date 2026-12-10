@@ -1,5 +1,5 @@
 extends Node
-## Shared visual language for Kinema Studio.
+## Shared visual language for Prodot Studio.
 ## Autoloaded as `Kit`. Owns the UI theme, fonts and the small SVG icon set.
 ## Everything here is deliberately conservative: a pure black stage, near-black
 ## elevation surfaces and luminance-only state. No gradients, no hue in the
@@ -100,7 +100,7 @@ func _load_fonts() -> void:
 	font_semibold = _load_face(FONT_UI_SEMIBOLD)
 	font_mono = _load_face(FONT_MONO)
 	if font_regular == ThemeDB.fallback_font:
-		push_warning("Kinema: IBM Plex Sans could not be loaded, using the engine UI font.")
+		push_warning("Prodot Studio: IBM Plex Sans could not be loaded, using the engine UI font.")
 	_fonts = {
 		400: font_regular,
 		500: font_medium,

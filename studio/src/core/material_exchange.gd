@@ -348,7 +348,7 @@ static func _import_materialx(ms, resolved: String, project_dir: String) -> Dict
 
 
 # -------------------------------------------------------------------------
-# Kinema JSON Material Bundle (.kmat / .json)
+# Prodot Studio JSON Material Bundle (.kmat / .json)
 # -------------------------------------------------------------------------
 
 static func _export_kmat(ms, record: Dictionary, resolved: String) -> Dictionary:
@@ -522,7 +522,7 @@ static func _import_gdshader_file(ms, resolved: String, project_dir: String, leg
 		code = "shader_type spatial;\n" + code
 	var st_type := _extract_shader_type(code)
 	if st_type != "" and st_type != "spatial":
-		return {"ok": false, "error": "Kinema 3D materials require `shader_type spatial;` (got `%s`)." % st_type}
+		return {"ok": false, "error": "Prodot Studio 3D materials require `shader_type spatial;` (got `%s`)." % st_type}
 
 	var mat_name := resolved.get_file().get_basename()
 	var meta: Array = ms.parse_gdshader_uniforms(code)
@@ -778,7 +778,7 @@ static func _inspect_visual_shader(vs: VisualShader) -> Dictionary:
 						var tp := node as VisualShaderNodeTexture2DParameter
 						meta.append({"name": pname, "type": "sampler2D", "hint": "hint_normal" if tp.texture_type == VisualShaderNodeTexture2DParameter.TYPE_NORMAL_MAP else "source_color", "default": ""})
 
-	# Best-effort VisualShader fragment -> Kinema node_graph preview mapping
+	# Best-effort VisualShader fragment -> Prodot Studio node_graph preview mapping
 	for nid in vs.get_node_list(VisualShader.TYPE_FRAGMENT):
 		var node := vs.get_node(VisualShader.TYPE_FRAGMENT, nid)
 		var pos := vs.get_node_position(VisualShader.TYPE_FRAGMENT, nid)

@@ -51,6 +51,8 @@ func _ready() -> void:
 	await _test_import()
 	print("ANIMATION STEP: clip lane and sheets")
 	await _test_ui()
+	print("ANIMATION STEP: object cycle & strip repeat")
+	await _test_object_and_strip_loops()
 	_finish()
 
 
@@ -818,4 +820,79 @@ func _test_ui() -> void:
 		one_sheet.queue_free()
 		await _free_doc(one_doc)
 
+	await _free_doc(doc)
+
+
+func _test_object_and_strip_loops() -> void:
+	var doc := await _new_doc()
+	doc.new_project("Cycle Loops", "blank")
+	var obj_id: String = doc.add_primitive("box", Vector3.ZERO)
+	doc.set_selection(obj_id)
+	doc.seek(0.0)
+	doc.set_object_transform(obj_id, Vector3.ZERO, Quaternion.IDENTITY, Vector3.ONE, false)
+	doc.insert_channel_key("position")
+	doc.seek(1.0)
+	doc.set_object_transform(obj_id, Vector3(10.0, 0.0, 0.0), Quaternion.IDENTITY, Vector3.ONE, false)
+	doc.insert_channel_key("position")
+	_check(doc.has_method("set_object_anim_loop") and doc.has_method("object_anim_loop"),
+		"Document exposes per-object anim_loop API")
+	if doc.has_method("set_object_anim_loop"):
+		doc.call("set_object_anim_loop", obj_id, "repeat")
+		_check(str(doc.call("object_anim_loop", obj_id)) == "repeat",
+			"set_object_anim_loop stores repeat")
+		doc.seek(1.5)
+		await get_tree().process_frame
+		var n: Node3D = doc.nodes.get(obj_id)
+		_check(n != null and _approx(n.position.x, 5.0, 0.05),
+			"repeat object loop wraps t=1.5 back to x=5.0 (got %.3f)" % (n.position.x if n else -1.0))
+		doc.call("set_object_anim_loop", obj_id, "ping_pong")
+		doc.seek(1.25)
+		await get_tree().process_frame
+		_check(n != null and _approx(n.position.x, 7.5, 0.05),
+			"ping_pong object loop reverses smoothly at t=1.25 to x=7.5 (got %.3f)" % (n.position.x if n else -1.0))
+		# Round-trip save/load preserves per-object anim_loop.
+		var saved: Dictionary = doc.to_data()
+		var copy := await _new_doc()
+		copy.load_project(saved, doc.project_dir)
+		_check(copy.has_method("object_anim_loop") and str(copy.call("object_anim_loop", obj_id)) == "ping_pong",
+			"save/load preserves per-object anim_loop")
+		await _free_doc(copy)
+
+	# Strip repeat extends strip span and wraps local evaluation across cycles.
+	var sys = doc.animation_system
+	var clip_id: String = sys.create_clip("Cycle Clip", 1.0)
+	var anim: Animation = sys.animation_for(clip_id)
+	var tr := anim.add_track(Animation.TYPE_POSITION_3D)
+	anim.track_set_path(tr, NodePath("%s:position" % str(doc.nodes[obj_id].name)))
+	anim.position_track_insert_key(tr, 0.0, Vector3.ZERO)
+	anim.position_track_insert_key(tr, 1.0, Vector3(4.0, 0.0, 0.0))
+	var layer_id: String = sys.add_layer("RepeatLayer")
+	var strip_id: String = sys.add_strip(layer_id, clip_id, 0.0)
+	sys.update_strip(strip_id, {"repeat": 3.0})
+	var strip_info: Dictionary = sys.get_strip(strip_id)
+	_check(_approx(float(strip_info.get("repeat", 1.0)), 3.0, 0.01),
+		"strip stores repeat=3.0")
+	_check(_approx(float(sys._strip_end(strip_info)), 3.0, 0.01),
+		"strip repeat=3.0 extends strip end to 3.0s (got %.3f)" % float(sys._strip_end(strip_info)))
+	var seq_eval: Dictionary = sys.evaluate(2.5)
+	var seq_pos: Vector3 = seq_eval.get("objects", {}).get(obj_id, {}).get("position", Vector3.ZERO)
+	_check(_approx(seq_pos.x, 2.0, 0.05),
+		"sequence evaluation at t=2.5 samples repeat cycle 3 at local 0.5 (x=2.0, got %.3f)" % seq_pos.x)
+	# Rig bone tracks also honor per-object anim_loop.
+	var rig_id: String = doc.rig_system.create_rig("Loop Rig", Vector3.ZERO)
+	var skel: Skeleton3D = doc.rig_system.skeleton_for_object(rig_id)
+	if skel != null and skel.get_bone_count() > 0:
+		var bname: String = skel.get_bone_name(0)
+		var q_rot := Quaternion(Vector3.UP, deg_to_rad(90.0))
+		doc.seek(0.0)
+		doc.insert_pose_channel(rig_id, bname, "rotation", Quaternion.IDENTITY)
+		doc.seek(1.0)
+		doc.insert_pose_channel(rig_id, bname, "rotation", q_rot)
+		doc.set_object_anim_loop(rig_id, "repeat")
+		doc.seek(1.5)
+		await get_tree().process_frame
+		var pose_q: Quaternion = skel.get_bone_pose_rotation(0)
+		var expected_q: Quaternion = Quaternion(Vector3.UP, deg_to_rad(45.0))
+		_check(pose_q.angle_to(expected_q) < 0.08,
+			"rig bone track wraps with object anim_loop=repeat at t=1.5 (angle_err=%.3f)" % pose_q.angle_to(expected_q))
 	await _free_doc(doc)

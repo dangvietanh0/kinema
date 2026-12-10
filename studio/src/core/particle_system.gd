@@ -1,5 +1,5 @@
 extends RefCounted
-## Deep Deterministic 3D Particle System for Kinema Studio.
+## Deep Deterministic 3D Particle System for Prodot Studio.
 ##
 ## Evaluates emitters deterministically at any timeline timestamp `t` using a
 ## fixed 60 Hz step with periodic snapshot caching, and renders through real

@@ -125,7 +125,7 @@ static func write_sidecar(path: String, bones: PackedInt32Array, weights: Packed
 		DirAccess.make_dir_recursive_absolute(dir)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
-		push_error("Kinema: could not write skin sidecar '%s'." % path)
+		push_error("Prodot Studio: could not write skin sidecar '%s'." % path)
 		return false
 	file.store_buffer(SIDECAR_MAGIC.to_ascii_buffer())
 	file.store_16(SIDECAR_VERSION)

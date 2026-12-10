@@ -1,5 +1,5 @@
 extends RefCounted
-## Deep 3D Physics Simulation Subsystem for Kinema Studio.
+## Deep 3D Physics Simulation Subsystem for Prodot Studio.
 ##
 ## Supports per-object RigidBody3D (dynamic), StaticBody3D (static), and
 ## AnimatableBody3D (kinematic), auto-fitted or custom CollisionShape3D

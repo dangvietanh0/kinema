@@ -350,7 +350,7 @@ func _build_shader_tab() -> void:
 
 	var detach_btn := Kit.text_button("Use PBR Nodes", "git-branch", false, true)
 	detach_btn.custom_minimum_size = Vector2(110.0, 36.0)
-	detach_btn.tooltip_text = "Switch back to standard Kinema PBR node graph"
+	detach_btn.tooltip_text = "Switch back to standard Prodot Studio PBR node graph"
 	detach_btn.pressed.connect(func() -> void:
 		_commit({"custom_shader_code": "", "custom_shader_res": "", "custom_shader_meta": [], "custom_shader_params": {}}, "Use PBR nodes")
 		_view_mode = "nodes"

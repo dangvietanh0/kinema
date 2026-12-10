@@ -26,7 +26,8 @@ static func evaluate(
 	base_poses: Dictionary,
 	bone_paths: Dictionary,
 	clip_curves: Dictionary = {},
-	node_to_id: Dictionary = {}
+	node_to_id: Dictionary = {},
+	object_loops: Dictionary = {}
 ) -> Dictionary:
 	var objects: Dictionary = {}
 	for object_id in object_ids:
@@ -46,7 +47,7 @@ static func evaluate(
 				"weight": 0.0,
 			}
 	for layer in _active_layers(layers):
-		var contributions: Dictionary = _collect_layer(clips, layer, time, bone_paths, clip_curves, node_to_id)
+		var contributions: Dictionary = _collect_layer(clips, layer, time, bone_paths, clip_curves, node_to_id, object_loops)
 		_apply_layer(objects, bones, contributions, layer, base_poses, bone_paths)
 	return {"objects": objects, "bones": bones}
 
@@ -96,8 +97,9 @@ static func _span(strip: Dictionary, clip: Animation) -> Dictionary:
 	var speed := maxf(0.05, float(strip.get("speed", 1.0)))
 	var trim_start := clampf(float(strip.get("trim_start", 0.0)), 0.0, clip_length)
 	var trim_end := clampf(float(strip.get("trim_end", clip_length)), trim_start + 0.001, clip_length)
+	var repeat := clampf(float(strip.get("repeat", 1.0)), 1.0, 64.0)
 	var start := maxf(0.0, float(strip.get("start", 0.0)))
-	var length := (trim_end - trim_start) / speed
+	var length := ((trim_end - trim_start) * repeat) / speed
 	return {
 		"start": start,
 		"end": start + length,
@@ -105,6 +107,7 @@ static func _span(strip: Dictionary, clip: Animation) -> Dictionary:
 		"trim_start": trim_start,
 		"trim_end": trim_end,
 		"speed": speed,
+		"repeat": repeat,
 	}
 
 
@@ -139,9 +142,13 @@ static func _local_time(strip: Dictionary, clip: Animation, time: float, span: D
 		u = pow(u, ease)
 	var trim_start := float(span.get("trim_start", 0.0))
 	var trim_end := float(span.get("trim_end", clip.length))
-	var local := trim_start + u * (trim_end - trim_start)
-	if clip.loop_mode != Animation.LOOP_NONE:
-		local = fposmod(local, maxf(0.001, clip.length))
+	var repeat := clampf(float(span.get("repeat", strip.get("repeat", 1.0))), 1.0, 64.0)
+	var seg_len := maxf(0.001, trim_end - trim_start)
+	var local := trim_start + u * seg_len * repeat
+	if repeat > 1.0001 or clip.loop_mode != Animation.LOOP_NONE:
+		local = trim_start + fposmod(local - trim_start, seg_len)
+		if trim_start <= 0.0001 and absf(trim_end - clip.length) <= 0.0001:
+			local = fposmod(local, maxf(0.001, clip.length))
 	else:
 		local = clampf(local, trim_start, trim_end)
 	return local
@@ -245,13 +252,30 @@ static func _add_bone_sample(
 	rig[bone] = entry
 
 
+static func _wrap_track_time(clip: Animation, track_index: int, local: float, mode: String) -> float:
+	if mode == "none" or clip == null or track_index < 0 or clip.track_get_key_count(track_index) < 2:
+		return local
+	var first_t := clip.track_get_key_time(track_index, 0)
+	var last_t := clip.track_get_key_time(track_index, clip.track_get_key_count(track_index) - 1)
+	var span := last_t - first_t
+	if span <= 0.0001 or local <= last_t:
+		return local
+	if mode == "repeat":
+		return first_t + fposmod(local - first_t, span)
+	if mode == "ping_pong":
+		var cycle := fposmod(local - first_t, span * 2.0)
+		return first_t + (cycle if cycle <= span else span * 2.0 - cycle)
+	return local
+
+
 static func _collect_layer(
 	clips: Dictionary,
 	layer: Dictionary,
 	time: float,
 	bone_paths: Dictionary,
 	clip_curves: Dictionary = {},
-	node_to_id: Dictionary = {}
+	node_to_id: Dictionary = {},
+	object_loops: Dictionary = {}
 ) -> Dictionary:
 	var objects: Dictionary = {}
 	var bones: Dictionary = {}
@@ -299,15 +323,26 @@ static func _collect_layer(
 			var path := str(clip.track_get_path(track_index))
 			var target: Dictionary = _track_target(path)
 			var value: Variant = null
-			if str(target.get("kind", "")) != "bone" and not curves.is_empty():
+			var sample_local := local
+			if str(target.get("kind", "")) == "bone":
+				var info_b: Dictionary = bone_paths.get(path, {})
+				var rig_id_b := str(info_b.get("rig_id", target.get("rig_prefix", "")))
+				var rig_loop := str(object_loops.get(rig_id_b, "none"))
+				if rig_loop != "none":
+					sample_local = _wrap_track_time(clip, track_index, local, rig_loop)
+			else:
 				var target_name := str(target.get("target", ""))
 				var obj_id := str(node_to_id.get(target_name, target_name))
-				var ch := str(target.get("channel", ""))
-				if ch != _channel_for(track_type):
-					ch = _channel_for(track_type)
-				value = _sample_curved_track(clip, track_index, track_type, local, obj_id, ch, curves)
+				var obj_loop := str(object_loops.get(obj_id, "none"))
+				if obj_loop != "none":
+					sample_local = _wrap_track_time(clip, track_index, local, obj_loop)
+				if not curves.is_empty():
+					var ch := str(target.get("channel", ""))
+					if ch != _channel_for(track_type):
+						ch = _channel_for(track_type)
+					value = _sample_curved_track(clip, track_index, track_type, sample_local, obj_id, ch, curves)
 			if value == null:
-				value = _sample(clip, path, track_type, local)
+				value = _sample(clip, path, track_type, sample_local)
 			if value == null:
 				continue
 			if str(target.get("kind", "")) == "bone":

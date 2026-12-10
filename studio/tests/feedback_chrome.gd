@@ -636,7 +636,7 @@ func _test_render_and_fps() -> void:
 		"the toolbar toggle enters render mode")
 	_check(action != null and action.button_pressed,
 		"the render toggle reads active while rendering")
-	_check(not label.visible, "render mode hides the FPS readout")
+	_check(label.visible, "interactive real-time render keeps the FPS readout visible")
 	editor.set_render_preview(false)
 	await get_tree().process_frame
 	await get_tree().process_frame

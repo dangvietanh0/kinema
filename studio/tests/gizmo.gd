@@ -761,8 +761,8 @@ func _test_render_mode() -> void:
 	_check(_gizmo.visible, "the transform gizmo is visible before render mode")
 	_view.set_render_mode(true)
 	await get_tree().process_frame
-	_check(not _gizmo.visible, "render mode hides the transform gizmo")
-	_check(_nav != null and not _nav.visible, "render mode hides the navigation gizmo")
+	_check(_gizmo.visible, "interactive real-time render keeps the transform gizmo usable")
+	_check(_nav != null and _nav.visible, "interactive real-time render keeps the navigation gizmo")
 	_view.set_render_mode(false)
 	await get_tree().process_frame
 	await _refresh()

@@ -1,4 +1,4 @@
-package studio.kinema.media;
+package studio.prodot.media;
 
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * in {@code <outDir>/frames/} plus a {@code reference.json} manifest that
  * matches the schema read by {@code video_reference.gd}.</p>
  */
-public final class KinemaVideoFrames {
+public final class ProdotVideoFrames {
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     private static volatile int sProgress = 0;
     private static volatile boolean sDone = false;
@@ -27,7 +27,7 @@ public final class KinemaVideoFrames {
     private static volatile boolean sCancelled = false;
     private static volatile String sResult = "{}";
 
-    private KinemaVideoFrames() {
+    private ProdotVideoFrames() {
     }
 
     public static String extract(String videoPath, String outDir, int fps, int maxWidth) {
@@ -52,7 +52,7 @@ public final class KinemaVideoFrames {
                 RUNNING.set(false);
                 sDone = true;
             }
-        }, "KinemaVideoFrames");
+        }, "ProdotVideoFrames");
         thread.start();
         JSONObject started = new JSONObject();
         try {

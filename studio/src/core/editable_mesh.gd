@@ -1,5 +1,5 @@
 extends RefCounted
-## Simple polygon modeling mesh data and operations for Kinema Studio.
+## Simple polygon modeling mesh data and operations for Prodot Studio.
 ##
 ## Stores clean indexed vertices + n-gon faces so Box, Plane, Cylinder, Cone,
 ## Sphere, and Torus primitives can be converted to editable meshes and modified

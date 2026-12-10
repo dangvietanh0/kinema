@@ -1,5 +1,5 @@
 extends Node
-## Internal project storage for Kinema Studio.
+## Internal project storage for Prodot Studio.
 ##
 ## A project is a directory under `user://projects/<id>/` containing a
 ## `project.json` document and, optionally, a `models/` folder. Nothing is
@@ -20,7 +20,64 @@ var _recents: Array = []
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(ROOT)
+	_migrate_legacy_user_dir()
 	_load_recents()
+
+
+func _migrate_legacy_user_dir() -> void:
+	# Desktop custom user dir changed from KinemaStudio -> ProdotStudio.
+	# If ProdotStudio has no projects yet and sibling KinemaStudio does,
+	# copy projects and recents over non-destructively once.
+	var user_dir := ProjectSettings.globalize_path("user://").simplify_path()
+	if user_dir.get_file() != "ProdotStudio":
+		return
+	var legacy_dir := user_dir.get_base_dir().path_join("KinemaStudio")
+	var legacy_projects := legacy_dir.path_join("projects")
+	if not DirAccess.dir_exists_absolute(legacy_projects):
+		return
+	var current_projects := ProjectSettings.globalize_path(ROOT)
+	var cur_d := DirAccess.open(current_projects)
+	if cur_d != null:
+		cur_d.list_dir_begin()
+		var first_entry := cur_d.get_next()
+		while first_entry.begins_with("."):
+			first_entry = cur_d.get_next()
+		cur_d.list_dir_end()
+		if first_entry != "":
+			return
+	_copy_dir_recursive(legacy_projects, current_projects)
+	var legacy_recents := legacy_dir.path_join("recent_projects.json")
+	var cur_recents := ProjectSettings.globalize_path(RECENT_FILE)
+	if FileAccess.file_exists(legacy_recents) and not FileAccess.file_exists(cur_recents):
+		var bytes := FileAccess.get_file_as_bytes(legacy_recents)
+		if not bytes.is_empty():
+			var f := FileAccess.open(cur_recents, FileAccess.WRITE)
+			if f != null:
+				f.store_buffer(bytes)
+				f.close()
+
+
+func _copy_dir_recursive(src: String, dst: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dst)
+	var d := DirAccess.open(src)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var name := d.get_next()
+	while name != "":
+		if not name.begins_with("."):
+			var s_path := src.path_join(name)
+			var d_path := dst.path_join(name)
+			if d.current_is_dir():
+				_copy_dir_recursive(s_path, d_path)
+			else:
+				var data := FileAccess.get_file_as_bytes(s_path)
+				var out := FileAccess.open(d_path, FileAccess.WRITE)
+				if out != null:
+					out.store_buffer(data)
+					out.close()
+		name = d.get_next()
+	d.list_dir_end()
 
 # -------------------------------------------------------------------------
 # Project records
@@ -34,7 +91,7 @@ func create_record(title: String) -> Dictionary:
 	var path := ROOT.path_join(id)
 	var err := DirAccess.make_dir_recursive_absolute(path)
 	if err != OK:
-		push_error("Kinema: could not create project directory at %s (error %d)." % [path, err])
+		push_error("Prodot Studio: could not create project directory at %s (error %d)." % [path, err])
 		return {}
 	return {
 		"id": id,
@@ -56,7 +113,7 @@ func save_project(doc) -> bool:
 	var path: String = doc.project_dir.path_join(PROJECT_FILE)
 	var err := _write_json(path, data)
 	if err != OK:
-		push_error("Kinema: failed to save project (error %d)." % err)
+		push_error("Prodot Studio: failed to save project (error %d)." % err)
 		return false
 
 	doc.mark_saved()
@@ -76,7 +133,7 @@ func load_project(id: String) -> Dictionary:
 	f.close()
 	var parsed: Variant = JSON.parse_string(text)
 	if not parsed is Dictionary:
-		push_warning("Kinema: project file is not valid JSON: %s" % project_path)
+		push_warning("Prodot Studio: project file is not valid JSON: %s" % project_path)
 		return {}
 	meta["title"] = str(parsed.get("title", meta.get("title", "Untitled")))
 	return {"meta": meta, "data": parsed}
@@ -166,14 +223,14 @@ func import_model(uri: String, project_dir: String, fallback_name: String = "Mod
 	if kind == "gltf":
 		return _import_gltf(uri, bytes, project_dir, fallback_name)
 	if kind != "glb":
-		return {"ok": false, "error": "Kinema imports glTF (.glb/.gltf), FBX (.fbx), Godot Scene (.tscn/.scn) and Wavefront OBJ (.obj) models."}
+		return {"ok": false, "error": "Prodot Studio imports glTF (.glb/.gltf), FBX (.fbx), Godot Scene (.tscn/.scn) and Wavefront OBJ (.obj) models."}
 
 	var base_name := _display_name_for(uri, fallback_name)
 	var extension := kind
 	var temp_path := "user://import_%d.%s" % [Time.get_ticks_msec(), extension]
 	var temp := FileAccess.open(temp_path, FileAccess.WRITE)
 	if temp == null:
-		return {"ok": false, "error": "Kinema could not create a temporary file for the import."}
+		return {"ok": false, "error": "Prodot Studio could not create a temporary file for the import."}
 	temp.store_buffer(bytes)
 	temp.close()
 
@@ -205,14 +262,14 @@ func import_model(uri: String, project_dir: String, fallback_name: String = "Mod
 	var dest := FileAccess.open(dest_path, FileAccess.WRITE)
 	if dest == null:
 		DirAccess.remove_absolute(temp_path)
-		return {"ok": false, "error": "Kinema could not copy the model into this project."}
+		return {"ok": false, "error": "Prodot Studio could not copy the model into this project."}
 	dest.store_buffer(bytes)
 	var write_error := dest.get_error()
 	dest.close()
 	DirAccess.remove_absolute(temp_path)
 	if write_error != OK:
 		DirAccess.remove_absolute(dest_path)
-		return {"ok": false, "error": "Kinema could not finish copying the model."}
+		return {"ok": false, "error": "Prodot Studio could not finish copying the model."}
 	return {
 		"ok": true,
 		"rel_path": "models".path_join(file_name),
@@ -256,14 +313,14 @@ func _import_gltf(uri: String, bytes: PackedByteArray, project_dir: String, fall
 	var folder_name := _unique_dir_name(models_dir, _safe_slug(base_name, "model"))
 	var folder := models_dir.path_join(folder_name)
 	if DirAccess.make_dir_recursive_absolute(folder) != OK:
-		return {"ok": false, "error": "Kinema could not create a folder for this model."}
+		return {"ok": false, "error": "Prodot Studio could not create a folder for this model."}
 
 	var file_name := _safe_file_name(_uri_file_name(uri), _safe_slug(base_name, "model") + ".gltf")
 	if file_name.get_extension().to_lower() != "gltf":
 		file_name += ".gltf"
 	if not _write_bytes(folder.path_join(file_name), bytes):
 		_remove_dir_recursive(folder)
-		return {"ok": false, "error": "Kinema could not copy the model into this project."}
+		return {"ok": false, "error": "Prodot Studio could not copy the model into this project."}
 
 	for reference in external:
 		var relative := str(reference.get("relative", ""))
@@ -278,7 +335,7 @@ func _import_gltf(uri: String, bytes: PackedByteArray, project_dir: String, fall
 			return {"ok": false, "error": GLTF_MISSING}
 		if not _write_bytes(target, _read_uri_bytes(source)):
 			_remove_dir_recursive(folder)
-			return {"ok": false, "error": "Kinema could not copy the model into this project."}
+			return {"ok": false, "error": "Prodot Studio could not copy the model into this project."}
 
 	return {
 		"ok": true,
@@ -334,7 +391,7 @@ func _import_obj(uri: String, bytes: PackedByteArray, project_dir: String, fallb
 	var folder_name := _unique_dir_name(models_dir, safe_base)
 	var folder := models_dir.path_join(folder_name)
 	if DirAccess.make_dir_recursive_absolute(folder) != OK:
-		return {"ok": false, "error": "Kinema could not create a folder for this model."}
+		return {"ok": false, "error": "Prodot Studio could not create a folder for this model."}
 
 	var warnings := 0
 	var libraries := _obj_mtl_libraries(text)
@@ -379,7 +436,7 @@ func _import_obj(uri: String, bytes: PackedByteArray, project_dir: String, fallb
 		obj_name = safe_base + ".obj"
 	if not _write_text(folder.path_join(obj_name), text):
 		_remove_dir_recursive(folder)
-		return {"ok": false, "error": "Kinema could not write the OBJ into this project."}
+		return {"ok": false, "error": "Prodot Studio could not write the OBJ into this project."}
 
 	var result := {
 		"ok": true,
@@ -426,7 +483,7 @@ func _import_fbx(uri: String, bytes: PackedByteArray, project_dir: String, fallb
 	var base_name := _display_name_for(uri, fallback_name)
 	var temp_path := "user://import_%d.fbx" % Time.get_ticks_msec()
 	if not _write_bytes(temp_path, bytes):
-		return {"ok": false, "error": "Kinema could not create a temporary file for the FBX import."}
+		return {"ok": false, "error": "Prodot Studio could not create a temporary file for the FBX import."}
 	var fbx: Variant = ClassDB.instantiate(&"FBXDocument")
 	var state: Variant = ClassDB.instantiate(&"FBXState")
 	var base_dir := uri.get_base_dir()
@@ -454,7 +511,7 @@ func _import_fbx(uri: String, bytes: PackedByteArray, project_dir: String, fallb
 		counter += 1
 	var dest_path := models_dir.path_join(file_name)
 	if not _write_bytes(dest_path, bytes):
-		return {"ok": false, "error": "Kinema could not copy the FBX model into this project."}
+		return {"ok": false, "error": "Prodot Studio could not copy the FBX model into this project."}
 	return {
 		"ok": true,
 		"rel_path": "models".path_join(file_name),
@@ -475,7 +532,7 @@ func _import_tscn(uri: String, bytes: PackedByteArray, project_dir: String, fall
 	var folder_name := _unique_dir_name(models_dir, safe_base)
 	var folder := models_dir.path_join(folder_name)
 	if DirAccess.make_dir_recursive_absolute(folder) != OK:
-		return {"ok": false, "error": "Kinema could not create a folder for this scene."}
+		return {"ok": false, "error": "Prodot Studio could not create a folder for this scene."}
 
 	var warnings := 0
 	var file_name := _safe_file_name(_uri_file_name(uri), safe_base + "." + ext)
@@ -492,11 +549,11 @@ func _import_tscn(uri: String, bytes: PackedByteArray, project_dir: String, fall
 		warnings = int(rewritten.get("warnings", 0))
 		if not _write_text(dest_path, str(rewritten.get("text", text))):
 			_remove_dir_recursive(folder)
-			return {"ok": false, "error": "Kinema could not write the .tscn scene into this project."}
+			return {"ok": false, "error": "Prodot Studio could not write the .tscn scene into this project."}
 	else:
 		if not _write_bytes(dest_path, bytes):
 			_remove_dir_recursive(folder)
-			return {"ok": false, "error": "Kinema could not copy the .scn scene into this project."}
+			return {"ok": false, "error": "Prodot Studio could not copy the .scn scene into this project."}
 
 	var loaded: Resource = ResourceLoader.load(dest_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE)
 	if not (loaded is PackedScene):
@@ -800,7 +857,7 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 		return {"ok": false, "error": "No destination project is open."}
 	var extension := uri.get_extension().to_lower()
 	if not ["png", "jpg", "jpeg", "webp"].has(extension):
-		return {"ok": false, "error": "Kinema imports PNG, JPEG and WebP textures."}
+		return {"ok": false, "error": "Prodot Studio imports PNG, JPEG and WebP textures."}
 	var image: Image = Image.load_from_file(uri)
 	if image == null or image.is_empty():
 		return {"ok": false, "error": "This image could not be read."}
@@ -811,7 +868,7 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 	var folder_name := _unique_dir_name(textures_dir, slug)
 	var folder := textures_dir.path_join(folder_name)
 	if DirAccess.make_dir_recursive_absolute(folder) != OK:
-		return {"ok": false, "error": "Kinema could not create a folder for this texture."}
+		return {"ok": false, "error": "Prodot Studio could not create a folder for this texture."}
 
 	var width := image.get_width()
 	var height := image.get_height()
@@ -834,7 +891,7 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 			if FileAccess.file_exists(destination):
 				DirAccess.remove_absolute(destination)
 			_remove_dir_recursive(folder)
-			return {"ok": false, "error": "Kinema could not copy the texture into this project."}
+			return {"ok": false, "error": "Prodot Studio could not copy the texture into this project."}
 	else:
 		var factor := 4096.0 / float(largest)
 		stored_width = maxi(1, int(round(float(width) * factor)))
@@ -847,7 +904,7 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 			if FileAccess.file_exists(destination):
 				DirAccess.remove_absolute(destination)
 			_remove_dir_recursive(folder)
-			return {"ok": false, "error": "Kinema could not save the resized texture."}
+			return {"ok": false, "error": "Prodot Studio could not save the resized texture."}
 		resized_from = "%dx%d" % [width, height]
 
 	return {
@@ -867,7 +924,7 @@ func import_sky_hdri(uri: String, project_dir: String, fallback_name: String = "
 		return {"ok": false, "error": "No destination project is open."}
 	var extension := uri.get_extension().to_lower()
 	if not SKY_HDRI_EXTENSIONS.has(extension):
-		return {"ok": false, "error": "Kinema imports .hdr, .exr, .png, .jpg and .webp sky panoramas."}
+		return {"ok": false, "error": "Prodot Studio imports .hdr, .exr, .png, .jpg and .webp sky panoramas."}
 	var bytes := _read_uri_bytes(uri)
 	if bytes.is_empty():
 		return {"ok": false, "error": "This sky file could not be read."}
@@ -883,7 +940,7 @@ func import_sky_hdri(uri: String, project_dir: String, fallback_name: String = "
 	if not _write_bytes(destination, bytes):
 		if FileAccess.file_exists(destination):
 			DirAccess.remove_absolute(destination)
-		return {"ok": false, "error": "Kinema could not copy the sky HDRI into this project."}
+		return {"ok": false, "error": "Prodot Studio could not copy the sky HDRI into this project."}
 
 	var image := Image.load_from_file(destination)
 	if image == null or image.is_empty():

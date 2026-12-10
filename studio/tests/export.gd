@@ -32,6 +32,7 @@ func _ready() -> void:
 	await _test_export_failure()
 	await _test_render_panel()
 	await _test_shading_panel()
+	await _test_render_output_routing()
 	_finish()
 
 
@@ -362,7 +363,7 @@ func _test_export_failure() -> void:
 	var doc := _new_doc("Failure Export")
 	var cube: String = doc.add_primitive("box", Vector3.ZERO)
 	var exporter = GlbExportScript.new()
-	var path := "/proc/kinema/forbidden.glb"
+	var path := "/proc/prodot/forbidden.glb"
 	var result: Dictionary = exporter.export_scene(doc, path)
 	_check(not bool(result.get("ok", true)), "an unwritable destination fails")
 	_check(str(result.get("error", "")) != "", "the failure states a real reason")
@@ -386,6 +387,12 @@ func _test_render_panel() -> void:
 	_check(panel.media_sheet().get_parent() != null, "the media sheet is mounted, not modal")
 	_check(panel.media_sheet().format_ids().has("mp4"),
 		"MP4 stays in the format list")
+	_check(panel.find_child("RenderOptimizationSection", true, false) != null,
+		"RenderPanel exposes RenderOptimizationSection")
+	var ev := preload("res://src/viewport/editor_view.gd").new()
+	_check(ev.has_method("begin_capture_probe") and ev.has_method("capture_probe_frame") and ev.has_method("end_capture_probe"),
+		"EditorView exposes persistent probe reuse API for SequenceRenderer")
+	ev.free()
 	if not panel.media_sheet().mp4_available():
 		_check(panel.media_sheet().mp4_reason() != "",
 			"MP4 keeps its exact reason when the backend is unavailable")
@@ -479,3 +486,50 @@ func _test_shading_panel() -> void:
 	panel.queue_free()
 	inspector.queue_free()
 	doc.queue_free()
+
+
+func _test_render_output_routing() -> void:
+	print("EXPORT STEP: render output routing")
+	var re := preload("res://src/core/render_export.gd")
+	_check(re.default_output_root("Linux") == "user://renders",
+		"desktop/Linux output root defaults to user://renders")
+	var android_root: String = re.default_output_root("Android")
+	_check(android_root.ends_with("Prodot Studio/rendered") and android_root != "user://renders",
+		"Android output root targets Prodot Studio/rendered (%s)" % android_root)
+	_ensure_tmp_dir()
+	var probe_path := _tmp_dir.path_join("probe_out.glb")
+	var f := FileAccess.open(probe_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string("ok")
+		f.close()
+	var pub: Dictionary = re.publish_file(probe_path, "glb")
+	_check(bool(pub.get("ok", false)) and not bool(pub.get("published", true)) and str(pub.get("path", "")) == probe_path,
+		"publish_file is a safe no-op on non-Android hosts")
+	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
+	var storage_java := FileAccess.get_file_as_string(repo_root.path_join("studio/android/app/java/studio/prodot/media/ProdotStorage.java"))
+	_check(storage_java.contains("MediaStore") and storage_java.contains("Prodot Studio/rendered"),
+		"ProdotStorage.java implements MediaStore output under Prodot Studio/rendered")
+	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
+	_check(manifest.contains("WRITE_EXTERNAL_STORAGE") and manifest.contains('maxSdkVersion="28"'),
+		"AndroidManifest declares legacy WRITE_EXTERNAL_STORAGE up to API 28")
+	_check(GlbExportScript.ROOT_NAME == "ProdotScene",
+		"GLB export root uses ProdotScene")
+	# Repeated object animation bakes sharp cycle boundary keys without backward interpolation.
+	var rep_doc := _new_doc("Repeat Bake")
+	rep_doc.set_duration(2.5)
+	var rep_obj: String = rep_doc.add_primitive("box", Vector3.ZERO)
+	rep_doc.set_selection(rep_obj)
+	rep_doc.seek(0.0)
+	rep_doc.set_object_transform(rep_obj, Vector3.ZERO, Quaternion.IDENTITY, Vector3.ONE, false)
+	rep_doc.insert_channel_key("position")
+	rep_doc.seek(1.0)
+	rep_doc.set_object_transform(rep_obj, Vector3(10.0, 0.0, 0.0), Quaternion.IDENTITY, Vector3.ONE, false)
+	rep_doc.insert_channel_key("position")
+	rep_doc.set_object_anim_loop(rep_obj, "repeat")
+	var clone_anim: Animation = rep_doc.animation.duplicate(true)
+	rep_doc.bake_curves_onto_animation(clone_anim)
+	var tr_idx := clone_anim.find_track(NodePath("%s:position" % str(rep_doc.nodes[rep_obj].name)), Animation.TYPE_POSITION_3D)
+	var wrap_v: Vector3 = clone_anim.position_track_interpolate(tr_idx, 1.999)
+	_check(wrap_v.x > 8.5,
+		"repeat bake holds end value right before cycle wrap (t=1.999 x=%.3f > 8.5)" % wrap_v.x)
+	rep_doc.queue_free()

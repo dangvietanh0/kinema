@@ -20,7 +20,7 @@ func _ready() -> void:
 		return
 	_check(preset.toggle_shape == 0, "toggle corners are square")
 	_check(preset.density == -1, "density follows the device")
-	_check(preset.danger.to_html(false) == "e5706b", "danger is the Kinema red")
+	_check(preset.danger.to_html(false) == "e5706b", "danger is the Prodot Studio red")
 	_check(preset.screen.to_html(false) == "000000", "screen is pure black")
 	_check(preset.panel.to_html(false) == "060606", "panel matches Kit.SURFACE")
 	_check(preset.field.to_html(false) == "0c0c0c", "field matches Kit.SURFACE_2")
@@ -47,7 +47,7 @@ func _ready() -> void:
 		_check(appliers[0].preset != null and appliers[0].preset.resource_path == PRESET,
 			"the applier uses basalt_kinema.tres")
 		_check(appliers[0].apply_in_editor, "the applier runs in the editor")
-		_check(main.get_child(0) == appliers[0], "the applier is the first child of Kinema")
+		_check(main.get_child(0) == appliers[0], "the applier is the first child of ProdotStudio")
 		_check(appliers[0].density == -2, "the applier uses the preset density")
 	var tokens_match := BSTokens.PANEL.to_html(false) == Kit.SURFACE.to_html(false) \
 		and BSTokens.FIELD.to_html(false) == Kit.SURFACE_2.to_html(false) \

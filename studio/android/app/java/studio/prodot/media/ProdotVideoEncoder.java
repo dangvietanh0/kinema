@@ -1,7 +1,8 @@
-package studio.kinema.media;
+package studio.prodot.media;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -25,7 +26,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Real H.264 + AAC MP4 encoder for Kinema Studio.
+ * Real H.264 + AAC MP4 encoder for Prodot Studio.
  *
  * <p>One encode runs at a time. GDScript calls {@link #encode(String, String)}
  * and polls {@link #progress()}, {@link #done()}, {@link #error()} and
@@ -36,8 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>This class is compiled into the Android app module by
  * scripts/stage-android.sh. It is never loaded on desktop.</p>
  */
-public final class KinemaVideoEncoder {
-    private static final String TAG = "KinemaVideoEncoder";
+public final class ProdotVideoEncoder {
+    private static final String TAG = "ProdotVideoEncoder";
     private static final int AUDIO_SAMPLE_RATE = 44100;
     private static final int AUDIO_CHANNELS = 2;
     private static final long DEQUEUE_TIMEOUT_US = 10000L;
@@ -48,7 +49,7 @@ public final class KinemaVideoEncoder {
     private static volatile String sError = "";
     private static volatile boolean sCancelled = false;
 
-    private KinemaVideoEncoder() {
+    private ProdotVideoEncoder() {
     }
 
     public static void encode(String manifestJson, String outputPath) {
@@ -78,7 +79,7 @@ public final class KinemaVideoEncoder {
                 RUNNING.set(false);
                 sDone = true;
             }
-        }, "KinemaVideoEncoder");
+        }, "ProdotVideoEncoder");
         thread.start();
     }
 
@@ -253,6 +254,7 @@ public final class KinemaVideoEncoder {
         int width = Math.max(2, manifest.getInt("width") & ~1);
         int height = Math.max(2, manifest.getInt("height") & ~1);
         int fps = Math.max(1, manifest.getInt("fps"));
+        double rangeStart = manifest.optDouble("start", 0.0);
         int bitrate = manifest.getInt("bitrate");
         int audioBitrate = Math.max(8000, manifest.optInt("audioBitrate", 192000));
         String frameDir = manifest.getString("frameDir");
@@ -274,9 +276,10 @@ public final class KinemaVideoEncoder {
         List<Sample> audioSamples = new ArrayList<>();
         MediaFormat audioFormat = null;
         if (audioEntries != null && audioEntries.length() > 0) {
-            short[] mixed = mixAudio(audioEntries, frameCount, fps);
+            int audioSampleRate = selectAudioSampleRate();
+            short[] mixed = mixAudio(audioEntries, frameCount, fps, rangeStart, audioSampleRate);
             if (mixed.length > 0) {
-                EncodedAudio encoded = encodeAudio(mixed, audioBitrate);
+                EncodedAudio encoded = encodeAudio(mixed, audioBitrate, audioSampleRate);
                 audioFormat = encoded.format;
                 audioSamples = encoded.samples;
             }
@@ -291,23 +294,28 @@ public final class KinemaVideoEncoder {
                 throw new IllegalStateException("The video encoder produced no frames.");
             }
             videoTrack = muxer.addTrack(videoSamples.get(0).format);
-            if (audioFormat != null) {
+            if (audioFormat != null && !audioSamples.isEmpty()) {
                 audioTrack = muxer.addTrack(audioFormat);
             }
             muxer.start();
+            normalizeSampleTimestamps(videoSamples);
+            normalizeSampleTimestamps(audioSamples);
             List<Sample> all = new ArrayList<>();
             for (Sample sample : videoSamples) {
                 sample.track = videoTrack;
                 all.add(sample);
             }
-            for (Sample sample : audioSamples) {
-                sample.track = audioTrack;
-                all.add(sample);
+            if (audioTrack >= 0) {
+                for (Sample sample : audioSamples) {
+                    sample.track = audioTrack;
+                    all.add(sample);
+                }
             }
             Collections.sort(all, new Comparator<Sample>() {
                 @Override
                 public int compare(Sample left, Sample right) {
-                    return Long.compare(left.info.presentationTimeUs, right.info.presentationTimeUs);
+                    int ptsCompare = Long.compare(left.info.presentationTimeUs, right.info.presentationTimeUs);
+                    return ptsCompare != 0 ? ptsCompare : Integer.compare(left.track, right.track);
                 }
             });
             for (Sample sample : all) {
@@ -654,13 +662,13 @@ public final class KinemaVideoEncoder {
                 int g = (color >> 8) & 0xFF;
                 int b = color & 0xFF;
                 int yValue = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                out[y * width + x] = (byte) clamp(yValue);
+                out[y * width + x] = (byte) clampByte(yValue);
                 if ((y & 1) == 0 && (x & 1) == 0) {
                     int uValue = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                     int vValue = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
                     int chromaIndex = frameSize + (y / 2) * width + (x / 2) * 2;
-                    out[chromaIndex] = (byte) clamp(uValue);
-                    out[chromaIndex + 1] = (byte) clamp(vValue);
+                    out[chromaIndex] = (byte) clampByte(uValue);
+                    out[chromaIndex + 1] = (byte) clampByte(vValue);
                 }
             }
         }
@@ -680,21 +688,60 @@ public final class KinemaVideoEncoder {
                 int g = (color >> 8) & 0xFF;
                 int b = color & 0xFF;
                 int yValue = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                out[y * width + x] = (byte) clamp(yValue);
+                out[y * width + x] = (byte) clampByte(yValue);
                 if ((y & 1) == 0 && (x & 1) == 0) {
                     int uValue = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                     int vValue = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
                     int chromaIndex = (y / 2) * (width / 2) + (x / 2);
-                    out[uOffset + chromaIndex] = (byte) clamp(uValue);
-                    out[vOffset + chromaIndex] = (byte) clamp(vValue);
+                    out[uOffset + chromaIndex] = (byte) clampByte(uValue);
+                    out[vOffset + chromaIndex] = (byte) clampByte(vValue);
                 }
             }
         }
     }
 
-    private static short[] mixAudio(JSONArray entries, int frameCount, int fps) throws Exception {
+    private static int selectAudioSampleRate() {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            int fallbackRate = 0;
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) {
+                    continue;
+                }
+                for (String type : info.getSupportedTypes()) {
+                    if (!type.equalsIgnoreCase(MediaFormat.MIMETYPE_AUDIO_AAC)) {
+                        continue;
+                    }
+                    MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(type);
+                    MediaCodecInfo.AudioCapabilities audio = caps.getAudioCapabilities();
+                    if (audio == null) {
+                        continue;
+                    }
+                    int[] rates = audio.getSupportedSampleRates();
+                    if (rates == null) {
+                        continue;
+                    }
+                    for (int rate : rates) {
+                        if (rate == AUDIO_SAMPLE_RATE) {
+                            return AUDIO_SAMPLE_RATE;
+                        }
+                        if (rate == 48000 || fallbackRate == 0) {
+                            fallbackRate = rate;
+                        }
+                    }
+                }
+            }
+            if (fallbackRate > 0) {
+                return fallbackRate;
+            }
+        } catch (Throwable ignored) {
+        }
+        return AUDIO_SAMPLE_RATE;
+    }
+
+    private static short[] mixAudio(JSONArray entries, int frameCount, int fps, double rangeStart, int sampleRate) throws Exception {
         double duration = (double) frameCount / (double) fps;
-        int totalFrames = Math.max(1, (int) Math.ceil(duration * AUDIO_SAMPLE_RATE));
+        int totalFrames = Math.max(1, (int) Math.ceil(duration * sampleRate));
         short[] mix = new short[totalFrames * AUDIO_CHANNELS];
         for (int index = 0; index < entries.length(); index++) {
             JSONObject entry = entries.getJSONObject(index);
@@ -713,13 +760,13 @@ public final class KinemaVideoEncoder {
             if (trackDuration <= 0.0) {
                 continue;
             }
-            int first = (int) Math.floor(start * AUDIO_SAMPLE_RATE);
-            int last = Math.min(totalFrames, (int) Math.ceil((start + trackDuration) * AUDIO_SAMPLE_RATE));
+            int first = (int) Math.floor((start - rangeStart) * sampleRate);
+            int last = Math.min(totalFrames, (int) Math.ceil((start + trackDuration - rangeStart) * sampleRate));
             for (int outFrame = Math.max(0, first); outFrame < last; outFrame++) {
                 if (sCancelled) {
                     throw new CancelledException();
                 }
-                double sequenceTime = (double) outFrame / AUDIO_SAMPLE_RATE;
+                double sequenceTime = rangeStart + (double) outFrame / sampleRate;
                 double envelope = fadeEnvelope(sequenceTime, start, trimStart, trimEnd, fadeIn, fadeOut);
                 if (envelope <= 0.0) {
                     continue;
@@ -738,8 +785,8 @@ public final class KinemaVideoEncoder {
                 double rightSample1 = source.channels > 1 ? source.sample(nextFrame, 1) : source.sample(nextFrame, 0);
                 double right = rightSample0 * (1.0 - frac) + rightSample1 * frac;
                 int base = outFrame * AUDIO_CHANNELS;
-                mix[base] = (short) clamp(mix[base] + left * gain);
-                mix[base + 1] = (short) clamp(mix[base + 1] + right * gain);
+                mix[base] = (short) clampPcm(Math.round(mix[base] + left * gain));
+                mix[base + 1] = (short) clampPcm(Math.round(mix[base + 1] + right * gain));
             }
         }
         return mix;
@@ -779,94 +826,210 @@ public final class KinemaVideoEncoder {
 
     private static AudioPcm decodeAudio(String path) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
-        extractor.setDataSource(path);
-        int trackIndex = -1;
-        MediaFormat format = null;
-        for (int index = 0; index < extractor.getTrackCount(); index++) {
-            MediaFormat candidate = extractor.getTrackFormat(index);
-            String mime = candidate.getString(MediaFormat.KEY_MIME);
-            if (mime != null && mime.startsWith("audio/")) {
-                trackIndex = index;
-                format = candidate;
-                break;
+        MediaCodec decoder = null;
+        try {
+            extractor.setDataSource(path);
+            int trackIndex = -1;
+            MediaFormat format = null;
+            for (int index = 0; index < extractor.getTrackCount(); index++) {
+                MediaFormat candidate = extractor.getTrackFormat(index);
+                String mime = candidate.getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    trackIndex = index;
+                    format = candidate;
+                    break;
+                }
             }
-        }
-        if (trackIndex < 0 || format == null) {
-            extractor.release();
-            throw new IllegalStateException("No audio track in " + path);
-        }
-        extractor.selectTrack(trackIndex);
-        String mime = format.getString(MediaFormat.KEY_MIME);
-        MediaCodec decoder = MediaCodec.createDecoderByType(mime);
-        decoder.configure(format, null, null, 0);
-        decoder.start();
-        int sampleRate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE)
-                ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : AUDIO_SAMPLE_RATE;
-        int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
-                ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
-        List<short[]> chunks = new ArrayList<>();
-        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        boolean inputDone = false;
-        boolean outputDone = false;
-        while (!outputDone) {
-            if (sCancelled) {
-                throw new CancelledException();
+            if (trackIndex < 0 || format == null) {
+                throw new IllegalStateException("No audio track in " + path);
             }
-            if (!inputDone) {
-                int inputIndex = decoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US);
-                if (inputIndex >= 0) {
-                    ByteBuffer input = decoder.getInputBuffer(inputIndex);
-                    int size = extractor.readSampleData(input, 0);
+            extractor.selectTrack(trackIndex);
+            String mime = format.getString(MediaFormat.KEY_MIME);
+            int sampleRate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                    ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : AUDIO_SAMPLE_RATE;
+            int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                    ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
+            int pcmEncoding = format.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                    ? format.getInteger(MediaFormat.KEY_PCM_ENCODING) : AudioFormat.ENCODING_PCM_16BIT;
+
+            List<short[]> chunks = new ArrayList<>();
+            if ("audio/raw".equalsIgnoreCase(mime)) {
+                ByteBuffer rawBuffer = ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN);
+                while (true) {
+                    if (sCancelled) {
+                        throw new CancelledException();
+                    }
+                    rawBuffer.clear();
+                    int size = extractor.readSampleData(rawBuffer, 0);
                     if (size < 0) {
-                        decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                        inputDone = true;
-                    } else {
-                        decoder.queueInputBuffer(inputIndex, 0, size, extractor.getSampleTime(), 0);
-                        extractor.advance();
+                        break;
+                    }
+                    if (size > 0) {
+                        rawBuffer.position(0);
+                        rawBuffer.limit(size);
+                        short[] chunk = pcmToShorts(rawBuffer, size, pcmEncoding);
+                        if (chunk.length > 0) {
+                            chunks.add(chunk);
+                        }
+                    }
+                    extractor.advance();
+                }
+                if (chunks.isEmpty() && path.toLowerCase().endsWith(".wav")) {
+                    return decodeWavDirect(path);
+                }
+            } else {
+                decoder = MediaCodec.createDecoderByType(mime);
+                decoder.configure(format, null, null, 0);
+                decoder.start();
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                boolean inputDone = false;
+                boolean outputDone = false;
+                int idle = 0;
+                while (!outputDone) {
+                    if (sCancelled) {
+                        throw new CancelledException();
+                    }
+                    if (!inputDone) {
+                        int inputIndex = decoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US);
+                        if (inputIndex >= 0) {
+                            ByteBuffer input = decoder.getInputBuffer(inputIndex);
+                            int size = extractor.readSampleData(input, 0);
+                            if (size < 0) {
+                                decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                decoder.queueInputBuffer(inputIndex, 0, size, extractor.getSampleTime(), 0);
+                                extractor.advance();
+                            }
+                        }
+                    }
+                    int outputIndex = decoder.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US);
+                    if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (inputDone && ++idle > 500) {
+                            break;
+                        }
+                        continue;
+                    }
+                    idle = 0;
+                    if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat outputFormat = decoder.getOutputFormat();
+                        sampleRate = outputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                                ? outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) : sampleRate;
+                        channels = outputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                                ? outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : channels;
+                        pcmEncoding = outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                                ? outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) : pcmEncoding;
+                    } else if (outputIndex >= 0) {
+                        ByteBuffer output = decoder.getOutputBuffer(outputIndex);
+                        if (output != null && info.size > 0
+                                && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            output.position(info.offset);
+                            output.limit(info.offset + info.size);
+                            short[] chunk = pcmToShorts(output, info.size, pcmEncoding);
+                            if (chunk.length > 0) {
+                                chunks.add(chunk);
+                            }
+                        }
+                        decoder.releaseOutputBuffer(outputIndex, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true;
+                        }
                     }
                 }
             }
-            int outputIndex = decoder.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US);
-            if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                MediaFormat outputFormat = decoder.getOutputFormat();
-                sampleRate = outputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
-                        ? outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) : sampleRate;
-                channels = outputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
-                        ? outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : channels;
-            } else if (outputIndex >= 0) {
-                ByteBuffer output = decoder.getOutputBuffer(outputIndex);
-                if (output != null && info.size > 0) {
-                    output.position(info.offset);
-                    output.limit(info.offset + info.size);
-                    short[] chunk = new short[info.size / 2];
-                    output.order(ByteOrder.nativeOrder()).asShortBuffer().get(chunk);
-                    chunks.add(chunk);
+            int total = 0;
+            for (short[] chunk : chunks) {
+                total += chunk.length;
+            }
+            short[] samples = new short[total];
+            int offset = 0;
+            for (short[] chunk : chunks) {
+                System.arraycopy(chunk, 0, samples, offset, chunk.length);
+                offset += chunk.length;
+            }
+            return new AudioPcm(samples, sampleRate, channels);
+        } finally {
+            if (decoder != null) {
+                try {
+                    decoder.stop();
+                } catch (Exception ignored) {
                 }
-                decoder.releaseOutputBuffer(outputIndex, false);
-                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                    outputDone = true;
+                try {
+                    decoder.release();
+                } catch (Exception ignored) {
                 }
             }
+            try {
+                extractor.release();
+            } catch (Exception ignored) {
+            }
         }
-        decoder.stop();
-        decoder.release();
-        extractor.release();
-        int total = 0;
-        for (short[] chunk : chunks) {
-            total += chunk.length;
-        }
-        short[] samples = new short[total];
-        int offset = 0;
-        for (short[] chunk : chunks) {
-            System.arraycopy(chunk, 0, samples, offset, chunk.length);
-            offset += chunk.length;
-        }
-        return new AudioPcm(samples, sampleRate, channels);
     }
 
-    private static EncodedAudio encodeAudio(short[] pcm, int bitrate) throws Exception {
+    private static short[] pcmToShorts(ByteBuffer buffer, int sizeBytes, int pcmEncoding) {
+        ByteBuffer le = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+            short[] out = new short[sizeBytes];
+            for (int i = 0; i < sizeBytes; i++) {
+                int u8 = le.get() & 0xFF;
+                out[i] = (short) ((u8 - 128) << 8);
+            }
+            return out;
+        }
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            int count = sizeBytes / 4;
+            short[] out = new short[count];
+            for (int i = 0; i < count; i++) {
+                float f = le.getFloat();
+                out[i] = (short) clampPcm(Math.round(Math.max(-1.0f, Math.min(1.0f, f)) * 32767.0));
+            }
+            return out;
+        }
+        int count = sizeBytes / 2;
+        short[] out = new short[count];
+        le.asShortBuffer().get(out);
+        return out;
+    }
+
+    private static AudioPcm decodeWavDirect(String path) throws Exception {
+        byte[] bytes = java.nio.file.Files.readAllBytes(new File(path).toPath());
+        if (bytes.length < 44) {
+            return new AudioPcm(new short[0], AUDIO_SAMPLE_RATE, 1);
+        }
+        ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        int channels = 1;
+        int sampleRate = AUDIO_SAMPLE_RATE;
+        int bitsPerSample = 16;
+        int audioFormat = 1;
+        int pos = 12;
+        while (pos + 8 <= bytes.length) {
+            int chunkId = buf.getInt(pos);
+            int chunkSize = buf.getInt(pos + 4);
+            int dataPos = pos + 8;
+            if (chunkId == 0x20746d66 && chunkSize >= 16 && dataPos + 16 <= bytes.length) { // "fmt "
+                audioFormat = buf.getShort(dataPos) & 0xFFFF;
+                channels = Math.max(1, buf.getShort(dataPos + 2) & 0xFFFF);
+                sampleRate = Math.max(1, buf.getInt(dataPos + 4));
+                bitsPerSample = buf.getShort(dataPos + 14) & 0xFFFF;
+            } else if (chunkId == 0x61746164 && dataPos <= bytes.length) { // "data"
+                int available = Math.min(Math.max(0, chunkSize), bytes.length - dataPos);
+                ByteBuffer slice = ByteBuffer.wrap(bytes, dataPos, available).order(ByteOrder.LITTLE_ENDIAN);
+                int encoding = AudioFormat.ENCODING_PCM_16BIT;
+                if (bitsPerSample == 8) {
+                    encoding = AudioFormat.ENCODING_PCM_8BIT;
+                } else if (audioFormat == 3 && bitsPerSample == 32) {
+                    encoding = AudioFormat.ENCODING_PCM_FLOAT;
+                }
+                return new AudioPcm(pcmToShorts(slice, available, encoding), sampleRate, channels);
+            }
+            pos = dataPos + Math.max(0, chunkSize) + (chunkSize & 1);
+        }
+        return new AudioPcm(new short[0], sampleRate, channels);
+    }
+
+    private static EncodedAudio encodeAudio(short[] pcm, int bitrate, int sampleRate) throws Exception {
         MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC,
-                AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
+                sampleRate, AUDIO_CHANNELS);
         format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
@@ -876,8 +1039,9 @@ public final class KinemaVideoEncoder {
         List<Sample> samples = new ArrayList<>();
         MediaFormat[] outputFormatHolder = new MediaFormat[1];
         try {
+            int totalFrames = pcm.length / AUDIO_CHANNELS;
             int frame = 0;
-            while (frame < pcm.length / AUDIO_CHANNELS) {
+            while (frame < totalFrames) {
                 if (sCancelled) {
                     throw new CancelledException();
                 }
@@ -887,20 +1051,25 @@ public final class KinemaVideoEncoder {
                 }
                 ByteBuffer input = encoder.getInputBuffer(inputIndex);
                 input.clear();
-                int frames = Math.min(1024, pcm.length / AUDIO_CHANNELS - frame);
+                int maxFrames = Math.min(1024, input.remaining() / (AUDIO_CHANNELS * 2));
+                if (maxFrames <= 0) {
+                    throw new IllegalStateException("The audio encoder input buffer is too small.");
+                }
+                int frames = Math.min(maxFrames, totalFrames - frame);
                 ShortBuffer shorts = input.order(ByteOrder.nativeOrder()).asShortBuffer();
                 shorts.put(pcm, frame * AUDIO_CHANNELS, frames * AUDIO_CHANNELS);
-                long ptsUs = (long) frame * 1000000L / AUDIO_SAMPLE_RATE;
+                long ptsUs = (long) frame * 1000000L / sampleRate;
                 encoder.queueInputBuffer(inputIndex, 0, frames * AUDIO_CHANNELS * 2, ptsUs, 0);
                 frame += frames;
                 MediaFormat changed = drainEncoder(encoder, samples, false);
                 if (changed != null) {
                     outputFormatHolder[0] = changed;
                 }
+                sProgress = Math.min(94, 85 + (int) (9.0 * frame / Math.max(1, totalFrames)));
             }
             int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
             if (inputIndex >= 0) {
-                encoder.queueInputBuffer(inputIndex, 0, 0, (long) frame * 1000000L / AUDIO_SAMPLE_RATE,
+                encoder.queueInputBuffer(inputIndex, 0, 0, (long) frame * 1000000L / sampleRate,
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             }
             MediaFormat changed = drainEncoder(encoder, samples, true);
@@ -914,18 +1083,33 @@ public final class KinemaVideoEncoder {
             }
             encoder.release();
         }
+        if (outputFormatHolder[0] == null) {
+            throw new IllegalStateException("The audio encoder never reported an output format.");
+        }
         for (Sample sample : samples) {
             sample.format = outputFormatHolder[0];
         }
         return new EncodedAudio(outputFormatHolder[0], samples);
     }
 
-    private static int clamp(double value) {
+    private static void normalizeSampleTimestamps(List<Sample> samples) {
+        long prevPts = -1L;
+        for (Sample sample : samples) {
+            long pts = Math.max(0L, sample.info.presentationTimeUs);
+            if (prevPts >= 0L && pts <= prevPts) {
+                pts = prevPts + 1L;
+            }
+            sample.info.presentationTimeUs = pts;
+            prevPts = pts;
+        }
+    }
+
+    private static int clampByte(double value) {
         return (int) Math.max(0, Math.min(255, Math.round(value)));
     }
 
-    private static int clamp(int value) {
-        return Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
+    private static int clampPcm(long value) {
+        return (int) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
     }
 
     private static void deleteQuietly(String path) {
@@ -948,8 +1132,10 @@ public final class KinemaVideoEncoder {
             this.data = data;
             this.info = new MediaCodec.BufferInfo();
             // The payload was copied out of the codec buffer into a byte[] that
-            // starts at index 0, so the muxer must not re-apply the codec offset.
-            this.info.set(0, info.size, info.presentationTimeUs, info.flags);
+            // starts at index 0, so the muxer must not re-apply the codec offset
+            // or receive EOS flags mid-mux.
+            int cleanFlags = info.flags & ~MediaCodec.BUFFER_FLAG_END_OF_STREAM;
+            this.info.set(0, info.size, info.presentationTimeUs, cleanFlags);
         }
     }
 

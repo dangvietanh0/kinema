@@ -8,6 +8,64 @@ extends RefCounted
 
 const FRAME_PREFIX := "frame_"
 const FRAME_SUFFIX := ".png"
+const ANDROID_OUTPUT_SUBDIR := "Prodot Studio/rendered"
+const AndroidVideoScript = preload("res://src/core/android_video.gd")
+
+
+static func default_output_root(platform: String = OS.get_name()) -> String:
+	if AndroidVideoScript.is_android(platform):
+		var docs := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+		if docs != "":
+			return docs.path_join(ANDROID_OUTPUT_SUBDIR)
+		return OS.get_user_data_dir().path_join("rendered")
+	return "user://renders"
+
+
+static func writable_output_root(platform: String = OS.get_name()) -> String:
+	# Android 10+ Scoped Storage uses staging inside user://renders before
+	# publishing via ProdotStorage.publish_media into public MediaStore folders.
+	if AndroidVideoScript.is_android(platform):
+		return "user://renders"
+	return "user://renders"
+
+
+static func mime_for_path(path: String, kind: String = "") -> String:
+	var ext := path.get_extension().to_lower()
+	match ext:
+		"png": return "image/png"
+		"gif": return "image/gif"
+		"mp4", "m4v": return "video/mp4"
+		"zip": return "application/zip"
+		"glb": return "model/gltf-binary"
+		"gltf": return "model/gltf+json"
+		"json": return "application/json"
+	if kind == "image":
+		return "image/png"
+	if kind == "video":
+		return "video/mp4"
+	return "application/octet-stream"
+
+
+static func publish_file(local_path: String, kind: String = "", remove_staged_on_android: bool = false) -> Dictionary:
+	var abs_path := ProjectSettings.globalize_path(local_path)
+	if not AndroidVideoScript.is_android():
+		return {"ok": true, "published": false, "path": local_path, "public_path": ""}
+	var backend = AndroidVideoScript.new()
+	var mime := mime_for_path(abs_path, kind)
+	var display_name := abs_path.get_file()
+	var res: Dictionary = backend.publish_media(abs_path, display_name, mime, ANDROID_OUTPUT_SUBDIR)
+	if bool(res.get("ok", false)) and bool(res.get("published", false)):
+		if remove_staged_on_android and abs_path.begins_with(ProjectSettings.globalize_path("user://")):
+			DirAccess.remove_absolute(abs_path)
+		var pub_path := str(res.get("publicPath", abs_path))
+		return {
+			"ok": true,
+			"published": true,
+			"path": pub_path,
+			"public_path": pub_path,
+			"uri": str(res.get("uri", "")),
+		}
+	return {"ok": true, "published": false, "path": local_path, "public_path": ""}
 
 ## Zero-padded frame name, e.g. frame_0007.png.
 static func frame_name(index: int) -> String:

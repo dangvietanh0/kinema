@@ -1868,20 +1868,22 @@ func _ready() -> void:
 
 	if editor._workspace_panel.mode() == WorkspacePanelScript.Mode.OVERLAY:
 		editor._close_workspace_panel()
-	# Render preview is a clip-clock surface: a running sequence must stop
-	# first, and its saved clip playhead must survive the round trip.
+	# Interactive real-time render toggles viewport shading without interrupting
+	# the running sequence, overlays, or playhead.
 	doc.seek(1.0)
 	doc.play_sequence()
 	_check(doc.is_sequence_playing(), "the sequence can run before render preview")
+	var video_was_vis: bool = video_overlay != null and bool(video_overlay.visible)
+	var rig_was_on: bool = rig_overlay != null and bool(rig_overlay.is_enabled())
 	editor._enter_render_mode()
 	_check(editor._render_mode, "render preview engages")
-	_check(not doc.is_sequence_playing(), "render preview stops the sequence clock")
-	_check(doc.is_playing, "render preview plays the clip clock")
+	_check(doc.is_sequence_playing(), "interactive render preview keeps the sequence running")
 	if video_overlay != null:
-		_check(not video_overlay.visible, "render mode hides the video overlay")
+		_check(video_overlay.visible == video_was_vis, "interactive render mode preserves video overlay state")
 	if rig_overlay != null:
-		_check(not rig_overlay.is_enabled(), "render mode disables the rig overlay")
+		_check(rig_overlay.is_enabled() == rig_was_on, "interactive render mode preserves rig overlay state")
 	editor._exit_render_mode()
+	doc.pause_sequence()
 	if video_overlay != null:
 		_check(editor._render_mode == false, "render mode exits cleanly")
 	doc.pause()
@@ -2130,7 +2132,7 @@ func _ready() -> void:
 	# Headless cannot wait for frame_post_draw, so exercise the writer seam
 	# directly: the GIF writer must create a missing parent directory, and the
 	# MP4 handoff must ensure its output folder exists.
-	var gif_output := "user://export_dir_fixture/nested/kinema.gif"
+	var gif_output := "user://export_dir_fixture/nested/prodot.gif"
 	var stale_dir := "user://export_dir_fixture"
 	if DirAccess.dir_exists_absolute(stale_dir):
 		_remove_tree(stale_dir)
@@ -2139,7 +2141,7 @@ func _ready() -> void:
 		var gif_bytes := PackedByteArray([71, 73, 70, 56, 57, 97])
 		_check(editor._write_gif_file(gif_output, gif_bytes), "the GIF writer creates a missing output directory")
 		_check(FileAccess.file_exists(gif_output), "the GIF lands below the created directory")
-		var mp4_output := "user://export_dir_fixture/mp4/nested/kinema.mp4"
+		var mp4_output := "user://export_dir_fixture/mp4/nested/prodot.mp4"
 		if editor.has_method("_ensure_output_dir"):
 			_check(editor._ensure_output_dir(mp4_output), "the MP4 output directory can be created")
 			_check(DirAccess.dir_exists_absolute(mp4_output.get_base_dir()), "the MP4 parent directory exists")
@@ -2599,6 +2601,8 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var draft_view = editor._view
 	var draft_pref: bool = Gfx.draft_editing
+	var prev_render_mode: bool = draft_view.render_mode
+	draft_view.set_render_mode(true)
 	draft_view.set_draft_quality(true)
 	draft_view.set_interactive(true)
 	await get_tree().process_frame
@@ -2613,6 +2617,7 @@ func _ready() -> void:
 	_check(draft_view._viewport.msaa_3d == Gfx.MSAA_MODES[Gfx.msaa], "full MSAA returns after the draft pass")
 	_check(not draft_view.has_signal("quick_render_requested"),
 		"the render preview left the floating HUD")
+	draft_view.set_render_mode(prev_render_mode)
 	draft_view.set_draft_quality(draft_pref)
 
 	print("SMOKE STEP: real-time render mode")
@@ -2659,42 +2664,33 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_check(editor._timeline_panel.visible, "render mode starts from the Animate pane")
 	var render_view_size: Vector2 = editor._view.size
+	var ctx_was_vis: bool = editor._context_bar.visible
+	var tr_was_vis: bool = editor._transport_bar.visible
 	editor._enter_render_mode()
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(editor._render_mode, "quick render enters a real-time render mode")
-	_check(render_view.render_mode, "viewport enters render mode")
-	_check(not editor._workspace_bar.visible, "render mode hides the workspace bar")
-	_check(not editor._context_bar.visible, "render mode hides the context row")
-	_check(not editor._transport_bar.visible, "render mode hides the shared transport")
-	_check(not editor._timeline_panel.visible, "render mode hides the Animate pane")
-	_check(not render_view._hud_root.visible, "render mode hides the editing HUD")
-	_check(editor._render_hud.visible, "render transport is visible")
-	_check(doc.is_playing, "render mode plays the document in real time")
-	_check(not render_view.is_draft_active(), "render mode uses full quality")
-	_check(editor._render_play_button.custom_minimum_size.y >= 44.0, "render transport keeps 44 dp controls")
-	editor._toggle_render_playback()
-	await get_tree().process_frame
-	_check(not doc.is_playing, "render transport pauses playback")
-	editor._toggle_render_playback()
-	await get_tree().process_frame
-	_check(doc.is_playing, "render transport resumes playback")
-	editor._restart_render_playback()
-	await get_tree().process_frame
-	_check(doc.current_time < 0.5, "render transport restarts at the first frame")
+	_check(editor._render_mode, "quick render enters real-time render mode")
+	_check(render_view.render_mode, "viewport enters real-time render mode")
+	_check(editor._workspace_bar.visible, "interactive render keeps the workspace bar")
+	_check(editor._context_bar.visible == ctx_was_vis, "interactive render preserves context bar state")
+	_check(editor._transport_bar.visible == tr_was_vis, "interactive render preserves transport bar state")
+	_check(editor._timeline_panel.visible, "interactive render keeps the Animate pane")
+	_check(render_view._hud_root.visible, "interactive render keeps the editing HUD")
+	_check(not render_view.is_draft_active(), "real-time render uses full quality")
+	_check(not bool(render_view.call("preview_lighting_active")), "real-time render uses full scene lighting")
 	editor._exit_render_mode()
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(not editor._render_mode, "render mode exits")
-	_check(not render_view.render_mode, "viewport returns to editing")
-	_check(editor._workspace_bar.visible, "editing chrome returns")
-	_check(editor._timeline_panel.visible, "render mode restores the Animate pane")
+	_check(not render_view.render_mode, "viewport returns to lightweight preview")
+	_check(bool(render_view.call("preview_lighting_active")), "viewport restores lightweight preview lighting")
+	_check(editor._workspace_bar.visible, "editing chrome remains visible")
+	_check(editor._timeline_panel.visible, "Animate pane remains visible")
 	_check(is_equal_approx(editor._view.size.x, render_view_size.x) and
 		is_equal_approx(editor._view.size.y, render_view_size.y),
 		"entering and leaving render mode never resizes the 3D view")
-	_check(not editor._render_hud.visible, "render transport hides")
-	_check(is_equal_approx(doc.current_time, 1.0), "exiting restores the playhead")
-	_check(doc.is_playing == render_was_playing, "exiting restores the prior playback state")
+	_check(is_equal_approx(doc.current_time, 1.0), "toggling real-time render preserves the playhead")
+	_check(doc.is_playing == render_was_playing, "toggling real-time render preserves playback state")
 	editor.set_workspace("scene")
 	await get_tree().process_frame
 	doc.pause()

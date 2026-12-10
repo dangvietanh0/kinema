@@ -1,5 +1,5 @@
 extends RefCounted
-## Deterministic Verlet Cloth Simulation Subsystem for Kinema Studio.
+## Deterministic Verlet Cloth Simulation Subsystem for Prodot Studio.
 ##
 ## Simulates a subdivided cloth grid with structural, shear, and bend springs,
 ## pin presets, wind and world force-field coupling, and collision against the

@@ -1239,7 +1239,7 @@ func _test_version_strings() -> void:
 		repo_root.path_join(".github/workflows/build.yml"))
 	_check(workflow.contains("-Pexport_version_code=2"), "CI exports versionCode 2")
 	_check(workflow.contains("-Pexport_version_name=0.1.5"), "CI exports versionName 0.1.5")
-	_check(workflow.contains("Kinema-Studio-0.1.5-arm64-debug"), "CI artifact uses 0.1.5")
+	_check(workflow.contains("Prodot-Studio-0.1.5-arm64-debug"), "CI artifact uses 0.1.5")
 
 
 func _test_viewport_first_context_wiring() -> void:
@@ -1323,6 +1323,43 @@ func _test_viewport_first_context_wiring() -> void:
 		doc.rig_system.delete_rig(rig_id)
 		editor.set_layout_mode("studio")
 		await get_tree().process_frame
+
+	# Task 1: Rebrand & ProjectMenu icon de-duplication checks.
+	_check(ProjectSettings.get_setting("application/config/name") == "Prodot Studio",
+		"application config/name is Prodot Studio")
+	_check(ProjectSettings.get_setting("application/config/custom_user_dir_name") == "ProdotStudio",
+		"application custom_user_dir_name is ProdotStudio")
+	editor._workspace_bar.action_button("menu").pressed.emit()
+	await get_tree().process_frame
+	var phys_btn: Button = editor._project_menu.row_button("physics")
+	var gfx_btn: Button = editor._project_menu.row_button("graphics")
+	var about_btn: Button = editor._project_menu.row_button("about")
+	_check(phys_btn != null and gfx_btn != null and phys_btn.icon != gfx_btn.icon,
+		"ProjectMenu physics and graphics rows use distinct icons")
+	_check(about_btn != null and about_btn.text == "About Prodot Studio",
+		"ProjectMenu about row reads About Prodot Studio")
+	var credit_git := editor._project_menu.find_child("CreditGitButton", true, false) as Button
+	_check(credit_git != null and credit_git.text.contains("https://github.com/dangvietanh0/"),
+		"ProjectMenu shows credit git link for dangvietanh0")
+	_check(credit_git != null and credit_git.custom_minimum_size.y >= 43.5,
+		"ProjectMenu credit git link keeps 44 dp target")
+	editor._project_menu.close()
+	_check(editor._default_glb_path("glb").contains("Prodot_"),
+		"default 3D export filename uses Prodot_ prefix")
+
+	# Task 4: Interactive Real-Time Render preserves chrome, playhead and tools.
+	doc.pause()
+	doc.seek(1.25)
+	editor.set_render_preview(true)
+	await get_tree().process_frame
+	_check(editor._render_mode and editor._view.render_mode,
+		"set_render_preview(true) activates real-time render mode")
+	_check(editor._workspace_bar.visible and editor._tool_rail.visible and editor._transport_bar.visible,
+		"real-time render keeps topbar, tool rail and transport bar active")
+	_check(not doc.is_playing and absf(doc.current_time - 1.25) < 0.01,
+		"toggling real-time render preserves playback state and playhead")
+	editor.set_render_preview(false)
+	await get_tree().process_frame
 
 
 func _finish() -> void:
