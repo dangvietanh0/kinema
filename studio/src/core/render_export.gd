@@ -29,6 +29,23 @@ static func writable_output_root(platform: String = OS.get_name()) -> String:
 	return "user://renders"
 
 
+static func resolve_writable_path(raw_path: String, ext: String, default_stem: String = "prodot_export") -> String:
+	var clean_ext := ext.trim_prefix(".").to_lower()
+	var path := raw_path.strip_edges()
+	if path == "":
+		return writable_output_root().path_join("%s.%s" % [default_stem, clean_ext])
+	# Bare filename or relative path -> route inside writable_output_root().
+	if not path.begins_with("user://") and not path.begins_with("res://") and not path.is_absolute_path():
+		path = writable_output_root().path_join(path)
+	elif AndroidVideoScript.is_android() and not path.begins_with("user://"):
+		# On Android scoped storage, arbitrary external paths cannot be opened
+		# directly by FileAccess/ZIPPacker; stage in user://renders first.
+		path = writable_output_root().path_join(path.get_file())
+	if clean_ext != "" and path.get_extension().to_lower() != clean_ext:
+		path = path.get_basename() + "." + clean_ext
+	return path
+
+
 static func mime_for_path(path: String, kind: String = "") -> String:
 	var ext := path.get_extension().to_lower()
 	match ext:
@@ -106,9 +123,16 @@ static func _unique_path(root: String, label: String, extension: String) -> Stri
 ## false when the source cannot be read, contains no files, or the archive
 ## cannot be written.
 static func zip_directory(source_dir: String, zip_path: String) -> bool:
-	var dir := DirAccess.open(source_dir)
+	return bool(zip_directory_ex(source_dir, zip_path).get("ok", false))
+
+
+static func zip_directory_ex(source_dir: String, zip_path: String) -> Dictionary:
+	var abs_source := ProjectSettings.globalize_path(source_dir) if source_dir.begins_with("user://") or source_dir.begins_with("res://") else source_dir
+	var dir := DirAccess.open(abs_source)
 	if dir == null:
-		return false
+		dir = DirAccess.open(source_dir)
+	if dir == null:
+		return {"ok": false, "error": "Could not open rendered frames folder: %s" % source_dir}
 	var names := PackedStringArray()
 	dir.list_dir_begin()
 	var entry := dir.get_next()
@@ -118,33 +142,44 @@ static func zip_directory(source_dir: String, zip_path: String) -> bool:
 		entry = dir.get_next()
 	dir.list_dir_end()
 	if names.is_empty():
-		return false
+		return {"ok": false, "error": "No PNG frames were found to package."}
 	names.sort()
 
-	var parent := zip_path.get_base_dir()
+	var resolved_zip := ProjectSettings.globalize_path(zip_path) if zip_path.begins_with("user://") or zip_path.begins_with("res://") else zip_path
+	var parent := resolved_zip.get_base_dir()
 	if parent != "" and not DirAccess.dir_exists_absolute(parent):
-		if DirAccess.make_dir_recursive_absolute(parent) != OK:
-			return false
+		var mk_err := DirAccess.make_dir_recursive_absolute(parent)
+		if mk_err != OK:
+			return {"ok": false, "error": "Could not create archive folder %s (error %d)." % [parent, mk_err]}
 
 	var packer := ZIPPacker.new()
-	if packer.open(zip_path) != OK:
-		return false
+	var open_err := packer.open(resolved_zip)
+	if open_err != OK:
+		return {"ok": false, "error": "Could not open ZIP archive %s (error %d)." % [resolved_zip.get_file(), open_err]}
 	var ok := true
+	var fail_reason := ""
 	for name in names:
 		var bytes := FileAccess.get_file_as_bytes(source_dir.path_join(name))
 		if bytes.is_empty():
+			bytes = FileAccess.get_file_as_bytes(abs_source.path_join(name))
+		if bytes.is_empty():
 			ok = false
+			fail_reason = "Frame file was empty or unreadable: " + name
 			break
 		if packer.start_file(name) != OK:
 			ok = false
+			fail_reason = "ZIPPacker start_file failed for " + name
 			break
 		if packer.write_file(bytes) != OK:
 			ok = false
+			fail_reason = "ZIPPacker write_file failed for " + name
 			break
 		if packer.close_file() != OK:
 			ok = false
+			fail_reason = "ZIPPacker close_file failed for " + name
 			break
 	packer.close()
 	if not ok:
-		DirAccess.remove_absolute(zip_path)
-	return ok
+		DirAccess.remove_absolute(resolved_zip)
+		return {"ok": false, "error": fail_reason}
+	return {"ok": true, "error": "", "path": zip_path}

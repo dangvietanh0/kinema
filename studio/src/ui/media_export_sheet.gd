@@ -504,10 +504,16 @@ func _rebuild() -> void:
 	actions.add_child(_cancel_button)
 
 	_progress_label = Kit.mono_label(progress_text("ready", 0, 0), Kit.TYPE_MONO, Kit.TEXT_MUTED)
+	_progress_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_progress_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(_progress_label)
 	_status_label = Kit.label("", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(_status_label)
 	_result_label = Kit.label("", Kit.TYPE_CAPTION, Kit.TEXT)
+	_result_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_result_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_result_label.visible = false
 	add_child(_result_label)
 

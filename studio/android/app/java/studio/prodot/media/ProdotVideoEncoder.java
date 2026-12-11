@@ -3,6 +3,7 @@ package studio.prodot.media;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.AudioFormat;
+import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -73,7 +74,10 @@ public final class ProdotVideoEncoder {
                 sError = "Encode cancelled.";
                 deleteQuietly(outputPath);
             } catch (Throwable error) {
-                sError = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+                String msg = error.getMessage();
+                sError = (msg == null || msg.trim().isEmpty())
+                        ? error.getClass().getSimpleName()
+                        : msg;
                 deleteQuietly(outputPath);
             } finally {
                 RUNNING.set(false);
@@ -363,14 +367,27 @@ public final class ProdotVideoEncoder {
         try {
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         } catch (Exception rejected) {
-            if (!profileKeysSet) {
+            if (!profileKeysSet && !vbr) {
                 throw rejected;
             }
             // Some encoders advertise a profile/level they then reject at
             // configure time. Do the retry once, and only once, without those
             // two keys; every other format key stays exactly as requested.
-            MediaFormat fallback = buildVideoFormat(width, height, fps, bitrate, colorFormat, vbr);
-            encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            try {
+                MediaFormat fallback = buildVideoFormat(width, height, fps, bitrate, colorFormat, vbr);
+                encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (Exception secondReject) {
+                try {
+                    MediaFormat safeFallback = buildVideoFormat(width, height, fps, bitrate, colorFormat, false);
+                    encoder.configure(safeFallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                } catch (Exception thirdReject) {
+                    encoder.release();
+                    encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                    colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
+                    MediaFormat generic = buildVideoFormat(width, height, fps, bitrate, colorFormat, false);
+                    encoder.configure(generic, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                }
+            }
         }
         encoder.start();
         List<Sample> samples = new ArrayList<>();
@@ -394,21 +411,38 @@ public final class ProdotVideoEncoder {
                         bitmap = scaled;
                     }
                 }
-                if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
-                    fillNV12(bitmap, yuv, width, height);
-                } else {
-                    fillI420(bitmap, yuv, width, height);
-                }
-                bitmap.recycle();
                 int inputIndex = dequeueInputWithDrain(encoder, samples, outputFormatHolder);
                 if (inputIndex < 0) {
+                    bitmap.recycle();
                     throw new IllegalStateException("The video encoder timed out waiting for an input buffer.");
                 }
-                ByteBuffer input = encoder.getInputBuffer(inputIndex);
-                input.clear();
-                input.put(yuv);
                 long ptsUs = (long) index * 1000000L / fps;
-                encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
+                if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                    Image inputImg = encoder.getInputImage(inputIndex);
+                    if (inputImg != null) {
+                        fillImageYUV420(bitmap, inputImg, width, height);
+                        bitmap.recycle();
+                        encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
+                    } else {
+                        fillI420(bitmap, yuv, width, height);
+                        bitmap.recycle();
+                        ByteBuffer input = encoder.getInputBuffer(inputIndex);
+                        input.clear();
+                        input.put(yuv);
+                        encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
+                    }
+                } else {
+                    if (colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
+                        fillNV12(bitmap, yuv, width, height);
+                    } else {
+                        fillI420(bitmap, yuv, width, height);
+                    }
+                    bitmap.recycle();
+                    ByteBuffer input = encoder.getInputBuffer(inputIndex);
+                    input.clear();
+                    input.put(yuv);
+                    encoder.queueInputBuffer(inputIndex, 0, yuv.length, ptsUs, 0);
+                }
                 MediaFormat changed = drainEncoder(encoder, samples, false);
                 if (changed != null) {
                     outputFormatHolder[0] = changed;
@@ -498,6 +532,7 @@ public final class ProdotVideoEncoder {
 
     private static MediaCodecInfo findVideoEncoder(int width, int height) {
         MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        MediaCodecInfo fallback = null;
         for (MediaCodecInfo info : list.getCodecInfos()) {
             if (!info.isEncoder()) {
                 continue;
@@ -508,17 +543,37 @@ public final class ProdotVideoEncoder {
                 }
                 MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(type);
                 MediaCodecInfo.VideoCapabilities video = caps.getVideoCapabilities();
-                if (video == null || video.isSizeSupported(width, height)) {
-                    return info;
+                if (video != null && !video.isSizeSupported(width, height)) {
+                    continue;
+                }
+                for (int fmt : caps.colorFormats) {
+                    if (fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                            || fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                            || fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                        return info;
+                    }
+                }
+                if (fallback == null) {
+                    fallback = info;
                 }
             }
         }
-        return null;
+        return fallback;
     }
 
     private static int selectColorFormat(MediaCodecInfo.CodecCapabilities caps) {
         for (int candidate : caps.colorFormats) {
             if (candidate == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
+                return candidate;
+            }
+        }
+        for (int candidate : caps.colorFormats) {
+            if (candidate == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
+                return candidate;
+            }
+        }
+        for (int candidate : caps.colorFormats) {
+            if (candidate == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
                 return candidate;
             }
         }
@@ -649,6 +704,39 @@ public final class ProdotVideoEncoder {
         long frameSize = macroblockWidth * macroblockHeight;
         long frameRate = frameSize * fps;
         return frameSize <= capacity[0] && frameRate <= capacity[1];
+    }
+
+    private static void fillImageYUV420(Bitmap bitmap, Image image, int width, int height) {
+        Image.Plane[] planes = image.getPlanes();
+        ByteBuffer yBuf = planes[0].getBuffer();
+        ByteBuffer uBuf = planes[1].getBuffer();
+        ByteBuffer vBuf = planes[2].getBuffer();
+        int yRowStride = planes[0].getRowStride();
+        int yPixStride = planes[0].getPixelStride();
+        int uRowStride = planes[1].getRowStride();
+        int uPixStride = planes[1].getPixelStride();
+        int vRowStride = planes[2].getRowStride();
+        int vPixStride = planes[2].getPixelStride();
+        int[] argb = new int[width];
+        for (int y = 0; y < height; y++) {
+            bitmap.getPixels(argb, 0, width, 0, y, width, 1);
+            for (int x = 0; x < width; x++) {
+                int color = argb[x];
+                int r = (color >> 16) & 0xFF;
+                int g = (color >> 8) & 0xFF;
+                int b = color & 0xFF;
+                int yValue = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                yBuf.put(y * yRowStride + x * yPixStride, (byte) clampByte(yValue));
+                if ((y & 1) == 0 && (x & 1) == 0) {
+                    int uValue = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                    int vValue = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                    int cy = y / 2;
+                    int cx = x / 2;
+                    uBuf.put(cy * uRowStride + cx * uPixStride, (byte) clampByte(uValue));
+                    vBuf.put(cy * vRowStride + cx * vPixStride, (byte) clampByte(vValue));
+                }
+            }
+        }
     }
 
     private static void fillNV12(Bitmap bitmap, byte[] out, int width, int height) {

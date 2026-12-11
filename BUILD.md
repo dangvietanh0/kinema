@@ -264,7 +264,7 @@ Notes:
 | File | Purpose |
 | --- | --- |
 | `AndroidManifest.xml` | app identity, launcher alias, orientation, resizeability, no network permission |
-| `res/values/strings.xml` | `Prodot Studio` app label |
+| `res/values/strings.xml` | `ProdotST` launcher app label |
 | `res/values/colors.xml` | app background, icon background, amber accent |
 | `res/values/themes.xml` | splash theme and transparent system bars |
 | `res/mipmap-*` | legacy and adaptive launcher icons |

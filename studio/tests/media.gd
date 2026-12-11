@@ -1060,6 +1060,15 @@ func _test_mp4_backend_contract() -> void:
 		_check(java_source.contains(needle), "ProdotVideoEncoder keeps " + needle)
 	_check(java_source.contains("supportsVbr("), "ProdotVideoEncoder gates VBR on the advertised bitrate modes")
 	_check(java_source.contains("MediaFormat.KEY_I_FRAME_INTERVAL, 1"), "ProdotVideoEncoder keeps a one second I-frame interval")
+	_check(java_source.contains("COLOR_FormatYUV420Flexible") and java_source.contains("createEncoderByType"),
+		"ProdotVideoEncoder supports Flexible YUV fallback and type-based encoder fallback")
+	var sheet_wrap := MediaExportSheet.new()
+	sheet_wrap.setup(_doc, null)
+	add_child(sheet_wrap)
+	await get_tree().process_frame
+	_check(sheet_wrap._status_label != null and sheet_wrap._status_label.autowrap_mode != TextServer.AUTOWRAP_OFF,
+		"MediaExportSheet status label wraps long error text")
+	sheet_wrap.queue_free()
 
 
 # -------------------------------------------------------------------------

@@ -1010,6 +1010,19 @@ func _build_empty_visual(node: Node3D, _obj: Dictionary) -> void:
 	# the triad with it.
 	_add_marker(node, _make_empty_marker())
 
+func refresh_light_shadows() -> void:
+	for obj in objects:
+		if str(obj.get("kind", "")) != "light":
+			continue
+		var id := str(obj.get("id", ""))
+		var node: Node3D = nodes.get(id) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		var light := node.get_node_or_null("Light") as Light3D
+		if light != null:
+			_configure_shadows(light, obj)
+
+
 func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionary = {}) -> void:
 	## Shadow quality is driven by the graphics preferences. Directional lights
 	## get cascaded splits, a filtered soft edge and a physical angular size so
@@ -3791,7 +3804,7 @@ func bake_curves_onto_animation(export_anim: Animation, name_remap: Dictionary =
 				# The jump from the cycle's last value to the next cycle's first
 				# value must be shorter than a frame, otherwise a sample just
 				# before the boundary (e.g. t=1.999) lands in a backward lerp.
-				var wrap_eps := 0.0001
+				var wrap_eps := 0.0005
 				var cyc_start := last_t
 				while cyc_start < duration - 0.002:
 					var cyc_end := minf(duration, cyc_start + span)

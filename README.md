@@ -21,8 +21,8 @@ The 3D viewport stays front and center while workspaces, tools, and drawers adap
 - **Physics, particles & cloth** — 3D physics (`physics_system.gd`), deterministic particles (`particle_system.gd`), and Verlet cloth simulation (`cloth_system.gd`).
 - **Material editor & compositor** — PBR / procedural node-graph & shader materials (`material_system.gd`, `material_exchange.gd`) and multi-layer compositing (`video_compositor.gd`).
 - **Audio & video reference** — WAV/OGG/MP3 audio tracks with fade/trim/mute (`audio_library.gd`, `media_system.gd`) and video reference frame proxies (`video_reference.gd`, `ProdotVideoFrames.java`).
-- **Preview vs. interactive Real-Time Render** — lightweight viewport **Preview** mode for responsive editing without heavy lights/shadows/GI, plus an interactive **Real-Time Render** toggle with full scene lights, shadows, GI, and post-processing while keeping gizmos, selection, and timeline editing live.
-- **Rendering & export** — PNG stills, PNG frame sequence ZIPs, GIFs (`gif_encoder.gd`), Camera track JSON (`camera_export.gd`), 3D export (`GLB`, `glTF`, `TSCN` via `glb_export.gd`), and **Android H.264 + AAC MP4** (`ProdotVideoEncoder.java`) with multi-track audio decoding/mixing (`WAV`/`MP3`/`OGG`) and render optimization presets (`Fast`, `Balanced`, `Full`, persistent probe reuse).
+- **Preview vs. interactive Real-Time Render** — lightweight viewport **Preview** mode for responsive editing without heavy lights/shadows/GI, plus an interactive **Real-Time Render** toggle (`RENDER` HUD badge, full scene lights, shadows, GI, live `ReflectionProbe`, and post-processing while keeping gizmos, selection, and timeline editing live).
+- **Rendering & export** — PNG stills, PNG frame sequence ZIPs (`zip_directory_ex`), GIFs (`gif_encoder.gd`), Camera track JSON (`camera_export.gd`), 3D export (`GLB`, `glTF`, `TSCN` via `glb_export.gd` with `ProdotScene` root), and **Android H.264 + AAC MP4** (`ProdotVideoEncoder.java` with `SemiPlanar`/`Planar`/`YUV420Flexible` codec support and multi-stage fallback) with multi-track audio decoding/mixing (`WAV`/`MP3`/`OGG`) and render optimization presets (`Fast`, `Balanced`, `Full`, persistent `SubViewport` probe reuse).
 
 ---
 
@@ -125,4 +125,4 @@ scripts/
 
 ## License
 
-Original Prodot Studio source code is licensed under the MIT License (see [LICENSE](LICENSE)). Godot Engine and bundled fonts/icons keep their respective licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).
+Prodot Studio's original source code and assets are **temporarily closed-source / proprietary** (All Rights Reserved; see [LICENSE](LICENSE)). Godot Engine (MIT) and bundled fonts/icons (SIL OFL 1.1 / ISC) keep their respective licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).

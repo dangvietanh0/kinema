@@ -4725,7 +4725,10 @@ func _glb_project_slug() -> String:
 # -------------------------------------------------------------------------
 
 func _run_media_export(options: Dictionary) -> void:
-	if doc == null or _view == null or _media_export == null or _capture_blocked():
+	if doc == null or _view == null or _media_export == null:
+		return
+	if _capture_blocked():
+		_export_failed("Another export or render is already in progress.")
 		return
 	_media_busy = true
 	_media_cancel = false
@@ -4743,13 +4746,17 @@ func _run_media_export(options: Dictionary) -> void:
 	_media_busy = false
 
 func _export_failed(message: String) -> void:
+	var reason := message.strip_edges()
+	if reason == "":
+		reason = "Export failed due to an unexpected error."
 	if _media_export != null:
 		_media_export.set_progress("error")
 		# Errors are a status, not a result row: a result renders as
 		# "path · size · duration · tracks", which is meaningless here.
 		_media_export.clear_result()
-		_media_export.set_status(message)
-	_overlay.toast(message, "triangle-alert", Kit.DANGER)
+		_media_export.set_status(reason)
+	if _overlay != null:
+		_overlay.toast(reason, "triangle-alert", Kit.DANGER)
 
 func _export_progress(kind: String) -> Callable:
 	return func(done: int, total: int) -> void:
@@ -4769,21 +4776,21 @@ func _export_png_sequence(options: Dictionary) -> void:
 		# A capture failure stops mid-render and returns the partial directory.
 		if frames_dir != "":
 			_clean_dir(frames_dir)
-		_export_failed(str(result.get("error", "The PNG sequence could not be rendered.")))
+		var seq_err := str(result.get("error", "")).strip_edges()
+		_export_failed(seq_err if seq_err != "" else "The PNG sequence could not be rendered.")
 		return
 	if _media_cancel:
 		if frames_dir != "":
 			_clean_dir(frames_dir)
 		_export_failed("Export cancelled.")
 		return
-	var output := str(options.get("output_path", ""))
-	if output == "":
-		output = RenderExport.sequence_dir() + ".zip"
-	elif not output.ends_with(".zip"):
-		output = output.get_basename() + ".zip"
-	if not RenderExport.zip_directory(frames_dir, output):
+	var raw_output := str(options.get("output_path", ""))
+	var output := RenderExport.sequence_dir() + ".zip" if raw_output.strip_edges() == "" else RenderExport.resolve_writable_path(raw_output, "zip", "prodot_export")
+	var zip_res: Dictionary = RenderExport.zip_directory_ex(frames_dir, output)
+	if not bool(zip_res.get("ok", false)):
 		_clean_dir(frames_dir)
-		_export_failed("The ZIP archive could not be written.")
+		var zip_err := str(zip_res.get("error", "")).strip_edges()
+		_export_failed(zip_err if zip_err != "" else "The ZIP archive could not be written.")
 		return
 	_clean_dir(frames_dir)
 	var pub_res: Dictionary = RenderExport.publish_file(output, "zip", true)
@@ -4844,11 +4851,8 @@ func _export_gif(options: Dictionary) -> void:
 	if bytes.is_empty():
 		_export_failed("The GIF encoder returned no data.")
 		return
-	var output := str(options.get("output_path", ""))
-	if output == "":
-		output = "user://export.gif"
-	elif not output.ends_with(".gif"):
-		output = output.get_basename() + ".gif"
+	var raw_gif_out := str(options.get("output_path", ""))
+	var output := "user://export.gif" if raw_gif_out.strip_edges() == "" else RenderExport.resolve_writable_path(raw_gif_out, "gif", "prodot_export")
 	if not _write_gif_file(output, bytes):
 		_export_failed("The GIF file could not be written.")
 		return
@@ -4902,7 +4906,8 @@ func _export_mp4(options: Dictionary) -> void:
 	if not bool(result.get("ok", false)):
 		if frames_dir != "":
 			_clean_dir(frames_dir)
-		_export_failed(str(result.get("error", "The MP4 frames could not be rendered.")))
+		var mp4_frame_err := str(result.get("error", "")).strip_edges()
+		_export_failed(mp4_frame_err if mp4_frame_err != "" else "The MP4 frames could not be rendered.")
 		return
 	var audio: Array = []
 	if bool(options.get("include_audio", true)):
@@ -4915,20 +4920,18 @@ func _export_mp4(options: Dictionary) -> void:
 	manifest_input["frame_dir"] = ProjectSettings.globalize_path(frames_dir)
 	manifest_input["audio"] = audio
 	var manifest: Dictionary = backend.build_manifest(manifest_input)
-	var output := str(options.get("output_path", ""))
-	if output == "":
-		output = "user://export.mp4"
-	elif not output.ends_with(".mp4"):
-		output = output.get_basename() + ".mp4"
+	var raw_mp4_out := str(options.get("output_path", ""))
+	var output := "user://export.mp4" if raw_mp4_out.strip_edges() == "" else RenderExport.resolve_writable_path(raw_mp4_out, "mp4", "prodot_export")
 	var resolved_output := ProjectSettings.globalize_path(output)
 	if not _ensure_output_dir(resolved_output):
 		_clean_dir(frames_dir)
-		_export_failed("The MP4 output folder could not be created.")
+		_export_failed("The MP4 output folder could not be created: %s" % resolved_output.get_base_dir())
 		return
 	var started: Dictionary = backend.encode(manifest, resolved_output)
 	if not bool(started.get("ok", false)):
 		_clean_dir(frames_dir)
-		_export_failed(str(started.get("error", AndroidVideo.REASON)))
+		var start_err := str(started.get("error", "")).strip_edges()
+		_export_failed(start_err if start_err != "" else AndroidVideo.REASON)
 		return
 	var timeout_seconds := AndroidVideo.encode_timeout_seconds(int(result.get("frame_count", 0)))
 	var deadline_msec := Time.get_ticks_msec() + int(ceil(timeout_seconds * 1000.0))
@@ -4941,7 +4944,8 @@ func _export_mp4(options: Dictionary) -> void:
 		if bool(poll.get("done", false)) or str(poll.get("error", "")) != "":
 			backend.cancel()
 			_clean_dir(frames_dir)
-			_export_failed(str(poll.get("error", "The MP4 encode failed.")))
+			var poll_err := str(poll.get("error", "")).strip_edges()
+			_export_failed(poll_err if poll_err != "" else "The MP4 encoder stopped without a status message.")
 			return
 		if _media_cancel:
 			backend.cancel()
@@ -4958,7 +4962,8 @@ func _export_mp4(options: Dictionary) -> void:
 	_clean_dir(frames_dir)
 	var verified: Dictionary = backend.verify(resolved_output, not audio.is_empty(), int(frame_options["fps"]), float(frame_options["end"]) - float(frame_options["start"]))
 	if not bool(verified.get("ok", false)):
-		_export_failed(str(verified.get("error", "The MP4 file could not be verified.")))
+		var ver_err := str(verified.get("error", "")).strip_edges()
+		_export_failed(ver_err if ver_err != "" else "The MP4 file could not be verified.")
 		return
 	var mp4_size := _file_size(resolved_output)
 	var pub_res: Dictionary = RenderExport.publish_file(resolved_output, "mp4", true)
@@ -4974,18 +4979,16 @@ func _export_camera(options: Dictionary) -> void:
 	exporter.setup(doc)
 	var fps := maxi(1, int(options.get("fps", 24)))
 	var duration: float = float(options.get("end", doc.sequence_duration())) - float(options.get("start", 0.0))
-	var output := str(options.get("output_path", ""))
-	if output == "":
-		output = "user://camera_track.json"
-	elif not output.ends_with(".json"):
-		output = output.get_basename() + ".json"
+	var raw_cam_out := str(options.get("output_path", ""))
+	var output := "user://camera_track.json" if raw_cam_out.strip_edges() == "" else RenderExport.resolve_writable_path(raw_cam_out, "json", "camera_track")
 	var result: Dictionary = await exporter.export(
 		output,
 		str(options.get("camera_id", "")),
 		fps,
 		duration)
 	if not bool(result.get("ok", false)):
-		_export_failed(str(result.get("error", "The camera export failed.")))
+		var cam_err := str(result.get("error", "")).strip_edges()
+		_export_failed(cam_err if cam_err != "" else "The camera export failed.")
 		return
 	var cam_size := _file_size(output)
 	var pub_res: Dictionary = RenderExport.publish_file(output, "json", true)

@@ -533,3 +533,8 @@ func _test_render_output_routing() -> void:
 	_check(wrap_v.x > 8.5,
 		"repeat bake holds end value right before cycle wrap (t=1.999 x=%.3f > 8.5)" % wrap_v.x)
 	rep_doc.queue_free()
+	var zex: Dictionary = re.zip_directory_ex("/nonexistent_dir_xyz", "user://bad.zip")
+	_check(not zex.is_empty() and not bool(zex.get("ok", true)) and str(zex.get("error", "")).strip_edges() != "",
+		"RenderExport.zip_directory_ex returns explicit failure reason")
+	_check(str(re.resolve_writable_path("my_clip", "zip")) == re.writable_output_root().path_join("my_clip.zip"),
+		"RenderExport.resolve_writable_path normalizes bare names into writable output root")

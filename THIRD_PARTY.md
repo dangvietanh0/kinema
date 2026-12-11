@@ -1,8 +1,8 @@
 # Third-party notices
 
-Prodot Studio's original source is licensed under the MIT License (see
-[LICENSE](LICENSE)). The following components are used by the application and
-remain under their own licenses.
+Prodot Studio's original source is temporarily closed-source / proprietary
+(All Rights Reserved; see [LICENSE](LICENSE)). The following third-party
+components are used by the application and remain under their own licenses.
 
 The full engine notice and the exhaustive Godot copyright file are bundled in
 the APK under the project's `res://assets/licenses/godot/` path. The font and

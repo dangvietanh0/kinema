@@ -167,6 +167,7 @@ var _draft_active := false
 var _draft_idle := 0.0
 var _playback_active := false
 var _draft_chip: Control
+var _render_chip: Control
 var _preview_headlight: DirectionalLight3D = null
 var _capture_probe_depth := 0
 var _reuse_probe: SubViewport = null
@@ -286,9 +287,17 @@ func _sync_viewport_shading() -> void:
 	var full_render := render_mode or _capture_probe_depth > 0
 	if _preview_headlight != null:
 		_preview_headlight.visible = not full_render
+		_preview_headlight.light_energy = 0.90
 	_sync_preview_lights(full_render)
+	if _render_chip != null:
+		_render_chip.visible = render_mode and not look_through and _capture_probe_depth <= 0
 	if full_render:
+		if _draft_active:
+			_draft_active = false
+			_refresh_draft_chip()
 		Gfx.apply_globals()
+		if doc != null and doc.has_method("refresh_light_shadows"):
+			doc.refresh_light_shadows()
 		if _viewport != null:
 			Gfx.apply_viewport(_viewport)
 		if _env_node != null and _env_node.environment != null:
@@ -299,8 +308,6 @@ func _sync_viewport_shading() -> void:
 			if Gfx.reflection_probe:
 				_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 		_sync_voxel_gi()
-		if _draft_active and _capture_probe_depth <= 0:
-			_apply_draft_state()
 		return
 	# Lightweight Preview (Workbench): no scene shadows, no scene lights, and
 	# no heavy GI / screen-space post-processing effects.
@@ -324,8 +331,9 @@ func _sync_viewport_shading() -> void:
 		env.volumetric_fog_enabled = false
 		env.fog_enabled = false
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.76, 0.80, 0.86)
-		env.ambient_light_energy = 0.48
+		env.ambient_light_color = Color(0.84, 0.87, 0.92)
+		env.ambient_light_energy = 0.62
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 		apply_document_sky()
 	if _reflection_probe != null:
 		_reflection_probe.visible = false
@@ -535,6 +543,19 @@ func _build_hud() -> void:
 	_draft_chip = draft_panel
 	_draft_chip.add_child(Kit.mono_label("DRAFT", 11, Kit.TEXT_DIM))
 	top_left.add_child(_draft_chip)
+
+	var render_panel := PanelContainer.new()
+	var render_style := Kit.flat_style(HUD_BG, Kit.R_FLOAT, Kit.FOCUS_DARK, 1)
+	render_style.content_margin_left = 8
+	render_style.content_margin_right = 8
+	render_style.content_margin_top = 4
+	render_style.content_margin_bottom = 4
+	render_panel.add_theme_stylebox_override("panel", render_style)
+	render_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	render_panel.visible = false
+	_render_chip = render_panel
+	_render_chip.add_child(Kit.mono_label("RENDER", 11, Kit.FOCUS_BRIGHT))
+	top_left.add_child(_render_chip)
 
 	var top_right := HBoxContainer.new()
 	top_right.add_theme_constant_override("separation", 0)
@@ -850,12 +871,16 @@ func _on_part_selection_changed(_object_id: String, _part_path: String) -> void:
 
 func _on_object_changed(_id: String) -> void:
 	_sync_preview_lights(render_mode or _capture_probe_depth > 0)
+	if render_mode:
+		refresh_reflection_probe()
 	_gizmo_dirty = true
 	_repaint()
 
 func _on_transform_changed(_id: String) -> void:
 	_gizmo_dirty = true
 	_note_edit_burst()
+	if render_mode:
+		refresh_reflection_probe()
 	_repaint()
 
 func _on_keyframes_changed(_id: String) -> void:
@@ -868,12 +893,9 @@ func _on_playback_changed(_time: float, _playing: bool) -> void:
 		_begin_draft()
 	else:
 		_draft_idle = 0.0
-	# Render mode is a real-time preview: while the document plays it must
-	# render every frame, not one frame per edit. Draft quality is disabled
-	# for the duration, so playback here is the full-quality image.
-	if render_mode and _viewport != null:
+	if _viewport != null:
 		_viewport.render_target_update_mode = (
-			SubViewport.UPDATE_ALWAYS if _playing else SubViewport.UPDATE_ONCE
+			SubViewport.UPDATE_ALWAYS if (_playing or _interactive) else SubViewport.UPDATE_ONCE
 		)
 	_repaint()
 
@@ -881,7 +903,7 @@ func _on_playback_changed(_time: float, _playing: bool) -> void:
 ## a field is dragged. Keep the draft pass alive for the burst, then restore.
 func _note_edit_burst() -> void:
 	_draft_idle = 0.0
-	if _draft_enabled:
+	if _draft_enabled and not render_mode:
 		_begin_draft()
 
 ## Ask for exactly one rendered frame. On-demand previews keep the GPU idle
@@ -915,6 +937,10 @@ func _preview_busy_check() -> void:
 
 func is_interactive() -> bool:
 	return _interactive
+
+func render_chip() -> Control:
+	return _render_chip
+
 
 func fps_label() -> Label:
 	return _fps_label
@@ -979,7 +1005,7 @@ func set_draft_quality(enabled: bool) -> void:
 		_begin_draft()
 
 func _begin_draft() -> void:
-	if not _draft_enabled or _draft_active or _viewport == null:
+	if render_mode or _capture_probe_depth > 0 or not _draft_enabled or _draft_active or _viewport == null:
 		return
 	_draft_active = true
 	_apply_draft_state()
@@ -2982,7 +3008,7 @@ func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dic
 	probe.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
 	var scale := clampf(float(opt.get("scale", 1.0)), 0.5, 1.0)
 	probe.scaling_3d_scale = scale
-	probe.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and Gfx != null and Gfx.is_forward()) else Viewport.SCALING_3D_MODE_BILINEAR
+	probe.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	if _env_node != null and _env_node.environment != null:
 		var env := _env_node.environment
 		env.ssao_enabled = bool(opt.get("ssao", true)) and (Gfx == null or Gfx.renderer_name() != "gl_compatibility")
@@ -3067,7 +3093,14 @@ func capture_probe_frame(xform: Transform3D, fov: float) -> Image:
 	await RenderingServer.frame_post_draw
 	if _reuse_probe == null:
 		return null
-	return _reuse_probe.get_texture().get_image()
+	var tex := _reuse_probe.get_texture()
+	var img: Image = tex.get_image() if tex != null else null
+	if img == null or img.is_empty():
+		_reuse_probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		tex = _reuse_probe.get_texture() if _reuse_probe != null else null
+		img = tex.get_image() if tex != null else null
+	return img
 
 
 func end_capture_probe() -> void:

@@ -255,6 +255,26 @@ func _test_editing_markers() -> void:
 	_doc.set_light_property(_light_id, "light_shadow", true)
 	await get_tree().process_frame
 
+	# Real-Time Render never degrades to Draft during playback/interaction and syncs live shadow range.
+	_view.set_render_mode(true)
+	_view.set_interactive(true)
+	await get_tree().process_frame
+	_check(not _view.is_draft_active(),
+		"real-time render stays full quality without dropping to Draft during interaction")
+	var saved_sd: float = Gfx.shadow_distance
+	Gfx.shadow_distance = 25.0
+	Gfx.changed.emit()
+	await get_tree().process_frame
+	_check(dir_light_on is DirectionalLight3D and absf((dir_light_on as DirectionalLight3D).directional_shadow_max_distance - 25.0) < 0.1,
+		"changing Gfx.shadow_distance updates existing DirectionalLight3D shadow range live")
+	Gfx.shadow_distance = saved_sd
+	Gfx.changed.emit()
+	_check(_view.has_method("render_chip") and _view.call("render_chip") != null and bool(_view.call("render_chip").visible),
+		"real-time render displays a live RENDER indicator chip")
+	_view.set_interactive(false)
+	_view.set_render_mode(false)
+	await get_tree().process_frame
+
 
 # -------------------------------------------------------------------------
 # 2. Real 3D bodies

@@ -2602,19 +2602,26 @@ func _ready() -> void:
 	var draft_view = editor._view
 	var draft_pref: bool = Gfx.draft_editing
 	var prev_render_mode: bool = draft_view.render_mode
-	draft_view.set_render_mode(true)
+	# In Preview mode, Draft lowers internal render scale during gestures and releases when idle.
+	draft_view.set_render_mode(false)
 	draft_view.set_draft_quality(true)
 	draft_view.set_interactive(true)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(draft_view.is_draft_active(), "draft quality engages during an edit")
+	_check(draft_view.is_draft_active(), "draft quality engages during a preview edit")
 	_check(draft_view._viewport.msaa_3d == Viewport.MSAA_DISABLED, "draft quality disables MSAA")
 	draft_view.set_interactive(false)
 	draft_view._draft_idle = 10.0
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(not draft_view.is_draft_active(), "draft quality releases after idle")
-	_check(draft_view._viewport.msaa_3d == Gfx.MSAA_MODES[Gfx.msaa], "full MSAA returns after the draft pass")
+	# In Real-Time Render mode, quality stays at full Gfx MSAA without dropping to Draft.
+	draft_view.set_render_mode(true)
+	draft_view.set_interactive(true)
+	await get_tree().process_frame
+	_check(not draft_view.is_draft_active(), "real-time render does not downgrade to Draft during edits")
+	_check(draft_view._viewport.msaa_3d == Gfx.MSAA_MODES[Gfx.msaa], "real-time render keeps full Gfx MSAA")
+	draft_view.set_interactive(false)
 	_check(not draft_view.has_signal("quick_render_requested"),
 		"the render preview left the floating HUD")
 	draft_view.set_render_mode(prev_render_mode)

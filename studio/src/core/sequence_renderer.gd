@@ -78,11 +78,11 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 			_document.rig_system.solve_ik("")
 		var camera := _camera_for(camera_id)
 		var image: Image = await (_view.call("capture_probe_frame", camera["transform"], camera["fov"]) if reuse_probe else _view.capture_with_camera(size, msaa, camera["transform"], camera["fov"], transparent_bg))
-		if image == null:
+		if image == null or image.is_empty():
 			if reuse_probe:
 				_view.call("end_capture_probe")
 			_restore_transport(was_playing, original_time)
-			return {"ok": false, "error": "Capture failed at frame %d." % (index + 1), "frames_dir": output_dir, "frame_count": index}
+			return {"ok": false, "error": "Capture failed at frame %d (%dx%d)." % [index + 1, width, height], "frames_dir": output_dir, "frame_count": index}
 		if image.get_width() != width or image.get_height() != height:
 			image.resize(width, height, Image.INTERPOLATE_LANCZOS)
 		if comp_active:
