@@ -197,7 +197,7 @@ func _build_viewport() -> void:
 	_viewport.gui_disable_input = true
 	_viewport.handle_input_locally = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	_viewport.use_occlusion_culling = true
+	_viewport.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 	_viewport.msaa_3d = Viewport.MSAA_2X
 	_viewport.size = Vector2i(1280, 800)
 	_viewport.add_to_group("kinema_viewport")
@@ -306,14 +306,16 @@ func _sync_viewport_shading() -> void:
 			Gfx.apply_environment(_env_node.environment)
 			apply_document_sky()
 		if _reflection_probe != null:
-			_reflection_probe.visible = Gfx.reflection_probe
-			if Gfx.reflection_probe:
+			var want_probe := Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled)
+			_reflection_probe.visible = want_probe
+			if want_probe:
 				_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 		_sync_voxel_gi()
 		return
 	# Lightweight Preview (Workbench): no scene shadows, no scene lights, and
-	# no heavy GI / screen-space post-processing effects.
-	RenderingServer.directional_shadow_atlas_set_size(256, true)
+	# no heavy GI / screen-space post-processing effects. Keep the shadow-atlas
+	# allocations stable so toggling Real-Time Render never reallocates Vulkan
+	# shadow framebuffers mid-session on mobile GPUs.
 	RenderingServer.directional_soft_shadow_filter_set_quality(0)
 	RenderingServer.positional_soft_shadow_filter_set_quality(0)
 	if _viewport != null:
@@ -321,7 +323,8 @@ func _sync_viewport_shading() -> void:
 		_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		_viewport.use_taa = false
 		_viewport.positional_shadow_atlas_size = 0
-		_viewport.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
+		_viewport.use_debanding = false
+		_viewport.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 		_viewport.mesh_lod_threshold = 1.6
 	if _env_node != null and _env_node.environment != null:
 		var env := _env_node.environment
@@ -347,7 +350,7 @@ func _on_graphics_changed() -> void:
 	_repaint()
 
 func refresh_reflection_probe() -> void:
-	if _reflection_probe != null and Gfx.reflection_probe:
+	if _reflection_probe != null and Gfx != null and Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled):
 		_reflection_probe.visible = true
 		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 
@@ -358,29 +361,37 @@ func voxel_subdiv_for(platform: String = OS.get_name()) -> VoxelGI.Subdiv:
 
 
 func _sync_voxel_gi() -> void:
-	if _voxel_gi == null:
-		return
 	var method := Gfx.renderer_name()
 	var vulkan := method == "forward_plus" or method == "mobile"
 	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
 	var wants_voxel := Gfx.gi_enabled and vulkan and not sdfgi
+	if not wants_voxel:
+		if _voxel_gi != null:
+			_voxel_gi.visible = false
+		return
+	if _voxel_gi == null and _viewport != null:
+		_voxel_gi = VoxelGI.new()
+		_voxel_gi.name = "StudioVoxelGI"
+		_voxel_gi.size = Vector3(44.0, 24.0, 44.0)
+		_voxel_gi.position = Vector3(0.0, 6.0, 0.0)
+		_viewport.add_child(_voxel_gi)
+	if _voxel_gi == null:
+		return
 	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
-	_voxel_gi.visible = wants_voxel
+	_voxel_gi.visible = true
 	if _voxel_gi.data != null:
 		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
 		_voxel_gi.data.propagation = clampf(Gfx.gi_bounce, 0.0, 1.5)
 		_voxel_gi.data.use_two_bounces = OS.get_name() != "Android" and OS.get_name() != "iOS"
 
 func bake_voxel_gi() -> void:
-	if _voxel_gi == null or DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless":
 		return
 	var method := Gfx.renderer_name()
 	if method != "forward_plus" and method != "mobile":
 		return
-	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
-	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
-	_voxel_gi.visible = Gfx.gi_enabled and not sdfgi
-	if not _voxel_gi.visible or doc == null:
+	_sync_voxel_gi()
+	if _voxel_gi == null or not _voxel_gi.visible or doc == null:
 		return
 	_voxel_gi.bake(doc, false)
 	if _voxel_gi.data != null:
@@ -431,25 +442,20 @@ func _build_stage() -> void:
 	_grid_root.name = "StudioStage"
 	_viewport.add_child(_grid_root)
 
-	_reflection_probe = ReflectionProbe.new()
-	_reflection_probe.name = "StudioReflectionProbe"
-	_reflection_probe.size = Vector3(64.0, 36.0, 64.0)
-	_reflection_probe.position = Vector3(0.0, 6.0, 0.0)
-	_reflection_probe.origin_offset = Vector3(0.0, -4.0, 0.0)
-	_reflection_probe.box_projection = true
-	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-	_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
-	_reflection_probe.enable_shadows = false
-	_reflection_probe.intensity = 1.0
-	_reflection_probe.visible = Gfx.reflection_probe
-	_viewport.add_child(_reflection_probe)
+	if Gfx != null and Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled):
+		_reflection_probe = ReflectionProbe.new()
+		_reflection_probe.name = "StudioReflectionProbe"
+		_reflection_probe.size = Vector3(64.0, 36.0, 64.0)
+		_reflection_probe.position = Vector3(0.0, 6.0, 0.0)
+		_reflection_probe.origin_offset = Vector3(0.0, -4.0, 0.0)
+		_reflection_probe.box_projection = true
+		_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+		_reflection_probe.enable_shadows = false
+		_reflection_probe.intensity = 1.0
+		_reflection_probe.visible = true
+		_viewport.add_child(_reflection_probe)
 
-	_voxel_gi = VoxelGI.new()
-	_voxel_gi.name = "StudioVoxelGI"
-	_voxel_gi.size = Vector3(44.0, 24.0, 44.0)
-	_voxel_gi.position = Vector3(0.0, 6.0, 0.0)
-	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
-	_viewport.add_child(_voxel_gi)
 	_sync_voxel_gi()
 
 	# A single large floor with a procedural, distance-faded grid. Drawing the
@@ -3059,13 +3065,14 @@ func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dic
 	if (OS.get_name() == "Android" or OS.get_name() == "iOS") and Gfx != null and not Gfx.risk_enabled:
 		capped_msaa = mini(capped_msaa, 1)
 	probe.msaa_3d = Gfx.MSAA_MODES[capped_msaa] if Gfx != null else capped_msaa
-	probe.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
+	probe.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
+	probe.use_debanding = Gfx.uses_debanding_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 	var scale := clampf(float(opt.get("scale", 1.0)), 0.5, 1.0)
 	probe.scaling_3d_scale = scale
 	probe.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	if _env_node != null and _env_node.environment != null:
 		var env := _env_node.environment
-		env.ssao_enabled = bool(opt.get("ssao", true)) and (Gfx == null or Gfx.renderer_name() != "gl_compatibility")
+		env.ssao_enabled = bool(opt.get("ssao", true)) and (Gfx == null or Gfx.renderer_name() == "forward_plus")
 		env.ssil_enabled = bool(opt.get("ssil", false)) and Gfx != null and Gfx.is_forward()
 		env.ssr_enabled = bool(opt.get("ssr", false)) and Gfx != null and Gfx.is_forward()
 		env.volumetric_fog_enabled = bool(opt.get("volumetric_fog", false)) and Gfx != null and Gfx.is_forward()
@@ -3075,7 +3082,6 @@ func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dic
 				_voxel_gi.visible = false
 	if not bool(opt.get("shadows", true)):
 		probe.positional_shadow_atlas_size = 0
-		RenderingServer.directional_shadow_atlas_set_size(256, true)
 		if doc != null:
 			for raw_node in doc.nodes.values():
 				var node := raw_node as Node3D

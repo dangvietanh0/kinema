@@ -422,6 +422,12 @@ func _test_settings_risk_ui() -> void:
 			"already-proven Forward+ retries relaunch cleanly instead of falling back to Mobile")
 	_check(Gfx.has_method("shadow_atlas_for") and int(Gfx.call("shadow_atlas_for", 2, "Android", false)) <= 2048,
 		"Android shadow atlas caps at 2048 to avoid Mali VRAM/TDR loss")
+	_check(Gfx.has_method("uses_reflection_probe_for") and not bool(Gfx.call("uses_reflection_probe_for", "Android", false)),
+		"Android Forward+ skips ReflectionProbe 6-face cubemap pass to prevent Mali BLIT_PASS GPU fault")
+	_check(Gfx.has_method("uses_debanding_for") and not bool(Gfx.call("uses_debanding_for", "Android", false)),
+		"Android Forward+ skips viewport debanding pass unless risk is enabled")
+	_check(Gfx.has_method("uses_occlusion_culling_for") and not bool(Gfx.call("uses_occlusion_culling_for", "Android", false)),
+		"Android Forward+ skips occlusion culling pass unless risk is enabled")
 	Gfx.gi_enabled = prev_gi
 	Gfx.gi_mode = prev_gi_mode
 	Gfx.scale_3d = prev_scale

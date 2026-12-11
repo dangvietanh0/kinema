@@ -73,7 +73,7 @@ vec3 sample_hdri(vec3 dir) {
 
 void sky() {
 	vec3 color;
-	if use_hdri {
+	if (use_hdri) {
 		color = sample_hdri(normalize(EYEDIR));
 	} else {
 		float height = EYEDIR.y;

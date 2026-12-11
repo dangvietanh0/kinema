@@ -666,11 +666,33 @@ func shadow_atlas_for(quality: int, platform: String = OS.get_name(), risk: bool
 	return SHADOW_ATLAS[idx]
 
 
+func uses_reflection_probe_for(platform: String = OS.get_name(), risk: bool = risk_enabled) -> bool:
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile and not risk:
+		return false
+	return reflection_probe
+
+
+func uses_debanding_for(platform: String = OS.get_name(), risk: bool = risk_enabled) -> bool:
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile and not risk:
+		return false
+	return true
+
+
+func uses_occlusion_culling_for(platform: String = OS.get_name(), risk: bool = risk_enabled) -> bool:
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile and not risk:
+		return false
+	return occlusion_culling
+
+
 func apply_globals() -> void:
 	var profile := safe_forward_plus_profile()
 	var quality := int(profile["shadow_quality"])
 	Engine.max_fps = int(profile["max_fps"])
-	RenderingServer.gi_set_use_half_resolution(gi_half_res)
+	if gi_enabled:
+		RenderingServer.gi_set_use_half_resolution(gi_half_res)
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas_for(quality), shadow_16bit)
@@ -702,8 +724,8 @@ func apply_viewport(viewport: Viewport) -> void:
 	var quality := clampi(int(profile["shadow_quality"]), 0, 3)
 	var scale := clampf(float(profile["scale_3d"]), 0.5, 1.0)
 	var msaa_idx := clampi(int(profile["msaa"]), 0, 3)
-	viewport.use_occlusion_culling = occlusion_culling
-	viewport.use_debanding = true
+	viewport.use_occlusion_culling = uses_occlusion_culling_for(OS.get_name(), risk_enabled)
+	viewport.use_debanding = uses_debanding_for(OS.get_name(), risk_enabled)
 	viewport.msaa_3d = MSAA_MODES[msaa_idx]
 	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (msaa_idx == 0 and preset != "performance") else Viewport.SCREEN_SPACE_AA_DISABLED
 	viewport.scaling_3d_scale = scale
