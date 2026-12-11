@@ -411,6 +411,17 @@ func _test_settings_risk_ui() -> void:
 		"Android Forward+ auto GI routes away from SDFGI compute clipmaps")
 	_check(Gfx.has_method("scaling_mode_for") and int(Gfx.call("scaling_mode_for", "Android", "forward_plus", 0.85)) == Viewport.SCALING_3D_MODE_BILINEAR,
 		"Android Forward+ avoids FSR compute upscale crash by using BILINEAR")
+	_check(Gfx.has_method("ensure_renderer_for"),
+		"Gfx exposes ensure_renderer_for() for persistent graphics API launch")
+	if Gfx.has_method("ensure_renderer_for"):
+		var relaunch: Dictionary = Gfx.call("ensure_renderer_for", "forward_plus", "", "mobile", 0, "Android", true)
+		_check(str(relaunch.get("action", "")) == "restart" and Array(relaunch.get("args", [])).has("forward_plus"),
+			"reopening app in mobile with stored preference=forward_plus relaunches into Forward+")
+		var hold_ready: Dictionary = Gfx.call("ensure_renderer_for", "forward_plus", "forward_plus", "mobile", 1, "Android", true)
+		_check(str(hold_ready.get("action", "")) == "restart",
+			"already-proven Forward+ retries relaunch cleanly instead of falling back to Mobile")
+	_check(Gfx.has_method("shadow_atlas_for") and int(Gfx.call("shadow_atlas_for", 2, "Android", false)) <= 2048,
+		"Android shadow atlas caps at 2048 to avoid Mali VRAM/TDR loss")
 	Gfx.gi_enabled = prev_gi
 	Gfx.gi_mode = prev_gi_mode
 	Gfx.scale_3d = prev_scale

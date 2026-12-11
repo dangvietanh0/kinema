@@ -22,6 +22,12 @@ var layout: Dictionary = {}
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# All 3D rendering lives inside EditorView's SubViewport; keep the root 2D
+	# Window free of redundant 3D MSAA and shadow-atlas allocations on mobile.
+	var root_vp := get_viewport()
+	if root_vp != null:
+		root_vp.msaa_3d = Viewport.MSAA_DISABLED
+		root_vp.positional_shadow_atlas_size = 0
 	_update_display_scale()
 	var window := get_window()
 	if not window.size_changed.is_connected(_update_display_scale):

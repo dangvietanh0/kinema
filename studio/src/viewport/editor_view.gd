@@ -351,6 +351,12 @@ func refresh_reflection_probe() -> void:
 		_reflection_probe.visible = true
 		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 
+func voxel_subdiv_for(platform: String = OS.get_name()) -> VoxelGI.Subdiv:
+	if platform == "Android" or platform == "iOS":
+		return VoxelGI.SUBDIV_64
+	return VoxelGI.SUBDIV_128
+
+
 func _sync_voxel_gi() -> void:
 	if _voxel_gi == null:
 		return
@@ -358,11 +364,12 @@ func _sync_voxel_gi() -> void:
 	var vulkan := method == "forward_plus" or method == "mobile"
 	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
 	var wants_voxel := Gfx.gi_enabled and vulkan and not sdfgi
+	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
 	_voxel_gi.visible = wants_voxel
 	if _voxel_gi.data != null:
 		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
 		_voxel_gi.data.propagation = clampf(Gfx.gi_bounce, 0.0, 1.5)
-		_voxel_gi.data.use_two_bounces = true
+		_voxel_gi.data.use_two_bounces = OS.get_name() != "Android" and OS.get_name() != "iOS"
 
 func bake_voxel_gi() -> void:
 	if _voxel_gi == null or DisplayServer.get_name() == "headless":
@@ -371,6 +378,7 @@ func bake_voxel_gi() -> void:
 	if method != "forward_plus" and method != "mobile":
 		return
 	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
+	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
 	_voxel_gi.visible = Gfx.gi_enabled and not sdfgi
 	if not _voxel_gi.visible or doc == null:
 		return
@@ -378,7 +386,7 @@ func bake_voxel_gi() -> void:
 	if _voxel_gi.data != null:
 		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
 		_voxel_gi.data.propagation = clampf(Gfx.gi_bounce, 0.0, 1.5)
-		_voxel_gi.data.use_two_bounces = true
+		_voxel_gi.data.use_two_bounces = OS.get_name() != "Android" and OS.get_name() != "iOS"
 	_repaint()
 
 func _on_sky_changed() -> void:
@@ -440,7 +448,7 @@ func _build_stage() -> void:
 	_voxel_gi.name = "StudioVoxelGI"
 	_voxel_gi.size = Vector3(44.0, 24.0, 44.0)
 	_voxel_gi.position = Vector3(0.0, 6.0, 0.0)
-	_voxel_gi.subdiv = VoxelGI.SUBDIV_128
+	_voxel_gi.subdiv = voxel_subdiv_for(OS.get_name())
 	_viewport.add_child(_voxel_gi)
 	_sync_voxel_gi()
 
@@ -767,6 +775,8 @@ func _apply_viewport_size() -> void:
 	var quality_scale := 1.0 if render_mode else _preview_scale
 	var target := Vector2(size.x, size.y) * pixel_scale * quality_scale
 	var cap := float(_preview_cap)
+	if render_mode and (OS.get_name() == "Android" or OS.get_name() == "iOS") and Gfx != null and not Gfx.risk_enabled:
+		cap = minf(cap, 1280.0)
 	if _draft_active:
 		target *= DRAFT_SCALE
 		cap = minf(cap, float(DRAFT_CAP))
@@ -777,7 +787,7 @@ func _apply_viewport_size() -> void:
 	var h := maxi(2, int(round(target.y)))
 	if _viewport.size != Vector2i(w, h):
 		_viewport.size = Vector2i(w, h)
-		if _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		if _capture_probe_depth <= 0 and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _process(delta: float) -> void:
@@ -920,7 +930,7 @@ func request_preview_update() -> void:
 	if _viewport == null:
 		return
 	_dirty_visual = true
-	if _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+	if _capture_probe_depth <= 0 and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_redraw_needed = true
 
@@ -928,10 +938,11 @@ func set_interactive(active: bool) -> void:
 	if _viewport == null:
 		return
 	_interactive = active
-	if active:
-		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	elif _viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
-		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _capture_probe_depth <= 0:
+		if active:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		elif _viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_dirty_visual = true
 	_redraw_needed = true
 
@@ -1061,7 +1072,7 @@ func _repaint() -> void:
 	_gizmo_dirty = true
 	_redraw_needed = true
 	_draw_gizmo()
-	if _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+	if _capture_probe_depth <= 0 and _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 ## The navigation gizmo's only output is a canonical view request. Keeping the
@@ -3045,6 +3056,8 @@ func _set_gizmo_suppressed(on: bool) -> void:
 func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dictionary:
 	var opt: Dictionary = Gfx.render_optimization_profile() if Gfx != null else {"shadows": true, "gi": false, "ssao": true, "ssil": false, "ssr": false, "volumetric_fog": false, "msaa_cap": 2, "scale": 1.0}
 	var capped_msaa := mini(clampi(requested_msaa, 0, 3), int(opt.get("msaa_cap", 3)))
+	if (OS.get_name() == "Android" or OS.get_name() == "iOS") and Gfx != null and not Gfx.risk_enabled:
+		capped_msaa = mini(capped_msaa, 1)
 	probe.msaa_3d = Gfx.MSAA_MODES[capped_msaa] if Gfx != null else capped_msaa
 	probe.use_occlusion_culling = Gfx.occlusion_culling if Gfx != null else true
 	var scale := clampf(float(opt.get("scale", 1.0)), 0.5, 1.0)
@@ -3071,8 +3084,22 @@ func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dic
 						if light is Light3D:
 							(light as Light3D).shadow_enabled = false
 	else:
-		probe.positional_shadow_atlas_size = Gfx.SHADOW_ATLAS[clampi(Gfx.shadow_quality, 0, 3)] if Gfx != null else 2048
+		probe.positional_shadow_atlas_size = Gfx.shadow_atlas_for(Gfx.shadow_quality) if Gfx != null else 2048
 	return opt
+
+
+func _pause_main_viewport_for_capture() -> void:
+	if _viewport != null:
+		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
+
+func _restore_main_viewport_after_capture() -> void:
+	if _viewport == null or _capture_probe_depth > 0:
+		return
+	if _interactive or _playback_active or (render_mode and doc != null and doc.is_playing):
+		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	else:
+		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _restore_doc_light_shadows() -> void:
@@ -3098,6 +3125,7 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	if _draft_active:
 		_end_draft()
 	_capture_probe_depth += 1
+	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	_reuse_probe_grid_was_on = _grid_on
 	_set_grid_strength(0.0)
@@ -3153,6 +3181,7 @@ func end_capture_probe() -> void:
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
+	_restore_main_viewport_after_capture()
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = _reuse_probe_markers_were_hidden
@@ -3179,6 +3208,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 		_end_draft()
 		await RenderingServer.frame_post_draw
 	_capture_probe_depth += 1
+	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	var grid_visible := _grid_on
 	_set_grid_strength(0.0)
@@ -3216,6 +3246,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
+	_restore_main_viewport_after_capture()
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden
@@ -3242,6 +3273,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 		_end_draft()
 		await RenderingServer.frame_post_draw
 	_capture_probe_depth += 1
+	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	var grid_visible := _grid_on
 	_set_grid_strength(0.0)
@@ -3276,6 +3308,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
+	_restore_main_viewport_after_capture()
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden

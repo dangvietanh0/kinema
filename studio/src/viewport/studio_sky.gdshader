@@ -73,7 +73,7 @@ vec3 sample_hdri(vec3 dir) {
 
 void sky() {
 	vec3 color;
-	if (use_hdri) {
+	if use_hdri {
 		color = sample_hdri(normalize(EYEDIR));
 	} else {
 		float height = EYEDIR.y;
@@ -82,7 +82,7 @@ void sky() {
 
 		// A soft pool of light behind the working area adds depth without acting
 		// as a second sun.
-		float facing = max(0.0, 1.0 - length(EYEDIR.xz));
+		float facing = max(0.0001, 1.0 - length(EYEDIR.xz));
 		color += glow_color * pow(facing, 3.0) * glow_strength;
 
 		if (LIGHT0_ENABLED) {
@@ -92,7 +92,7 @@ void sky() {
 
 			// Atmospheric Mie horizon scatter aligned to the key sun direction.
 			float horizon_band = exp(-abs(EYEDIR.y) * 5.2);
-			float sun_align = pow(max(dot(normalize(EYEDIR), normalize(LIGHT0_DIRECTION)), 0.0), 3.0);
+			float sun_align = pow(max(dot(normalize(EYEDIR), normalize(LIGHT0_DIRECTION)), 0.0001), 3.0);
 			color += LIGHT0_COLOR * LIGHT0_ENERGY * horizon_band * (0.045 + 0.14 * sun_align);
 
 			// The visible sun core. The radius is clamped so the disc stays
@@ -102,7 +102,7 @@ void sky() {
 
 			// A wide, low-brightness halo keeps the sun readable against the
 			// lifted gradient without becoming a second light source.
-			float halo = 1.0 - smoothstep(0.0, halo_angle * 1.35, angle);
+			float halo = max(0.0001, 1.0 - smoothstep(0.0, halo_angle * 1.35, angle));
 			color += disc_color * pow(halo, 1.4) * halo_gain;
 		}
 	}
@@ -118,7 +118,7 @@ void sky() {
 
 		vec3 sun_dir = LIGHT0_ENABLED ? normalize(LIGHT0_DIRECTION) : normalize(vec3(0.4, 0.6, 0.5));
 		vec3 sun_col = LIGHT0_ENABLED ? (LIGHT0_COLOR * clamp(LIGHT0_ENERGY, 0.2, 3.0)) : vec3(1.0);
-		float sun_dot = max(dot(normalize(EYEDIR), sun_dir), 0.0);
+		float sun_dot = max(dot(normalize(EYEDIR), sun_dir), 0.0001);
 		// Henyey-Greenstein-like forward scattering for cloud silver lining.
 		float scatter = pow(sun_dot, 6.0) * 0.75 + pow(sun_dot, 2.0) * 0.25;
 		float self_shadow = 1.0 - smoothstep(threshold, threshold + 0.35, fbm_clouds(cloud_uv + wind + sun_dir.xz * 0.18));

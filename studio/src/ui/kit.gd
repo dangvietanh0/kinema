@@ -884,6 +884,7 @@ func _ensure_scroll_body(scroll: ScrollContainer) -> void:
 	scroll.add_child(body)
 	scroll.move_child(body, 0)
 	for child in existing:
+		child.owner = null
 		child.reparent(body, false)
 
 

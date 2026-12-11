@@ -322,6 +322,16 @@ func _test_editing_markers() -> void:
 	_check(sky_code.contains("mod(") and not sky_code.contains("456.21"),
 		"studio_sky.gdshader uses bounded mod() noise safe for Mali fp16")
 
+	# Capture probe pauses PreviewViewport so two 3D worlds never fight Mali GPU memory.
+	_check(_view.begin_capture_probe(Vector2i(64, 64), 0, false), "capture probe begins cleanly")
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"capture probe disables main PreviewViewport updates while capturing")
+	_view.end_capture_probe()
+	_check(_view._viewport.render_target_update_mode != SubViewport.UPDATE_DISABLED,
+		"end_capture_probe restores PreviewViewport updates")
+	_check(_view.has_method("voxel_subdiv_for") and int(_view.call("voxel_subdiv_for", "Android")) == VoxelGI.SUBDIV_64,
+		"Android VoxelGI uses SUBDIV_64 to prevent Mali OOM")
+
 
 # -------------------------------------------------------------------------
 # 2. Real 3D bodies

@@ -91,7 +91,7 @@ var scale_3d := 1.0
 var max_fps := 60
 var gi_half_res := true
 var ssao_half_res := true
-var shadow_16bit := true
+var shadow_16bit := false
 var occlusion_culling := true
 var lod_bias := 1.2
 # Draft quality keeps the editor responsive while the camera, gizmo or
@@ -555,16 +555,41 @@ func resolve_startup_renderer(preference: String, pending: String, actual: Strin
 		"reason": "The selected renderer was not accepted after two restarts. The platform default renderer is active.",
 	}
 
+func ensure_renderer_for(pref: String, pending: String, actual: String, attempts: int, platform: String, ready: bool) -> Dictionary:
+	var resolved := platform if platform != "" else OS.get_name()
+	if pending == "":
+		if pref != "" and pref != actual and is_renderer_supported(pref, resolved):
+			return {
+				"action": "restart",
+				"preference": pref,
+				"pending": pref,
+				"args": build_restart_args(pref, resolved),
+				"reason": "",
+			}
+		return {"action": "none", "preference": pref, "pending": "", "args": PackedStringArray(), "reason": ""}
+	return resolve_startup_renderer(pref, pending, actual, attempts, resolved, ready)
+
+
 func ensure_renderer() -> Dictionary:
 	if renderer_pending == "":
-		return {"action": "none", "preference": renderer_preference, "pending": "", "args": PackedStringArray()}
+		var relaunch := ensure_renderer_for(renderer_preference, "", actual_method(), renderer_attempts, OS.get_name(), renderer_ready)
+		if str(relaunch.get("action", "none")) == "restart":
+			renderer_pending = str(relaunch.get("pending", renderer_preference))
+			renderer_attempts = 1
+			renderer_attempt_at = Time.get_unix_time_from_system()
+			# Keep renderer_ready if this backend was already proven on an
+			# earlier launch; only prepare_renderer_switch() marks an unproven switch.
+			_restart_request = relaunch.get("args", PackedStringArray())
+			last_renderer_error = ""
+			save_preferences()
+		return relaunch
 	var request := renderer_pending
 	var now := Time.get_unix_time_from_system()
 	# A stale pending request is not retried forever. If the first attempt is
 	# older than the verification window, treat it as failed.
 	if renderer_attempt_at > 0.0 and now - renderer_attempt_at > 60.0:
 		renderer_attempts = 2
-	var result := resolve_startup_renderer(
+	var result := ensure_renderer_for(
 		renderer_preference, renderer_pending, actual_method(), renderer_attempts,
 		OS.get_name(), renderer_ready
 	)
@@ -633,6 +658,14 @@ func consume_restart_request() -> PackedStringArray:
 # Apply
 # -------------------------------------------------------------------------
 
+func shadow_atlas_for(quality: int, platform: String = OS.get_name(), risk: bool = risk_enabled) -> int:
+	var idx := clampi(quality, 0, 3)
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile and not risk:
+		return [1024, 1024, 2048, 2048][idx]
+	return SHADOW_ATLAS[idx]
+
+
 func apply_globals() -> void:
 	var profile := safe_forward_plus_profile()
 	var quality := int(profile["shadow_quality"])
@@ -640,7 +673,7 @@ func apply_globals() -> void:
 	RenderingServer.gi_set_use_half_resolution(gi_half_res)
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
-	RenderingServer.directional_shadow_atlas_set_size(SHADOW_ATLAS[clampi(quality, 0, 3)], shadow_16bit)
+	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas_for(quality), shadow_16bit)
 
 func uses_sdfgi_for(platform: String = OS.get_name(), method: String = renderer_name(), mode: String = gi_mode) -> bool:
 	if method != "forward_plus":
@@ -676,7 +709,7 @@ func apply_viewport(viewport: Viewport) -> void:
 	viewport.scaling_3d_scale = scale
 	viewport.scaling_3d_mode = scaling_mode_for(OS.get_name(), renderer_name(), scale)
 	viewport.use_taa = bool(profile["taa"]) and is_forward()
-	viewport.positional_shadow_atlas_size = SHADOW_ATLAS[quality]
+	viewport.positional_shadow_atlas_size = shadow_atlas_for(quality)
 	var base_lod := 1.4 if quality <= 1 else (0.85 if quality == 2 else 0.4)
 	viewport.mesh_lod_threshold = base_lod * clampf(lod_bias, 0.5, 2.5)
 
@@ -697,14 +730,13 @@ func apply_environment(env: Environment) -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.58 if (sdfgi_active or voxel_active) else 0.65
 	env.ambient_light_energy = 0.30 if (sdfgi_active or voxel_active) else 0.38
-	env.ssao_enabled = bool(profile["ssao"]) and vulkan
+	env.ssao_enabled = bool(profile["ssao"]) and forward
 	# SSAO quality is not an Environment property: in Godot 4.7 it lives on
 	# RenderingServer as a global quality override (very low..ultra).
-	if vulkan:
-		# adaptive_target is a 0..1 rate: 1.0 asks for the highest quality the
-		# selected preset can sustain, rather than a frame budget.
+	if forward:
+		var q_lvl := mini(ssao_quality + 1, 2) if (mobile_platform and not risk_enabled) else clampi(ssao_quality + 1, 1, 4)
 		RenderingServer.environment_set_ssao_quality(
-			clampi(ssao_quality + 1, 1, 4), ssao_half_res, 1.0, 2, 0.0, 0.0
+			q_lvl, ssao_half_res, 1.0, 2, 0.0, 0.0
 		)
 	env.ssil_enabled = bool(profile["ssil"]) and forward
 	env.ssil_radius = 4.5
@@ -964,7 +996,7 @@ func default_environment(env: Environment) -> void:
 	# apply_environment() below, so do not set a second value here.
 	env.tonemap_white = 6.0
 
-	env.ssao_enabled = true
+	env.ssao_enabled = renderer_name() != "mobile"
 	env.ssao_radius = 1.25
 	env.ssao_intensity = 1.95
 	env.ssao_power = 1.65
