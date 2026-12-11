@@ -642,6 +642,26 @@ func apply_globals() -> void:
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.directional_shadow_atlas_set_size(SHADOW_ATLAS[clampi(quality, 0, 3)], shadow_16bit)
 
+func uses_sdfgi_for(platform: String = OS.get_name(), method: String = renderer_name(), mode: String = gi_mode) -> bool:
+	if method != "forward_plus":
+		return false
+	if mode == "voxel":
+		return false
+	var mobile := platform == "Android" or platform == "iOS"
+	# On Android/iOS Forward+, "auto" routes GI through VoxelGI to avoid Mali
+	# Vulkan SDFGI 3D clipmap compute crashes when the camera moves/orbits.
+	if mobile and mode != "sdfgi":
+		return false
+	return true
+
+
+func scaling_mode_for(platform: String = OS.get_name(), method: String = renderer_name(), scale: float = 1.0) -> Viewport.Scaling3DMode:
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile:
+		return Viewport.SCALING_3D_MODE_BILINEAR
+	return Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and method == "forward_plus") else Viewport.SCALING_3D_MODE_BILINEAR
+
+
 func apply_viewport(viewport: Viewport) -> void:
 	if viewport == null:
 		return
@@ -654,7 +674,7 @@ func apply_viewport(viewport: Viewport) -> void:
 	viewport.msaa_3d = MSAA_MODES[msaa_idx]
 	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (msaa_idx == 0 and preset != "performance") else Viewport.SCREEN_SPACE_AA_DISABLED
 	viewport.scaling_3d_scale = scale
-	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if (scale < 0.999 and is_forward()) else Viewport.SCALING_3D_MODE_BILINEAR
+	viewport.scaling_3d_mode = scaling_mode_for(OS.get_name(), renderer_name(), scale)
 	viewport.use_taa = bool(profile["taa"]) and is_forward()
 	viewport.positional_shadow_atlas_size = SHADOW_ATLAS[quality]
 	var base_lod := 1.4 if quality <= 1 else (0.85 if quality == 2 else 0.4)
@@ -672,8 +692,8 @@ func apply_environment(env: Environment) -> void:
 	env.tonemap_exposure = exposure
 	# Keep ambient sky energy disciplined so shadow sides hold real contrast and
 	# distance-attenuated lights remain visually distinct instead of fullbright.
-	var sdfgi_active := gi_enabled and forward and gi_mode != "voxel"
-	var voxel_active := gi_enabled and vulkan and (not forward or gi_mode == "voxel")
+	var sdfgi_active := gi_enabled and uses_sdfgi_for(OS.get_name(), method, gi_mode)
+	var voxel_active := gi_enabled and vulkan and not sdfgi_active
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.58 if (sdfgi_active or voxel_active) else 0.65
 	env.ambient_light_energy = 0.30 if (sdfgi_active or voxel_active) else 0.38

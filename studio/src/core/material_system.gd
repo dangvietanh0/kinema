@@ -959,10 +959,14 @@ func apply_object(object_id: String) -> void:
 		var part_path := str(root.get_path_to(mesh_instance))
 		var surface_count := mesh_instance.mesh.get_surface_count()
 		var assigned: Array = []
+		var is_plane := kind == "mesh" and str(obj.get("primitive", "")) == "plane"
 		for surface in range(surface_count):
 			var material_id := resolve_assignment(object_id, part_path, surface)
 			if material_id != "":
-				mesh_instance.set_surface_override_material(surface, viewport_material_for(material_id))
+				var mat: Material = viewport_material_for(material_id)
+				if is_plane:
+					mat = _double_sided_variant(mat)
+				mesh_instance.set_surface_override_material(surface, mat)
 				assigned.append(surface)
 			else:
 				mesh_instance.set_surface_override_material(surface, null)
@@ -981,6 +985,21 @@ func apply_object(object_id: String) -> void:
 							mesh_instance.set_surface_override_material(surface, legacy)
 
 
+func _double_sided_variant(mat: Material) -> Material:
+	if mat is StandardMaterial3D:
+		var std := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+		std.cull_mode = BaseMaterial3D.CULL_DISABLED
+		return std
+	if mat is ShaderMaterial:
+		var sm := (mat as ShaderMaterial).duplicate() as ShaderMaterial
+		if sm.shader != null:
+			var sh := Shader.new()
+			sh.code = sm.shader.code.replace("cull_back", "cull_disabled")
+			sm.shader = sh
+		return sm
+	return mat
+
+
 func _legacy_material(obj: Dictionary) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = Color.from_string(str(obj.get("color", "#AAB2BF")), Color(0.66, 0.66, 0.66))
@@ -988,6 +1007,8 @@ func _legacy_material(obj: Dictionary) -> StandardMaterial3D:
 	material.metallic = clampf(float(obj.get("metallic", 0.0)), 0.0, 1.0)
 	material.metallic_specular = 0.5
 	material.rim_enabled = false
+	if str(obj.get("primitive", "")) == "plane":
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return material
 
 

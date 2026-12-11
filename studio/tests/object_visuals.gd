@@ -275,6 +275,53 @@ func _test_editing_markers() -> void:
 	_view.set_render_mode(false)
 	await get_tree().process_frame
 
+	# Plane double-sided rendering (never invisible from behind).
+	var plane_id: String = _doc.add_primitive("plane", Vector3.ZERO)
+	var plane_mi := _doc.nodes[plane_id].get_node_or_null("Mesh") as MeshInstance3D
+	_check(plane_mi != null and plane_mi.material_override is StandardMaterial3D and (plane_mi.material_override as StandardMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED,
+		"plane primitive uses CULL_DISABLED so back faces remain visible")
+	var plane_mat_id: String = _doc.material_system.create_material("Plane Mat")
+	_doc.material_system.assign_material(plane_id, plane_mat_id)
+	var plane_override: Material = plane_mi.get_surface_override_material(0)
+	_check(plane_override is StandardMaterial3D and (plane_override as StandardMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED,
+		"assigned material on plane keeps CULL_DISABLED")
+
+	# Thin-scaled cube survives duplicate & reload without turning zero-scale/transparent, and duplicate preserves position.
+	var thin_id: String = _doc.add_primitive("box", Vector3(1.5, 0.5, -0.5))
+	_doc.set_selection(thin_id)
+	var snap_was: bool = _doc.snap
+	_doc.snap = true
+	_view.set_tool("scale")
+	_view._start_gizmo("y", Vector2(200, 200))
+	_view._apply_gizmo_drag(Vector2(0, 2000))
+	_view._finish_gizmo()
+	_doc.snap = snap_was
+	var thin_node: Node3D = _doc.nodes[thin_id]
+	_check(thin_node.scale.y >= 0.005,
+		"snapped gizmo scale clamps above singular zero (scale.y=%.4f >= 0.005)" % thin_node.scale.y)
+	_doc.duplicate_selected()
+	var dup_id: String = _doc.selected_id
+	var dup_node: Node3D = _doc.nodes.get(dup_id)
+	_check(dup_id != thin_id and dup_node != null and dup_node.position.is_equal_approx(Vector3(1.5, 0.5, -0.5)),
+		"duplicate_selected keeps exact original position")
+	var dup_mi := dup_node.get_node_or_null("Mesh") as MeshInstance3D if dup_node != null else null
+	_check(dup_node != null and dup_node.visible and dup_node.scale.y >= 0.005 and dup_mi != null and dup_mi.material_override != null,
+		"duplicated thin cube stays opaque and non-singular")
+	var saved_data: Dictionary = _doc.to_data()
+	var reload_doc := DocumentScript.new()
+	add_child(reload_doc)
+	reload_doc.load_project(saved_data, _doc.project_dir)
+	var reloaded_node: Node3D = reload_doc.nodes.get(dup_id)
+	var reloaded_mi := reloaded_node.get_node_or_null("Mesh") as MeshInstance3D if reloaded_node != null else null
+	_check(reloaded_node != null and reloaded_node.visible and reloaded_node.scale.y >= 0.005 and reloaded_mi != null and reloaded_mi.material_override != null,
+		"reloaded thin cube stays opaque and non-singular")
+	reload_doc.queue_free()
+
+	# Studio sky shader keeps bounded coordinates for mobile fp16 stability.
+	var sky_code := FileAccess.get_file_as_string("res://src/viewport/studio_sky.gdshader")
+	_check(sky_code.contains("mod(") and not sky_code.contains("456.21"),
+		"studio_sky.gdshader uses bounded mod() noise safe for Mali fp16")
+
 
 # -------------------------------------------------------------------------
 # 2. Real 3D bodies

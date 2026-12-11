@@ -400,3 +400,17 @@ func _test_settings_risk_ui() -> void:
 			"fast render optimization disables GI and lowers scale")
 		_check(bool(full_p.get("shadows", false)) and is_equal_approx(float(full_p.get("scale", 0.0)), 1.0),
 			"full render optimization preserves shadows and 100% scale")
+	# Android Forward+ uses VoxelGI (auto) & BILINEAR scaling instead of Mali-crashing SDFGI/FSR.
+	var prev_gi := Gfx.gi_enabled
+	var prev_gi_mode := Gfx.gi_mode
+	var prev_scale := Gfx.scale_3d
+	Gfx.gi_enabled = true
+	Gfx.gi_mode = "auto"
+	Gfx.scale_3d = 0.85
+	_check(Gfx.has_method("uses_sdfgi_for") and not bool(Gfx.call("uses_sdfgi_for", "Android", "forward_plus")),
+		"Android Forward+ auto GI routes away from SDFGI compute clipmaps")
+	_check(Gfx.has_method("scaling_mode_for") and int(Gfx.call("scaling_mode_for", "Android", "forward_plus", 0.85)) == Viewport.SCALING_3D_MODE_BILINEAR,
+		"Android Forward+ avoids FSR compute upscale crash by using BILINEAR")
+	Gfx.gi_enabled = prev_gi
+	Gfx.gi_mode = prev_gi_mode
+	Gfx.scale_3d = prev_scale

@@ -319,6 +319,9 @@ func _test_handles_and_drag() -> void:
 		var axis_tip := _handle_pos(axis_name)
 		_check(axis_tip != Vector2.INF and _view._hit_gizmo(axis_tip) == axis_name,
 			"a tap on the projected %s tip hits that axis" % axis_name.to_upper())
+	var x_shaft_mid := origin.lerp(_handle_pos("x"), 0.55)
+	_check(_view._hit_gizmo(x_shaft_mid) == "x",
+		"tapping the middle of the X arrow shaft hits X instead of orbiting")
 
 	# The hit target scales with the visual: at least the 22 px floor, and
 	# wider for the larger arm. Inside the radius hits, beyond it misses.

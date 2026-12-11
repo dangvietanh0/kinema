@@ -28,9 +28,10 @@ uniform float cloud_density : hint_range(0.0, 2.0) = 0.72;
 uniform float cloud_speed : hint_range(0.0, 0.2) = 0.025;
 
 float hash21(vec2 p) {
-	p = fract(p * vec2(123.34, 456.21));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
+	vec2 q = mod(p, 289.0);
+	vec3 r = mod(vec3(q.xyx) * vec3(0.1031, 0.1030, 0.0973), 1.0);
+	r += dot(r, r.yzx + 33.33);
+	return fract((r.x + r.y) * r.z);
 }
 
 float value_noise(vec2 p) {
@@ -48,9 +49,10 @@ float fbm_clouds(vec2 p) {
 	float value = 0.0;
 	float amp = 0.5;
 	mat2 rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
+	vec2 q = mod(p, 289.0);
 	for (int i = 0; i < 4; i++) {
-		value += amp * value_noise(p);
-		p = rot * p * 2.05 + vec2(13.7, 7.3);
+		value += amp * value_noise(q);
+		q = mod(rot * q * 2.03 + vec2(13.7, 7.3), 289.0);
 		amp *= 0.5;
 	}
 	return value;
@@ -105,10 +107,10 @@ void sky() {
 		}
 	}
 
-	if (clouds_enabled && EYEDIR.y > 0.005) {
-		float horizon_fade = smoothstep(0.005, 0.22, EYEDIR.y);
-		vec2 cloud_uv = EYEDIR.xz / (EYEDIR.y + 0.14) * 1.45;
-		vec2 wind = vec2(TIME * cloud_speed, TIME * cloud_speed * 0.35);
+	if (clouds_enabled && EYEDIR.y > 0.02) {
+		float horizon_fade = smoothstep(0.02, 0.26, EYEDIR.y);
+		vec2 cloud_uv = EYEDIR.xz / (EYEDIR.y + 0.28) * 1.25;
+		vec2 wind = vec2(mod(TIME * cloud_speed, 289.0), mod(TIME * cloud_speed * 0.35, 289.0));
 		float n = fbm_clouds(cloud_uv + wind);
 		float threshold = mix(0.74, 0.26, clamp(cloud_coverage, 0.0, 1.0));
 		float shape = smoothstep(threshold, threshold + 0.30, n);

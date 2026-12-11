@@ -479,7 +479,7 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	obj["visible"] = bool(raw.get("visible", true))
 	obj["position"] = _json_to_vec3(raw.get("position", [0, 0, 0]))
 	obj["rotation"] = _json_to_quat(raw.get("rotation", [0, 0, 0, 1]))
-	obj["scale"] = _json_to_vec3(raw.get("scale", [1, 1, 1]))
+	obj["scale"] = _safe_scale(_json_to_vec3(raw.get("scale", [1, 1, 1])))
 	obj["color"] = str(raw.get("color", "#A8A8A8"))
 	obj["roughness"] = clampf(float(raw.get("roughness", 0.48)), 0.0, 1.0)
 	obj["metallic"] = clampf(float(raw.get("metallic", 0.0)), 0.0, 1.0)
@@ -819,7 +819,7 @@ func _spawn_object(obj: Dictionary) -> void:
 	node.name = "Object_" + id
 	node.position = _as_vec3(obj.get("position", Vector3.ZERO))
 	node.quaternion = _as_quat(obj.get("rotation", Quaternion.IDENTITY))
-	node.scale = _as_vec3(obj.get("scale", Vector3.ONE))
+	node.scale = _safe_scale(_as_vec3(obj.get("scale", Vector3.ONE)))
 	node.visible = bool(obj.get("visible", true))
 	node.set_meta("kinema_id", id)
 	add_child(node)
@@ -877,19 +877,22 @@ func _spawn_refresh(id: String) -> void:
 		return
 	node.position = _as_vec3(obj.get("position", Vector3.ZERO))
 	node.quaternion = _as_quat(obj.get("rotation", Quaternion.IDENTITY))
-	node.scale = _as_vec3(obj.get("scale", Vector3.ONE))
+	node.scale = _safe_scale(_as_vec3(obj.get("scale", Vector3.ONE)))
 	_apply_visual_properties(node, obj)
 
 func _build_mesh_visual(node: Node3D, obj: Dictionary) -> void:
 	var mesh_instance := MeshInstance3D.new()
 	mesh_instance.name = "Mesh"
-	mesh_instance.mesh = _make_primitive(str(obj.get("primitive", "box")))
+	var prim := str(obj.get("primitive", "box"))
+	mesh_instance.mesh = _make_primitive(prim)
 	var material := StandardMaterial3D.new()
 	material.albedo_color = _hex_color(str(obj.get("color", "#AAB2BF")))
 	material.roughness = clampf(float(obj.get("roughness", 0.48)), 0.0, 1.0)
 	material.metallic = clampf(float(obj.get("metallic", 0.0)), 0.0, 1.0)
 	material.metallic_specular = 0.5
 	material.rim_enabled = false
+	if prim == "plane":
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mesh_instance.material_override = material
 	node.add_child(mesh_instance)
 
@@ -1891,7 +1894,8 @@ func duplicate_selected() -> void:
 	var copy := src.duplicate(true)
 	copy["id"] = _new_id()
 	copy["name"] = _unique_name(str(src.get("name", "Object")) + " Copy")
-	copy["position"] = _as_vec3(src.get("position", Vector3.ZERO)) + Vector3(0.35, 0.0, 0.35)
+	copy["position"] = _as_vec3(src.get("position", Vector3.ZERO))
+	copy["scale"] = _safe_scale(_as_vec3(src.get("scale", Vector3.ONE)))
 	objects.append(copy)
 	_spawn_object(copy)
 	end_edit()
@@ -2330,13 +2334,22 @@ func set_object_transform(id: String, position: Vector3, rotation: Quaternion, p
 		if wrote_key:
 			keyframes_changed.emit(id)
 
+func _safe_scale(v: Vector3) -> Vector3:
+	return Vector3(
+		0.005 if absf(v.x) < 0.005 else v.x,
+		0.005 if absf(v.y) < 0.005 else v.y,
+		0.005 if absf(v.z) < 0.005 else v.z
+	)
+
+
 func _apply_pose_to_node(id: String, position: Vector3, rotation: Quaternion, p_scale: Vector3) -> void:
 	var node: Node3D = nodes.get(id)
 	if node == null:
 		return
+	var safe_s := _safe_scale(p_scale)
 	node.position = position
 	node.quaternion = rotation
-	node.scale = p_scale
+	node.scale = safe_s
 	var obj := get_object(id)
 	if not obj.is_empty():
 		obj["position"] = node.position

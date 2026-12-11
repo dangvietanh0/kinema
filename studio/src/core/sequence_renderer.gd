@@ -61,11 +61,11 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 		and _view.has_method("capture_probe_frame") \
 		and _view.has_method("end_capture_probe")
 	if reuse_probe:
-		reuse_probe = bool(_view.call("begin_capture_probe", size, msaa, transparent_bg))
+		reuse_probe = bool(_view.begin_capture_probe(size, msaa, transparent_bg))
 	for index in range(frame_count):
 		if cancel.is_valid() and bool(cancel.call()):
 			if reuse_probe:
-				_view.call("end_capture_probe")
+				_view.end_capture_probe()
 			_remove_tree(output_dir)
 			_restore_transport(was_playing, original_time)
 			return {"ok": false, "cancelled": true, "error": "Render cancelled.", "frames_dir": "", "frame_count": 0}
@@ -77,10 +77,14 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 		if _document.rig_system != null and _document.rig_system.has_method("solve_ik"):
 			_document.rig_system.solve_ik("")
 		var camera := _camera_for(camera_id)
-		var image: Image = await (_view.call("capture_probe_frame", camera["transform"], camera["fov"]) if reuse_probe else _view.capture_with_camera(size, msaa, camera["transform"], camera["fov"], transparent_bg))
+		var image: Image = null
+		if reuse_probe:
+			image = await _view.capture_probe_frame(camera["transform"], camera["fov"])
+		else:
+			image = await _view.capture_with_camera(size, msaa, camera["transform"], camera["fov"], transparent_bg)
 		if image == null or image.is_empty():
 			if reuse_probe:
-				_view.call("end_capture_probe")
+				_view.end_capture_probe()
 			_restore_transport(was_playing, original_time)
 			return {"ok": false, "error": "Capture failed at frame %d (%dx%d)." % [index + 1, width, height], "frames_dir": output_dir, "frame_count": index}
 		if image.get_width() != width or image.get_height() != height:
@@ -90,13 +94,13 @@ func render(options: Dictionary, progress: Callable = Callable(), cancel: Callab
 		var path := output_dir.path_join(frame_name(index))
 		if image.save_png(path) != OK:
 			if reuse_probe:
-				_view.call("end_capture_probe")
+				_view.end_capture_probe()
 			_restore_transport(was_playing, original_time)
 			return {"ok": false, "error": "Could not write frame %d." % (index + 1), "frames_dir": output_dir, "frame_count": index}
 		if progress.is_valid():
 			progress.call(index + 1, frame_count)
 	if reuse_probe:
-		_view.call("end_capture_probe")
+		_view.end_capture_probe()
 	_restore_transport(was_playing, original_time)
 	return {
 		"ok": true,

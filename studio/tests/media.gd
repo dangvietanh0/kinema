@@ -1069,6 +1069,24 @@ func _test_mp4_backend_contract() -> void:
 	_check(sheet_wrap._status_label != null and sheet_wrap._status_label.autowrap_mode != TextServer.AUTOWRAP_OFF,
 		"MediaExportSheet status label wraps long error text")
 	sheet_wrap.queue_free()
+	var seq_src := FileAccess.get_file_as_string("res://src/core/sequence_renderer.gd")
+	_check(not seq_src.contains('.call("capture_probe_frame"'),
+		"SequenceRenderer awaits capture_probe_frame directly without dynamic .call()")
+	var probe_view := ProbeReuseFakeView.new()
+	add_child(probe_view)
+	var prev_reuse: Variant = Prefs.get_value("render.reuse_probe", true)
+	Prefs.set_value("render.reuse_probe", true)
+	var probe_renderer := SequenceRenderer.new()
+	probe_renderer.setup(_doc, probe_view)
+	var probe_dir := FIXTURE_DIR.path_join("render_probe_reuse")
+	var probe_res: Dictionary = await probe_renderer.render({
+		"width": 32, "height": 32, "fps": 12, "start": 0.0, "end": 0.2,
+		"frame_count": 2, "output_dir": probe_dir,
+	})
+	_check(bool(probe_res.get("ok", false)) and probe_view.probe_frames == 2,
+		"SequenceRenderer reuses async capture_probe_frame cleanly (frames=%d)" % probe_view.probe_frames)
+	Prefs.set_value("render.reuse_probe", prev_reuse)
+	probe_view.queue_free()
 
 
 # -------------------------------------------------------------------------
@@ -1381,3 +1399,22 @@ func _remove_tree(path: String) -> void:
 		entry = dir.get_next()
 	dir.list_dir_end()
 	DirAccess.remove_absolute(path)
+
+
+class ProbeReuseFakeView extends Node:
+	var probe_frames := 0
+	var _size := Vector2i(32, 32)
+
+	func begin_capture_probe(size: Vector2i, _msaa: int, _transparent_bg := false) -> bool:
+		_size = size
+		return true
+
+	func capture_probe_frame(_xform: Transform3D, _fov: float) -> Image:
+		await get_tree().process_frame
+		probe_frames += 1
+		var image := Image.create(_size.x, _size.y, false, Image.FORMAT_RGBA8)
+		image.fill(Color(0.3, 0.4, 0.5, 1.0))
+		return image
+
+	func end_capture_probe() -> void:
+		pass

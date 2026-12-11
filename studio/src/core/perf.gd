@@ -132,6 +132,8 @@ static func next_preview_scale(current: float, measured_fps: float, p_target_fps
 func _adapt() -> void:
 	if not adaptive_quality or _adapt_cooldown > 0.0 or fps <= 0.0:
 		return
+	if _view != null and _view.has_method("is_interactive") and bool(_view.call("is_interactive")):
+		return
 	var next := next_preview_scale(preview_scale, fps, target_fps, min_preview_scale)
 	if is_equal_approx(next, preview_scale):
 		return

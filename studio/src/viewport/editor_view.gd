@@ -134,9 +134,11 @@ var _modeling_drag_pivot := Vector3.ZERO
 var _modeling_drag_dirty := false
 var _gizmo_start_screen := Vector2.ZERO
 var _gizmo_screen_dir := Vector2.RIGHT
+var _gizmo_rotate_tangent := Vector2.RIGHT
 var _gizmo_world_len := 1.0
 var _gizmo_drag := Vector2.ZERO
 var _gizmo_handles: Array = []
+var _probe_refresh_pending := false
 ## Workbench preferences that affect direct manipulation. Defaults match the
 ## historical behaviour; Settings writes the real values.
 var gizmo_scale := 1.0
@@ -353,7 +355,9 @@ func _sync_voxel_gi() -> void:
 	if _voxel_gi == null:
 		return
 	var method := Gfx.renderer_name()
-	var wants_voxel := Gfx.gi_enabled and (method == "mobile" or Gfx.gi_mode == "voxel")
+	var vulkan := method == "forward_plus" or method == "mobile"
+	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
+	var wants_voxel := Gfx.gi_enabled and vulkan and not sdfgi
 	_voxel_gi.visible = wants_voxel
 	if _voxel_gi.data != null:
 		_voxel_gi.data.energy = clampf(Gfx.gi_energy, 0.0, 3.0)
@@ -366,7 +370,8 @@ func bake_voxel_gi() -> void:
 	var method := Gfx.renderer_name()
 	if method != "forward_plus" and method != "mobile":
 		return
-	_voxel_gi.visible = Gfx.gi_enabled and (method == "mobile" or Gfx.gi_mode == "voxel")
+	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
+	_voxel_gi.visible = Gfx.gi_enabled and not sdfgi
 	if not _voxel_gi.visible or doc == null:
 		return
 	_voxel_gi.bake(doc, false)
@@ -379,7 +384,7 @@ func bake_voxel_gi() -> void:
 func _on_sky_changed() -> void:
 	apply_document_sky()
 	refresh_reflection_probe()
-	if Gfx.gi_enabled and (Gfx.renderer_name() == "mobile" or Gfx.gi_mode == "voxel"):
+	if Gfx.gi_enabled and not Gfx.uses_sdfgi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode):
 		call_deferred("bake_voxel_gi")
 	_repaint()
 
@@ -880,7 +885,10 @@ func _on_transform_changed(_id: String) -> void:
 	_gizmo_dirty = true
 	_note_edit_burst()
 	if render_mode:
-		refresh_reflection_probe()
+		if _interactive:
+			_probe_refresh_pending = true
+		else:
+			refresh_reflection_probe()
 	_repaint()
 
 func _on_keyframes_changed(_id: String) -> void:
@@ -1661,7 +1669,7 @@ func gizmo_hit_radius() -> float:
 	# Ring samples sit at 0.74 of the arm, so divide them back to the arm.
 	if tool == "rotate":
 		reach /= 0.74
-	return maxf(22.0, reach * 0.30)
+	return maxf(26.0, reach * 0.34)
 
 
 func _hit_gizmo(point: Vector2) -> String:
@@ -1673,11 +1681,32 @@ func _hit_gizmo(point: Vector2) -> String:
 	var radius := gizmo_hit_radius()
 	var best := ""
 	var best_distance := radius
+	var origin_pt := Vector2.INF
 	for handle in _gizmo_handles:
-		var distance := point.distance_to(handle["pos"])
+		var ax := str(handle.get("axis", ""))
+		var hpos: Vector2 = handle["pos"]
+		if ax == "free":
+			origin_pt = hpos
+		var distance := point.distance_to(hpos)
 		if distance <= best_distance:
 			best_distance = distance
-			best = str(handle["axis"])
+			best = ax
+	# For move/scale, also test along the visible arrow/cube shaft segments so
+	# touching the middle of an axis arm grabs it reliably instead of orbiting.
+	if best == "" and tool != "rotate" and origin_pt != Vector2.INF:
+		var shaft_radius := minf(radius * 0.65, 22.0)
+		var best_shaft := shaft_radius
+		for handle in _gizmo_handles:
+			var ax := str(handle.get("axis", ""))
+			if ax == "free":
+				continue
+			var tip_pt: Vector2 = handle["pos"]
+			var seg_start := origin_pt.lerp(tip_pt, 0.22)
+			var closest := Geometry2D.get_closest_point_to_segment(point, seg_start, tip_pt)
+			var d := point.distance_to(closest)
+			if d <= best_shaft:
+				best_shaft = d
+				best = ax
 	return best
 
 func _selected_import_part() -> Node3D:
@@ -1766,6 +1795,8 @@ func _start_gizmo(axis: String, screen_pos: Vector2) -> void:
 		_gizmo_start_pos = doc.get_selected_node().position
 		_gizmo_start_rot = doc.get_selected_node().quaternion
 		_gizmo_start_scale = doc.get_selected_node().scale
+	_gizmo_screen_dir = Vector2.RIGHT
+	_gizmo_rotate_tangent = Vector2.RIGHT
 	if _gizmo_axis != "free" and not _camera.is_position_behind(origin):
 		var p0 := _to_ui(_camera.unproject_position(origin))
 		# The direction is the projected axis tip, not a fixed screen vector,
@@ -1777,6 +1808,11 @@ func _start_gizmo(axis: String, screen_pos: Vector2) -> void:
 			var p1 := _to_ui(_camera.unproject_position(end_world))
 			if p0.distance_to(p1) > 0.5:
 				_gizmo_screen_dir = (p1 - p0).normalized()
+		var radial := screen_pos - p0
+		if radial.length() > 6.0:
+			_gizmo_rotate_tangent = Vector2(-radial.y, radial.x).normalized()
+		else:
+			_gizmo_rotate_tangent = Vector2(-_gizmo_screen_dir.y, _gizmo_screen_dir.x)
 	if _modeling_drag_mesh_start.is_empty():
 		var label: String = {"move": "Move", "rotate": "Rotate", "scale": "Scale"}.get(tool, "Transform")
 		doc.begin_edit(label)
@@ -1801,7 +1837,7 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 			var units := distance * 0.0018
 			delta = basis.x * _gizmo_drag.x * units - basis.y * _gizmo_drag.y * units
 		else:
-			var units := 1.0 / maxf(0.08, _pixel_length_for_axis(axis_vec))
+			var units := 1.0 / maxf(12.0, _pixel_length_for_axis(axis_vec))
 			delta = axis_vec * _gizmo_drag.dot(direction) * units
 		if is_modeling_elem:
 			var node: Node3D = doc.get_selected_node()
@@ -1855,8 +1891,7 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 			angle = _gizmo_drag.x * 0.009
 			axis_vec = Vector3.UP
 		else:
-			var perp := Vector2(-direction.y, direction.x)
-			angle = _gizmo_drag.dot(perp) * 0.009
+			angle = _gizmo_drag.dot(_gizmo_rotate_tangent) * 0.009
 			if doc.snap:
 				angle = snappedf(angle, deg_to_rad(rotate_snap))
 		if is_modeling_elem:
@@ -1894,11 +1929,11 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 	else:
 		var factor := 1.0
 		if _gizmo_axis == "free":
-			factor = maxf(0.05, 1.0 + _gizmo_drag.x * 0.007)
+			factor = maxf(0.01, 1.0 + _gizmo_drag.x * 0.007)
 		else:
-			factor = maxf(0.05, 1.0 + _gizmo_drag.dot(direction) * 0.007)
+			factor = maxf(0.01, 1.0 + _gizmo_drag.dot(direction) * 0.007)
 		if doc.snap:
-			factor = snappedf(factor, scale_snap)
+			factor = maxf(0.01, snappedf(factor, scale_snap))
 		var fvec := Vector3.ONE * factor
 		if _gizmo_axis == "x":
 			fvec = Vector3(factor, 1.0, 1.0)
@@ -1920,12 +1955,15 @@ func _apply_gizmo_drag(relative: Vector2) -> void:
 				var st: Dictionary = _gizmo_multi_start[sid]
 				var n: Node3D = doc.nodes.get(sid) as Node3D
 				if n != null:
+					var raw_s := (st["scale"] as Vector3) * fvec
+					var safe_ms := Vector3(maxf(0.005, raw_s.x), maxf(0.005, raw_s.y), maxf(0.005, raw_s.z))
 					var rel := (st["global_pos"] as Vector3) - _gizmo_multi_pivot
 					n.global_position = _gizmo_multi_pivot + Vector3(rel.x * fvec.x, rel.y * fvec.y, rel.z * fvec.z)
-					doc.set_object_transform(sid, n.position, n.quaternion, (st["scale"] as Vector3) * fvec)
+					doc.set_object_transform(sid, n.position, n.quaternion, safe_ms)
 			_hud_text = "SCALE (%d)  %s  ×%.2f" % [_gizmo_multi_start.size(), _gizmo_axis.to_upper(), factor]
 		else:
-			var next_scale := _gizmo_start_scale * fvec
+			var raw_scale := _gizmo_start_scale * fvec
+			var next_scale := Vector3(maxf(0.005, raw_scale.x), maxf(0.005, raw_scale.y), maxf(0.005, raw_scale.z))
 			doc.set_object_transform(doc.selected_id, _gizmo_start_pos, _gizmo_start_rot, next_scale)
 			_hud_text = "SCALE  %s  ×%.2f" % [_gizmo_axis.to_upper(), factor]
 	queue_redraw()
@@ -1959,6 +1997,9 @@ func _finish_gizmo() -> void:
 	_mode = "idle"
 	_gizmo_axis = ""
 	_hud_text = ""
+	if _probe_refresh_pending and render_mode:
+		_probe_refresh_pending = false
+		refresh_reflection_probe()
 	queue_redraw()
 
 func _axis_vector(axis: String) -> Vector3:
