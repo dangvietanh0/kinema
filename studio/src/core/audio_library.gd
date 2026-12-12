@@ -7,6 +7,7 @@ extends RefCounted
 ## of drawing a decorative fake waveform.
 
 const SUPPORTED_EXTENSIONS := ["wav", "ogg", "mp3"]
+const FileSniff = preload("res://src/core/file_sniff.gd")
 const WAVEFORM_BUCKET := 512
 const CACHE_DIR := "user://cache/waveforms"
 const MIX_RATE := 44100
@@ -83,21 +84,30 @@ static func wav_duration(stream: AudioStreamWAV) -> float:
 ## decodes. A failed copy is removed so a broken import never leaves a file
 ## behind.
 static func import_file(uri: String, project_dir: String) -> Dictionary:
-	if uri.begins_with("content://"):
-		return {"ok": false, "error": "Android content URIs cannot be copied by FileAccess. Pick the file from the project folder instead."}
-	if not FileAccess.file_exists(uri):
-		return {"ok": false, "error": "Audio file not found: %s" % uri}
-	if not is_supported(uri):
-		return {"ok": false, "error": "Unsupported audio format .%s. Use WAV, OGG or MP3." % extension_of(uri)}
 	if project_dir == "":
 		return {"ok": false, "error": "No project folder is open."}
-	var bytes := FileAccess.get_file_as_bytes(uri)
+	# Android picker URIs (content://…) are read through FileAccess; the
+	# format comes from the file's signature because such URIs usually have no
+	# extension.
+	var info := FileSniff.localize(uri, SUPPORTED_EXTENSIONS, "audio")
+	if not bool(info.get("ok", false)):
+		var why := str(info.get("error", ""))
+		if why == "This file could not be read.":
+			return {"ok": false, "error": "Could not read audio file: %s" % uri}
+		return {"ok": false, "error": "Unsupported audio format. Use WAV, OGG or MP3. " + why}
+	var result := _import_local(str(info["path"]), str(info["name"]), str(info["ext"]), project_dir)
+	FileSniff.release(info)
+	return result
+
+
+static func _import_local(source: String, display_name: String, ext: String, project_dir: String) -> Dictionary:
+	var bytes := FileAccess.get_file_as_bytes(source)
 	if bytes.is_empty():
-		return {"ok": false, "error": "Could not read audio file: %s" % uri}
+		return {"ok": false, "error": "Could not read audio file: %s" % source}
 	var audio_dir := project_dir.path_join("audio")
 	if DirAccess.make_dir_recursive_absolute(audio_dir) != OK:
 		return {"ok": false, "error": "Could not create the project audio folder."}
-	var file_name := _unique_name(audio_dir, uri.get_file())
+	var file_name := _unique_name(audio_dir, _clean_name(display_name) + "." + ext)
 	var target := audio_dir.path_join(file_name)
 	var file := FileAccess.open(target, FileAccess.WRITE)
 	if file == null:
@@ -112,11 +122,18 @@ static func import_file(uri: String, project_dir: String) -> Dictionary:
 		"ok": true,
 		"rel_path": "audio/".path_join(file_name),
 		"path": target,
-		"name": uri.get_file().get_basename(),
-		"format": extension_of(uri),
+		"name": display_name,
+		"format": ext,
 		"duration": float(loaded.get("duration", 0.0)),
 		"error": "",
 	}
+
+
+static func _clean_name(value: String) -> String:
+	var name := value.strip_edges()
+	for ch in ["\\", "/", ":", "\"", "*", "?", "<", ">", "|"]:
+		name = name.replace(ch, "_")
+	return name if name != "" else "audio"
 
 
 static func _unique_name(directory: String, file_name: String) -> String:

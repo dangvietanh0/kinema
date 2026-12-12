@@ -87,6 +87,21 @@ func _test_audio() -> void:
 	_check(str(imported.get("rel_path", "")).begins_with("audio/"), "WAV is copied into the project audio folder")
 	_check(FileAccess.file_exists(PROJECT_DIR.path_join(str(imported.get("rel_path", "")))), "copied WAV exists on disk")
 	_check(_near(float(imported.get("duration", 0.0)), 1.0, 0.01), "imported WAV duration is read from PCM")
+	# Android picker URIs have no extension: the WAV is recognised by its bytes.
+	var bare := FIXTURE_DIR.path_join("msf_1000012345")
+	_write_wav(bare + ".wav", 44100, 1, 0.5, 330.0)
+	DirAccess.rename_absolute(bare + ".wav", bare)
+	var sniffed: Dictionary = _doc.media_system.import_audio(bare)
+	_check(bool(sniffed.get("ok", false)), "an extensionless WAV imports: %s" % str(sniffed.get("error", "")))
+	_check(str(sniffed.get("rel_path", "")).ends_with(".wav"), "an extensionless WAV is stored as .wav")
+	_check(str(sniffed.get("format", "")) == "wav", "an extensionless WAV reports the wav format")
+	var not_audio := FIXTURE_DIR.path_join("notes")
+	var na := FileAccess.open(not_audio, FileAccess.WRITE)
+	na.store_string("not audio at all")
+	na.close()
+	var not_audio_result: Dictionary = _doc.media_system.import_audio(not_audio)
+	_check(not bool(not_audio_result.get("ok", true)) and str(not_audio_result.get("error", "")).contains("WAV, OGG or MP3"),
+		"a non-audio file is refused with the supported formats")
 
 	var track_id: String = _doc.media_system.add_audio_track(str(imported.get("rel_path", "")), 1.0)
 	_check(track_id != "", "add_audio_track returns an id")

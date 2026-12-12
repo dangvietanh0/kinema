@@ -15,6 +15,8 @@ const MAX_RECENTS := 12
 const GLTF_MISSING := "This .gltf references files that are not next to it. Move the .gltf, its .bin and its textures into one folder, or export a .glb."
 const GLTF_ESCAPE := "This .gltf references a file outside its folder. Export it as a .glb or keep every file in one folder."
 const SKY_HDRI_EXTENSIONS := ["hdr", "exr", "png", "jpg", "jpeg", "webp"]
+const TEXTURE_EXTENSIONS := ["png", "jpg", "jpeg", "webp"]
+const FileSniff = preload("res://src/core/file_sniff.gd")
 
 var _recents: Array = []
 
@@ -695,12 +697,7 @@ func _looks_like_obj(text: String) -> bool:
 	return false
 
 func _uri_file_name(uri: String) -> String:
-	var raw := uri.get_file()
-	if raw.contains("?"):
-		raw = raw.get_slice("?", 0)
-	if raw.contains("#"):
-		raw = raw.get_slice("#", 0)
-	return raw.uri_decode()
+	return FileSniff.uri_file_name(uri)
 
 func _safe_file_name(value: String, fallback: String) -> String:
 	var name := value.get_file().strip_edges()
@@ -863,9 +860,19 @@ func _write_bytes(path: String, bytes: PackedByteArray) -> bool:
 func import_texture(uri: String, project_dir: String, fallback_name: String = "Texture") -> Dictionary:
 	if project_dir == "":
 		return {"ok": false, "error": "No destination project is open."}
-	var extension := uri.get_extension().to_lower()
-	if not ["png", "jpg", "jpeg", "webp"].has(extension):
+	# Android picker URIs often carry no extension: detect the format from the
+	# file's bytes and load through a correctly named local copy.
+	var info := FileSniff.localize(uri, TEXTURE_EXTENSIONS, _safe_slug(fallback_name, "texture"))
+	if not bool(info.get("ok", false)):
+		if str(info.get("error", "")) == "This file could not be read.":
+			return {"ok": false, "error": "This image could not be read."}
 		return {"ok": false, "error": "Prodot Studio imports PNG, JPEG and WebP textures."}
+	var result := _import_texture_local(str(info["path"]), str(info["name"]), str(info["ext"]), project_dir, fallback_name)
+	FileSniff.release(info)
+	return result
+
+
+func _import_texture_local(uri: String, display_name: String, extension: String, project_dir: String, fallback_name: String) -> Dictionary:
 	var image: Image = Image.load_from_file(uri)
 	if image == null or image.is_empty():
 		return {"ok": false, "error": "This image could not be read."}
@@ -887,9 +894,7 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 	var destination := ""
 
 	if largest <= 4096:
-		var original := _safe_file_name(_uri_file_name(uri), folder_name + "." + extension)
-		if original.get_extension().to_lower() == "":
-			original += "." + extension
+		var original := _safe_file_name(display_name + "." + extension, folder_name + "." + extension)
 		var bytes := _read_uri_bytes(uri)
 		if bytes.is_empty():
 			_remove_dir_recursive(folder)
@@ -930,19 +935,21 @@ func import_texture(uri: String, project_dir: String, fallback_name: String = "T
 func import_sky_hdri(uri: String, project_dir: String, fallback_name: String = "Sky") -> Dictionary:
 	if project_dir == "":
 		return {"ok": false, "error": "No destination project is open."}
-	var extension := uri.get_extension().to_lower()
-	if not SKY_HDRI_EXTENSIONS.has(extension):
-		return {"ok": false, "error": "Prodot Studio imports .hdr, .exr, .png, .jpg and .webp sky panoramas."}
 	var bytes := _read_uri_bytes(uri)
 	if bytes.is_empty():
 		return {"ok": false, "error": "This sky file could not be read."}
+	# The format comes from the file's signature, not the URI: Android picker
+	# URIs (content://…/document/msf%3A123) usually have no extension.
+	var head := bytes.slice(0, mini(bytes.size(), FileSniff.HEAD_BYTES))
+	var extension := FileSniff.resolve_extension(uri, head, SKY_HDRI_EXTENSIONS)
+	if extension == "":
+		return {"ok": false, "error": "This file looks like %s. Prodot Studio imports .hdr, .exr, .png, .jpg and .webp sky panoramas." % FileSniff.describe(uri, head)}
 
 	var sky_dir := project_dir.path_join("sky")
 	DirAccess.make_dir_recursive_absolute(sky_dir)
 	var slug := _safe_slug(fallback_name, "sky")
-	var file_name := _safe_file_name(_uri_file_name(uri), slug + "." + extension)
-	if file_name.get_extension().to_lower() != extension:
-		file_name = file_name.get_basename() + "." + extension
+	var base := FileSniff.display_base_name(uri, slug)
+	var file_name := _safe_file_name(base + "." + extension, slug + "." + extension)
 	file_name = _unique_name_in(sky_dir, file_name)
 	var destination := sky_dir.path_join(file_name)
 	if not _write_bytes(destination, bytes):
@@ -1087,13 +1094,8 @@ func _safe_slug(value: String, fallback: String) -> String:
 	return out
 
 func _display_name_for(uri: String, fallback: String) -> String:
-	var raw := uri.get_file()
-	if raw.contains("?"):
-		raw = raw.get_slice("?", 0)
-	if raw.contains("#"):
-		raw = raw.get_slice("#", 0)
-	raw = raw.uri_decode()
-	var base := raw.get_basename().strip_edges()
+	# Opaque Android document ids (msf:1000012345) are not names.
+	var base := FileSniff.display_base_name(uri, fallback).strip_edges()
 	if base == "" or base == "." or base == "/" or base.to_lower() == "document":
 		base = fallback
 	return base

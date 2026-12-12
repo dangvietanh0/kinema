@@ -7,6 +7,7 @@ extends RefCounted
 ## ORMMaterial3D), GLSL/Shadertoy (.glsl, .frag), and Blender (.blend).
 
 const BlendShaderReader = preload("res://src/core/blend_shader_reader.gd")
+const FileSniff = preload("res://src/core/file_sniff.gd")
 
 const MATERIAL_FORMATS := ["glb", "gltf", "mtlx", "kmat", "json", "gdshader"]
 const IMPORT_FORMATS := [
@@ -55,6 +56,17 @@ static func import_material(ms, src_path: String, project_dir: String) -> Dictio
 	if resolved == "" or not FileAccess.file_exists(resolved):
 		return {"ok": false, "error": "Material or shader file not found."}
 	var ext := resolved.get_extension().to_lower()
+	if not (ext in IMPORT_FORMATS) or resolved.contains("://") and not resolved.begins_with("user://"):
+		# Android picker URIs (content://…) usually carry no extension: detect
+		# the format from the file itself and import a correctly named copy.
+		var local: Dictionary = FileSniff.localize(resolved, IMPORT_FORMATS, "material")
+		if not bool(local.get("ok", false)):
+			return {"ok": false, "error": "Unsupported format. Supported: .gdshader, .tres, .res, .shader, .glsl, .blend, .glb, .gltf, .mtlx, .kmat."}
+		if str(local["path"]) == resolved:
+			return {"ok": false, "error": "Unsupported format. Supported: .gdshader, .tres, .res, .shader, .glsl, .blend, .glb, .gltf, .mtlx, .kmat."}
+		var result: Dictionary = import_material(ms, str(local["path"]), project_dir)
+		FileSniff.release(local)
+		return result
 	match ext:
 		"glb", "gltf":
 			return _import_gltf_material(ms, resolved, project_dir)

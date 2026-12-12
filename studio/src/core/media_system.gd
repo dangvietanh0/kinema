@@ -8,6 +8,7 @@ extends RefCounted
 
 const AudioLibrary = preload("res://src/core/audio_library.gd")
 const VideoReference = preload("res://src/core/video_reference.gd")
+const FileSniff = preload("res://src/core/file_sniff.gd")
 const AndroidVideoScript = preload("res://src/core/android_video.gd")
 
 const AUDIO_DEFAULTS := {
@@ -339,12 +340,30 @@ func _pause_all_players() -> void:
 
 func import_video_reference(uri: String, options: Dictionary = {}) -> Dictionary:
 	var kind := VideoReference.source_kind(uri)
-	if kind == "unsupported":
-		return {"ok": false, "error": "Unsupported video reference format. Use MP4, M4V, MOV or OGV."}
-	if not FileAccess.file_exists(uri):
+	var local := {}
+	if kind == "unsupported" or uri.contains("://"):
+		# Android picker URIs (content://…) usually have no extension, and the
+		# MediaCodec extractor needs a real file path: detect the container from
+		# its bytes and work on a local copy.
+		local = FileSniff.localize(uri, ["mp4", "mov", "ogv"], "video")
+		if not bool(local.get("ok", false)):
+			if str(local.get("error", "")) == "This file could not be read.":
+				return {"ok": false, "error": "Video file not found: %s" % uri}
+			return {"ok": false, "error": "Unsupported video reference format. Use MP4, M4V, MOV or OGV."}
+		kind = "ogv" if str(local["ext"]) == "ogv" else "video"
+	var source := str(local.get("path", uri))
+	if not FileAccess.file_exists(source):
 		return {"ok": false, "error": "Video file not found: %s" % uri}
+	var result: Dictionary
 	if kind == "ogv":
-		return _import_ogv(uri)
+		result = _import_ogv(source, str(local.get("name", uri.get_file().get_basename())))
+	else:
+		result = await _import_video_frames(source, options, str(local.get("name", uri.get_file().get_basename())), uri)
+	FileSniff.release(local)
+	return result
+
+
+func _import_video_frames(uri: String, options: Dictionary, display_name: String, original_uri: String) -> Dictionary:
 	if not AndroidVideoScript.video_reference_supported():
 		return {"ok": false, "error": "Video frame extraction uses the Android MediaCodec backend. Build the Android APK to import MP4/MOV references."}
 	var backend_script = load("res://src/core/android_video.gd")
@@ -365,11 +384,11 @@ func import_video_reference(uri: String, options: Dictionary = {}) -> Dictionary
 	if _directory_size(out_dir) > PROXY_LIMIT_BYTES:
 		VideoReference._remove_tree(out_dir)
 		return {"ok": false, "error": "The proxy exceeded the 2 GB limit and was deleted."}
-	var ref := VideoReference.default_ref(id, uri.get_file().get_basename(), rel_dir,
+	var ref := VideoReference.default_ref(id, display_name, rel_dir,
 		float(extracted.get("fps", proxy["fps"])), float(extracted.get("duration", 0.0)),
 		int(extracted.get("width", 0)), int(extracted.get("height", 0)))
 	ref["kind"] = "video"
-	ref["file"] = uri
+	ref["file"] = original_uri
 	_video_refs.append(ref)
 	_emit_changed()
 	return {"ok": true, "ref": ref.duplicate(true), "error": ""}
@@ -410,7 +429,9 @@ func _directory_size(path: String) -> int:
 
 
 
-func _import_ogv(uri: String) -> Dictionary:
+func _import_ogv(uri: String, display_name: String = "") -> Dictionary:
+	if display_name == "":
+		display_name = uri.get_file().get_basename()
 	var id := "vid_%d" % _next_video
 	_next_video += 1
 	var rel_dir := "video_refs".path_join(id)
@@ -427,7 +448,7 @@ func _import_ogv(uri: String) -> Dictionary:
 		return {"ok": false, "error": "Could not copy the OGV file into the project."}
 	file.store_buffer(bytes)
 	file.close()
-	var ref := VideoReference.default_ref(id, uri.get_file().get_basename(), rel_dir, 0.0, 0.0, 0, 0)
+	var ref := VideoReference.default_ref(id, display_name, rel_dir, 0.0, 0.0, 0, 0)
 	ref["kind"] = "ogv"
 	ref["file"] = rel_dir.path_join("source.ogv")
 	_video_refs.append(ref)

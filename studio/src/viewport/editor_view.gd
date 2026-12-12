@@ -777,6 +777,8 @@ func set_render_mode(enabled: bool) -> void:
 	_apply_viewport_size()
 	if enabled and Gfx != null:
 		print(Gfx.describe_profile("live render", _viewport))
+	if enabled:
+		_start_pipeline_settle()
 	if _viewport != null:
 		if enabled and doc != null and doc.is_playing:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -851,6 +853,7 @@ func _apply_viewport_size() -> void:
 
 func _process(delta: float) -> void:
 	_sync_sky_clock()
+	_watch_pipeline_compiles(delta)
 	if _draft_enabled:
 		if _interactive or _playback_active:
 			_draft_idle = 0.0
@@ -983,6 +986,84 @@ func _note_edit_burst() -> void:
 	_draft_idle = 0.0
 	if _draft_enabled and not render_mode:
 		_begin_draft()
+
+## Forward+ draws a material with a generic "ubershader" while its specialized
+## pipeline compiles in the background. An on-demand frame (paused live render,
+## every exported frame) is rendered once, so it could keep the ubershader
+## result for good; on Mali GPUs that result lost the directional light until a
+## touch forced more frames. The engine patch 0005 makes draws wait for the
+## specialized pipeline; this settle loop is the app-side safety net: after
+## live render starts, or whenever new pipelines are requested, keep
+## re-rendering until no compilation has been requested for a while.
+const PIPELINE_SETTLE_SECONDS := 1.5
+const PIPELINE_SETTLE_MAX_SECONDS := 8.0
+const PIPELINE_WARM_QUIET_FRAMES := 4
+const PIPELINE_WARM_MAX_FRAMES := 90
+var _pipeline_seen := -1
+var _pipeline_quiet := 0.0
+var _pipeline_settle_age := 0.0
+var _pipeline_settling := false
+var _reuse_probe_warmed := false
+
+
+static func pipeline_compilations_total() -> int:
+	var total := 0
+	for info in [
+		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS,
+		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_MESH,
+		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE,
+		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW,
+		RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION,
+	]:
+		total += int(RenderingServer.get_rendering_info(info))
+	return total
+
+
+func _start_pipeline_settle() -> void:
+	_pipeline_settling = true
+	_pipeline_quiet = 0.0
+	_pipeline_settle_age = 0.0
+
+
+func _watch_pipeline_compiles(delta: float) -> void:
+	if _viewport == null or _capture_probe_depth > 0:
+		return
+	var total := pipeline_compilations_total()
+	if total != _pipeline_seen:
+		_pipeline_seen = total
+		if render_mode:
+			_start_pipeline_settle()
+	elif _pipeline_settling:
+		_pipeline_quiet += delta
+	if not _pipeline_settling:
+		return
+	_pipeline_settle_age += delta
+	if not render_mode or _pipeline_quiet >= PIPELINE_SETTLE_SECONDS or _pipeline_settle_age >= PIPELINE_SETTLE_MAX_SECONDS:
+		_pipeline_settling = false
+		return
+	if _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+## Render a capture probe until pipeline requests stop, so the frame that is
+## kept is drawn with specialized pipelines (see _watch_pipeline_compiles).
+func _warm_capture_pipelines(probe: SubViewport) -> void:
+	var last := pipeline_compilations_total()
+	var quiet := 0
+	for _i in PIPELINE_WARM_MAX_FRAMES:
+		if probe == null or not is_instance_valid(probe):
+			return
+		probe.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		var total := pipeline_compilations_total()
+		if total == last:
+			quiet += 1
+			if quiet >= PIPELINE_WARM_QUIET_FRAMES:
+				return
+		else:
+			last = total
+			quiet = 0
+
 
 ## Ask for exactly one rendered frame. On-demand previews keep the GPU idle
 ## while nothing moves; gestures switch to continuous rendering instead.
@@ -3214,6 +3295,7 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	add_child(probe)
 	_reuse_probe = probe
 	_reuse_probe_cam = shot_camera
+	_reuse_probe_warmed = false
 	if Gfx != null:
 		print(Gfx.describe_profile("export", probe))
 	return true
@@ -3225,6 +3307,11 @@ func capture_probe_frame(xform: Transform3D, fov: float) -> Image:
 	_reuse_probe_cam.fov = fov
 	_reuse_probe_cam.global_transform = xform
 	_sync_sky_clock(true)
+	if not _reuse_probe_warmed:
+		_reuse_probe_warmed = true
+		await _warm_capture_pipelines(_reuse_probe)
+		if _reuse_probe == null:
+			return null
 	_reuse_probe.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
@@ -3310,6 +3397,8 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	probe.add_child(shot_camera)
 	add_child(probe)
 	_sync_sky_clock(true)
+	await _warm_capture_pipelines(probe)
+	probe.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var image := probe.get_texture().get_image()
@@ -3375,6 +3464,8 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	shot_camera.current = true
 	add_child(probe)
 	_sync_sky_clock(true)
+	await _warm_capture_pipelines(probe)
+	probe.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var image := probe.get_texture().get_image()

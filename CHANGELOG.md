@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.1.9 (versionCode 6)
+
+0.1.8 stopped the Forward+ crash on the Pixel 9 (Mali-G715), including with
+the high-end switch on. This release fixes the two problems found while
+testing it.
+
+### Fixed: the sun did not light the scene in Forward+ renders
+
+Live render and every export frame showed the sky's sun disc but no direct
+sunlight; in live render a single touch brought the light back.
+
+Godot's Forward+ renderer draws a material with a generic "ubershader" while
+the material's specialized pipeline compiles in the background, and switches
+to the specialized pipeline on a later frame. A paused live render draws one
+frame, and each export frame is a one-frame render, so those frames kept the
+ubershader result. A touch makes the viewport render continuously, which is
+why the light came back. On the Mali GPU the ubershader result had no
+directional light. The same scene drawn with the ubershader forced on a
+desktop Vulkan driver is lit correctly, so the Mali GPU driver is the likely
+cause, but the exact driver behaviour could not be confirmed without the
+device.
+
+- Engine patch `0005` adds `rendering/shading/wait_for_specialized_pipelines`
+  and the project turns it on: a Forward+ draw waits for its specialized
+  pipeline instead of drawing with the ubershader (it still falls back to the
+  ubershader if a compile fails). The first frame after a new material or
+  setting can take longer while its pipeline compiles; Godot's pipeline cache
+  keeps later launches fast.
+- App-side safety net: after live render starts, and whenever the engine
+  requests new pipelines, the viewport keeps re-rendering until no pipeline
+  has been requested for 1.5 s (at most 8 s). Stills, camera captures and the
+  first frame of every sequence or video export render the probe until the
+  pipeline requests stop, then keep the next frame. This also lets effects
+  that need a few frames to settle (VoxelGI) settle before the frame is kept;
+  in the desktop check the first live-render frame and the settled frame
+  differed by about 15% in mean brightness.
+
+### Fixed: valid files rejected as the "wrong format" on Android
+
+The Android file picker returns `content://` addresses. Many providers
+(Downloads, Recent, Drive, Photos) name the file by an opaque id such as
+`content://…/document/msf%3A1000012345`, with no extension, and every importer
+checked the extension. The supplied `sky.hdr` (a valid Radiance RGBE file,
+2048×1024) loads in Godot when it has a `.hdr` extension and fails without
+one, which is exactly the reported error.
+
+- New `src/core/file_sniff.gd` recognises files by their signature: HDR, EXR,
+  PNG, JPEG, WebP, WAV, Ogg Vorbis/Theora, MP3, MP4/MOV, GLB, FBX, Blender,
+  Godot resources, and text formats (Godot shader, glTF JSON, MaterialX,
+  GLSL, OBJ). A binary signature beats a wrong extension (a PNG named `.jpg`
+  imports as PNG); text formats still use the extension first.
+- Sky HDRI, texture, audio, material/shader and video-reference imports use it.
+  Files that a loader needs as a real path with the right extension
+  (`Image.load_from_file`, audio streams, the MediaCodec frame extractor) are
+  copied to `user://import_cache/` and the copy is removed afterwards. Audio no
+  longer refuses `content://` addresses, and MP4/MOV references picked through
+  the system picker reach the extractor as a real file.
+- Imported files whose address is an opaque id are named after the import
+  (a sky, a texture slot, "audio", "video") instead of `msf_1000012345`.
+
+### Forward+ on Android
+
+- `anti_aliasing/screen_space_roughness_limiter/enabled.mobile=false`: one
+  less full-screen compute pass per frame on Android.
+
+Verification: Godot 4.7.2 with all five engine patches was compiled and run
+here (desktop Vulkan, software GPU) with the Android project settings, risk on,
+GI on: live render, a sequence export and a still complete, with Vulkan
+validation and GPU-assisted validation reporting only the barrier message the
+official 4.7.2 binary also reports. A sun-light check renders the study scene
+with the sun at its energy and at zero in live render, stills and sequence
+frames and confirms the sun changes the image (settled live render: mean
+brightness 0.184 with the sun, 0.081 without). All 29 test suites pass, run
+one at a time; new checks cover file signatures, extensionless sky/texture/
+audio imports, the patch, the project setting and the settle/warm-up code.
+Nothing was run on a Mali device here, so the sun fix is confirmed only by
+the mechanism and the desktop check; please report if a render still lacks
+sunlight.
+
 ## 0.1.8 (versionCode 5)
 
 ### Forward+ on Mali: what the 0.1.7 crash log shows, and what changed

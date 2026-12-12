@@ -1230,16 +1230,16 @@ func _test_desktop_shell() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.1.8", "settings reports 0.1.8")
+	_check(SettingsPanelScript.APP_VERSION == "0.1.9", "settings reports 0.1.9")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="5"'), "manifest versionCode is 5")
-	_check(manifest.contains('android:versionName="0.1.8"'), "manifest versionName is 0.1.8")
+	_check(manifest.contains('android:versionCode="6"'), "manifest versionCode is 6")
+	_check(manifest.contains('android:versionName="0.1.9"'), "manifest versionName is 0.1.9")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=5"), "CI exports versionCode 5")
-	_check(workflow.contains("-Pexport_version_name=0.1.8"), "CI exports versionName 0.1.8")
-	_check(workflow.contains("Prodot-Studio-0.1.8-arm64-debug"), "CI artifact uses 0.1.8")
+	_check(workflow.contains("-Pexport_version_code=6"), "CI exports versionCode 6")
+	_check(workflow.contains("-Pexport_version_name=0.1.9"), "CI exports versionName 0.1.9")
+	_check(workflow.contains("Prodot-Studio-0.1.9-arm64-debug"), "CI artifact uses 0.1.9")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1264,6 +1264,14 @@ func _test_version_strings() -> void:
 	_check(crumbs_patch.contains("forward_clustered/render_forward_clustered.cpp")
 			and crumbs_patch.contains("RDD::BreadcrumbMarker::OPAQUE_PASS"),
 		"Forward+ geometry passes carry GPU breadcrumbs through an engine patch")
+	var wait_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0005-forward-plus-wait-for-specialized-pipelines.patch"))
+	_check(wait_patch.contains("forward_clustered/render_forward_clustered.cpp")
+			and wait_patch.contains("GLOBAL_DEF_RST(\"rendering/shading/wait_for_specialized_pipelines\", false)")
+			and wait_patch.contains("pipeline_key.ubershader || wait_for_specialized_pipelines"),
+		"Forward+ can wait for specialized pipelines instead of keeping an ubershader frame (engine patch)")
+	_check(bool(ProjectSettings.get_setting("rendering/shading/wait_for_specialized_pipelines", false)),
+		"the project turns on waiting for specialized pipelines")
 
 
 func _test_viewport_first_context_wiring() -> void:

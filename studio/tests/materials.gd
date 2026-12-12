@@ -58,6 +58,7 @@ func _ready() -> void:
 	await _test_construction()
 	await _test_assignment()
 	await _test_texture_import()
+	_test_content_sniffed_imports()
 	await _test_adoption()
 	await _test_material_ui()
 	await _test_material_workspace()
@@ -644,6 +645,112 @@ func _test_texture_import() -> void:
 	# No .import file in the successful project folder either.
 	var leftovers := _find_extension(_project_dir, "import")
 	_check(leftovers.is_empty(), "no editor import pipeline file exists anywhere in the project")
+
+
+# -------------------------------------------------------------------------
+# Android picker URIs carry no extension: imports detect the format from the
+# file's bytes (content://…/document/msf%3A1000012345).
+# -------------------------------------------------------------------------
+
+func _write_tiny_hdr(path: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_ascii_buffer())
+	for _i in 8:
+		f.store_buffer(PackedByteArray([128, 128, 128, 129]))
+	f.close()
+
+
+func _b(parts: Array) -> PackedByteArray:
+	var out := PackedByteArray()
+	for part in parts:
+		if part is String:
+			out.append_array((part as String).to_ascii_buffer())
+		else:
+			out.append(int(part))
+	return out
+
+
+func _test_content_sniffed_imports() -> void:
+	var FileSniff = load("res://src/core/file_sniff.gd")
+	var sources := _tmp_dir.path_join("sniff_sources")
+	_rmrf(sources)
+	DirAccess.make_dir_recursive_absolute(sources)
+
+	# Signatures.
+	_check(FileSniff.sniff("#?RADIANCE\nFORMAT".to_ascii_buffer()) == "hdr", "sniff: Radiance HDR")
+	_check(FileSniff.sniff("#?RGBE\n".to_ascii_buffer()) == "hdr", "sniff: RGBE HDR")
+	_check(FileSniff.sniff(PackedByteArray([0x76, 0x2F, 0x31, 0x01, 2, 0, 0, 0])) == "exr", "sniff: OpenEXR")
+	_check(FileSniff.sniff(PackedByteArray([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])) == "png", "sniff: PNG")
+	_check(FileSniff.sniff(PackedByteArray([0xFF, 0xD8, 0xFF, 0xE0])) == "jpg", "sniff: JPEG")
+	_check(FileSniff.sniff(_b(["RIFF", 0, 0, 0, 0, "WEBPVP8 "])) == "webp", "sniff: WebP")
+	_check(FileSniff.sniff(_b(["RIFF", 0, 0, 0, 0, "WAVEfmt "])) == "wav", "sniff: WAV")
+	_check(FileSniff.sniff(_b(["OggS", 0, 2, 1, "vorbis"])) == "ogg", "sniff: Ogg Vorbis")
+	_check(FileSniff.sniff(_b(["OggS", 0, 2, 0x80, "theora"])) == "ogv", "sniff: Ogg Theora")
+	_check(FileSniff.sniff(_b(["ID3", 4, 0])) == "mp3", "sniff: MP3 with ID3")
+	_check(FileSniff.sniff(PackedByteArray([0xFF, 0xFB, 0x90, 0x64])) == "mp3", "sniff: MP3 frame sync")
+	_check(FileSniff.sniff(_b([0, 0, 0, 0x18, "ftypisom"])) == "mp4", "sniff: MP4")
+	_check(FileSniff.sniff(_b([0, 0, 0, 0x14, "ftypqt  "])) == "mov", "sniff: QuickTime")
+	_check(FileSniff.sniff(_b(["glTF", 2, 0, 0, 0])) == "glb", "sniff: GLB")
+	_check(FileSniff.sniff("shader_type spatial;\n".to_utf8_buffer()) == "gdshader", "sniff: Godot shader text")
+	_check(FileSniff.sniff("{\"asset\":{\"version\":\"2.0\"}}".to_utf8_buffer()) == "gltf", "sniff: glTF JSON")
+	_check(FileSniff.sniff("[gd_resource type=\"ShaderMaterial\"]".to_utf8_buffer()) == "tres", "sniff: Godot text resource")
+	_check(FileSniff.sniff(PackedByteArray([1, 2, 3])) == "", "sniff: too-short data is unknown")
+
+	# URI names.
+	_check(FileSniff.uri_extension("content://com.android.providers.downloads.documents/document/msf%3A1000012345") == "",
+		"an opaque Android document id has no extension")
+	_check(FileSniff.uri_file_name("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fsky.hdr") == "sky.hdr",
+		"a SAF document id decodes to its real file name")
+	_check(FileSniff.display_base_name("content://x/document/msf%3A1000012345", "Sky") == "Sky",
+		"an opaque id falls back to the given name")
+	_check(FileSniff.canonical("JPEG") == "jpg", "jpeg and jpg share one loader")
+
+	# Resolution: binary signature wins; extension fills in for text formats.
+	var png_head := PackedByteArray([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+	_check(FileSniff.resolve_extension("content://x/document/msf%3A12", png_head, ["png", "jpg"]) == "png",
+		"an extensionless PNG resolves to png")
+	_check(FileSniff.resolve_extension("/x/photo.jpg", png_head, ["png", "jpg"]) == "png",
+		"a PNG named .jpg resolves to png")
+	_check(FileSniff.resolve_extension("/x/notes.txt", "hello".to_ascii_buffer(), ["png"]) == "",
+		"an unrelated file does not resolve")
+
+	# Sky HDRI without an extension (the user's report: a valid .hdr refused).
+	var hdr_noext := sources.path_join("msf_1000012345")
+	_write_tiny_hdr(hdr_noext)
+	var sky: Dictionary = Store.import_sky_hdri(hdr_noext, _project_dir, "Sky")
+	_check(bool(sky.get("ok", false)), "an extensionless Radiance HDR imports as a sky: %s" % str(sky.get("error", "")))
+	_check(str(sky.get("rel_path", "")).ends_with(".hdr"), "the imported sky keeps the .hdr extension")
+	_check(bool(sky.get("is_hdr", false)), "the imported sky is flagged as HDR")
+	_check(int(sky.get("width", 0)) == 4 and int(sky.get("height", 0)) == 2, "the imported sky reports its real size")
+	var hdr_named := sources.path_join("studio.hdr")
+	_write_tiny_hdr(hdr_named)
+	var sky2: Dictionary = Store.import_sky_hdri(hdr_named, _project_dir, "Sky")
+	_check(bool(sky2.get("ok", false)) and str(sky2.get("name", "")) == "studio.hdr", "a named .hdr keeps its file name")
+	var not_sky := sources.path_join("readme")
+	var nf := FileAccess.open(not_sky, FileAccess.WRITE)
+	nf.store_string("plain text, not a panorama")
+	nf.close()
+	var refused: Dictionary = Store.import_sky_hdri(not_sky, _project_dir, "Sky")
+	_check(not bool(refused.get("ok", true)), "a text file is refused as a sky")
+	_check(str(refused.get("error", "")).contains(".hdr, .exr"), "the sky refusal lists the supported formats")
+
+	# Texture without an extension, and one with the wrong extension.
+	var image := Image.create(6, 5, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.9, 0.3, 0.1, 1.0))
+	var tex_noext := sources.path_join("document_42")
+	image.save_png(tex_noext + ".png")
+	DirAccess.rename_absolute(tex_noext + ".png", tex_noext)
+	var tex: Dictionary = Store.import_texture(tex_noext, _project_dir, "Picked")
+	_check(bool(tex.get("ok", false)), "an extensionless PNG texture imports")
+	_check(str(tex.get("rel_path", "")).ends_with(".png"), "the extensionless texture is stored as .png")
+	_check(int(tex.get("width", 0)) == 6, "the extensionless texture reports its width")
+	var mislabeled := sources.path_join("wrong.jpg")
+	image.save_png(mislabeled)
+	var tex2: Dictionary = Store.import_texture(mislabeled, _project_dir, "Wrong")
+	_check(bool(tex2.get("ok", false)), "a PNG named .jpg imports")
+	_check(str(tex2.get("rel_path", "")).ends_with(".png"), "a PNG named .jpg is stored with its real extension")
+	var cache := DirAccess.get_files_at(FileSniff.CACHE_DIR) if DirAccess.dir_exists_absolute(FileSniff.CACHE_DIR) else PackedStringArray()
+	_check(cache.is_empty(), "import copies are removed from the import cache")
 
 
 func _find_extension(root: String, extension: String) -> Array:

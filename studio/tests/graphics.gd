@@ -531,3 +531,12 @@ func _test_forward_plus_memory_settings() -> void:
 		"the reflection atlas holds a few probes, not Godot's default 64 (one studio probe is used)")
 	_check(not ProjectSettings.has_setting("rendering/rendering/anti_aliasing/quality/msaa_3d"),
 		"project.godot has no misspelled rendering/rendering/ MSAA key")
+	var view_src := FileAccess.get_file_as_string("res://src/viewport/editor_view.gd")
+	_check(view_src.contains("\t_watch_pipeline_compiles(delta)"),
+		"live render keeps re-rendering while pipelines compile (no single ubershader frame)")
+	_check(view_src.count("await _warm_capture_pipelines(") >= 3,
+		"stills, camera captures and sequence frames warm pipelines before the kept frame")
+	_check(view_src.contains("\tif enabled:\n\t\t_start_pipeline_settle()"),
+		"entering live render starts a pipeline settle window")
+	var EditorViewScript = load("res://src/viewport/editor_view.gd")
+	_check(int(EditorViewScript.pipeline_compilations_total()) >= 0, "pipeline compilation counters are readable")
