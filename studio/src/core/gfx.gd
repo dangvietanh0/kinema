@@ -712,6 +712,23 @@ func uses_sdfgi_for(platform: String = OS.get_name(), method: String = renderer_
 	return true
 
 
+## VoxelGI is a Forward+ feature (the Mobile renderer ignores it). On Android
+## and iOS it stays off unless the explicit high-end switch is on: Godot
+## 4.7.2 resolves VoxelGI through a compute pass that binds its R8G8_UINT
+## buffer with a linear sampler (invalid Vulkan, faults Mali GPUs; patched in
+## scripts/godot-patches), and the per-frame 3D-texture light update plus the
+## baked octree are the largest GPU allocations the editor can make on a
+## phone. The same rule keeps the "auto" mode honest on every platform.
+func uses_voxel_gi_for(platform: String = OS.get_name(), method: String = renderer_name(),
+		mode: String = gi_mode, risk: bool = risk_enabled, enabled: bool = gi_enabled) -> bool:
+	if not enabled or method != "forward_plus":
+		return false
+	var mobile := platform == "Android" or platform == "iOS"
+	if mobile and not risk:
+		return false
+	return not uses_sdfgi_for(platform, method, mode)
+
+
 func scaling_mode_for(platform: String = OS.get_name(), method: String = renderer_name(), scale: float = 1.0) -> Viewport.Scaling3DMode:
 	var mobile := platform == "Android" or platform == "iOS"
 	if mobile:
@@ -726,9 +743,10 @@ func scaling_mode_for(platform: String = OS.get_name(), method: String = rendere
 ## Forward+ still records its MSAA resolve (vkCmdResolveImage) and runs the
 ## sampler2DMS resolve compute passes on it. That is invalid Vulkan and faults
 ## Mali GPUs (VK_ERROR_DEVICE_LOST) in live render and every export. On
-## Android/iOS Vulkan backends, 2x therefore never reaches the driver: the
-## interactive viewport falls back to no MSAA (callers add FXAA) and offline
-## captures use the guaranteed 4x. 8x clamps to 4x for the same reason.
+## Android/iOS Vulkan backends, 2x therefore never reaches the driver. Mobile
+## renderer: the interactive viewport falls back to no MSAA (callers add FXAA)
+## and offline captures use the guaranteed 4x; 8x clamps to 4x. Forward+ on
+## Android/iOS never allocates MSAA targets at all (FXAA everywhere).
 func msaa_mode_for(index: int, purpose: String = "view", platform: String = OS.get_name(),
 		method: String = renderer_name()) -> Viewport.MSAA:
 	var idx := clampi(index, 0, MSAA_MODES.size() - 1)
@@ -737,11 +755,41 @@ func msaa_mode_for(index: int, purpose: String = "view", platform: String = OS.g
 	var resolved := platform if platform != "" else OS.get_name()
 	var mobile := resolved == "Android" or resolved == "iOS"
 	var vulkan := method == "forward_plus" or method == "mobile"
+	if mobile and method == "forward_plus":
+		# Forward+ has no on-tile MSAA path: every sample of colour, depth,
+		# normal/roughness (and the VoxelGI buffer) lives in memory and is
+		# resolved by compute passes. At export sizes that is hundreds of MB of
+		# unified memory on a phone, the trigger for Mali GPU faults under
+		# memory pressure. Captures use FXAA instead (see uses_fxaa_for()).
+		return Viewport.MSAA_DISABLED
 	if mobile and vulkan:
 		if idx == 1:
 			return Viewport.MSAA_4X if purpose == "capture" else Viewport.MSAA_DISABLED
 		return Viewport.MSAA_4X
 	return MSAA_MODES[idx]
+
+
+## Honest UI label for an MSAA preference index on the running backend: the
+## sample count the viewport really gets, or FXAA when no MSAA target is used.
+func msaa_label(index: int, platform: String = OS.get_name(), method: String = renderer_name()) -> String:
+	if clampi(index, 0, MSAA_MODES.size() - 1) == 0:
+		return "Off"
+	match msaa_mode_for(index, "view", platform, method):
+		Viewport.MSAA_2X:
+			return "2×"
+		Viewport.MSAA_4X:
+			return "4×"
+		Viewport.MSAA_8X:
+			return "8×"
+	return "FXAA"
+
+
+## True when an MSAA request could not be honoured with real samples, so the
+## viewport must fall back to FXAA to keep edges anti-aliased.
+func uses_fxaa_for(index: int, purpose: String = "view", platform: String = OS.get_name(),
+		method: String = renderer_name()) -> bool:
+	return clampi(index, 0, MSAA_MODES.size() - 1) > 0 \
+		and msaa_mode_for(index, purpose, platform, method) == Viewport.MSAA_DISABLED
 
 
 func apply_viewport(viewport: Viewport) -> void:
@@ -757,7 +805,7 @@ func apply_viewport(viewport: Viewport) -> void:
 	viewport.msaa_3d = msaa_mode
 	# FXAA covers the edges whenever no real MSAA target is used, including
 	# a 2x request that msaa_mode_for() could not honour on this GPU.
-	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (msaa_mode == Viewport.MSAA_DISABLED and (msaa_idx > 0 or preset != "performance")) else Viewport.SCREEN_SPACE_AA_DISABLED
+	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (uses_fxaa_for(msaa_idx, "view") or (msaa_mode == Viewport.MSAA_DISABLED and preset != "performance")) else Viewport.SCREEN_SPACE_AA_DISABLED
 	viewport.scaling_3d_scale = scale
 	viewport.scaling_3d_mode = scaling_mode_for(OS.get_name(), renderer_name(), scale)
 	viewport.use_taa = bool(profile["taa"]) and is_forward()
@@ -778,7 +826,7 @@ func apply_environment(env: Environment) -> void:
 	# Keep ambient sky energy disciplined so shadow sides hold real contrast and
 	# distance-attenuated lights remain visually distinct instead of fullbright.
 	var sdfgi_active := gi_enabled and uses_sdfgi_for(OS.get_name(), method, gi_mode)
-	var voxel_active := gi_enabled and vulkan and not sdfgi_active
+	var voxel_active := uses_voxel_gi_for(OS.get_name(), method, gi_mode, risk_enabled, gi_enabled)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.58 if (sdfgi_active or voxel_active) else 0.65
 	env.ambient_light_energy = 0.30 if (sdfgi_active or voxel_active) else 0.38
@@ -826,6 +874,34 @@ func apply_environment(env: Environment) -> void:
 		mat.set_shader_parameter("cloud_coverage", clampf(cloud_coverage, 0.0, 1.0))
 		mat.set_shader_parameter("cloud_density", clampf(cloud_density, 0.0, 2.0))
 		mat.set_shader_parameter("cloud_speed", clampf(cloud_speed, 0.0, 0.2))
+
+## One-line summary of what the renderer is really asked to do, written to the
+## device log when live render or an export starts. A crash report (logcat)
+## then shows the exact effective profile instead of the stored preferences.
+func describe_profile(context: String, viewport: Viewport = null) -> String:
+	var profile := safe_forward_plus_profile()
+	var parts := PackedStringArray([
+		"Prodot render [%s]" % context,
+		"method=%s" % renderer_name(),
+		"gpu=%s" % RenderingServer.get_video_adapter_name(),
+		"risk=%s" % str(risk_enabled),
+		"shadow_q=%d" % int(profile["shadow_quality"]),
+		"ssao=%s" % str(bool(profile["ssao"])),
+		"glow=%s" % str(bool(profile["glow"])),
+		"gi=%s voxel=%s sdfgi=%s" % [str(gi_enabled), str(uses_voxel_gi_for()), str(gi_enabled and uses_sdfgi_for())],
+		"clouds=%s" % str(clouds_enabled),
+	])
+	if viewport != null:
+		parts.append("size=%dx%d msaa=%d fxaa=%s scale=%.2f atlas=%d" % [
+			viewport.size.x if viewport is SubViewport else 0,
+			viewport.size.y if viewport is SubViewport else 0,
+			int(viewport.msaa_3d),
+			str(viewport.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA),
+			viewport.scaling_3d_scale,
+			viewport.positional_shadow_atlas_size,
+		])
+	return " ".join(parts)
+
 
 func apply_all() -> void:
 	apply_globals()
@@ -1035,12 +1111,17 @@ func default_environment(env: Environment) -> void:
 	sky_material.shader = STUDIO_SKY
 	var sky := Sky.new()
 	sky.sky_material = sky_material
-	sky.radiance_size = Sky.RADIANCE_SIZE_256
+	# Phones get a 128 px radiance map: the studio sky is a soft gradient, so
+	# the reflections look the same while every radiance update (sky draw plus
+	# the Forward+ compute filter chain) costs a quarter of the GPU work and
+	# memory traffic.
+	sky.radiance_size = Sky.RADIANCE_SIZE_128 if (OS.get_name() == "Android" or OS.get_name() == "iOS") else Sky.RADIANCE_SIZE_256
 	# Never let Godot pick PROCESS_MODE_REALTIME for the studio sky. Realtime
-	# re-renders the radiance octmap and runs the compute octmap filter every
-	# frame on Forward+, which faults Mali GPUs (device lost) during live render
-	# and every export. Incremental spreads the importance-sampled update over
-	# a few frames and only runs when the sky (light, HDRI, clouds) changes.
+	# re-renders the radiance octmap and runs the whole compute octmap filter
+	# chain every frame on Forward+, the largest fixed per-frame GPU cost in
+	# live render and every export. Incremental spreads the importance-sampled
+	# update over a few frames and only runs when the sky (light, HDRI, clouds)
+	# changes.
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 
 	env.sky = sky

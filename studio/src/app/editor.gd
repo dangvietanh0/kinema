@@ -6039,12 +6039,13 @@ func _autosave_seconds() -> float:
 
 func _graphics_antialiasing(parent: Control, unavailable: String) -> void:
 	parent.add_child(Kit.section_label("Anti-aliasing"))
-	# See Gfx.msaa_mode_for(): on Vulkan phones 2× becomes the FXAA fallback.
+	# See Gfx.msaa_mode_for(): labels name what the backend really allocates
+	# (FXAA on phones where a sample count is unsupported or unaffordable).
 	_graphics_choice(parent, "Samples", "MSAA", [
-		{"label": "Off", "value": 0},
-		{"label": "2×" if Gfx.msaa_mode_for(1, "view") != Viewport.MSAA_DISABLED else "FXAA", "value": 1},
-		{"label": "4×", "value": 2},
-		{"label": "8×", "value": 3},
+		{"label": Gfx.msaa_label(0), "value": 0},
+		{"label": Gfx.msaa_label(1), "value": 1},
+		{"label": Gfx.msaa_label(2), "value": 2},
+		{"label": Gfx.msaa_label(3), "value": 3},
 	], Gfx.msaa, func(value: Variant) -> void: Gfx.set_option("msaa", value))
 	_graphics_choice(parent, "Temporal", unavailable, [
 		{"label": "Off", "value": false},

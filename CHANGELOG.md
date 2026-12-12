@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.1.7 (versionCode 4)
+
+### Fixed: Forward+ still crashed on Mali (Pixel 9) in 0.1.6
+
+0.1.6 removed two real problems (2× MSAA targets that Mali cannot allocate,
+and the per-frame REALTIME sky), but the crash was reported again. A deeper
+investigation ran the app's Android code paths (every `OS.get_name()` branch
+forced to `"Android"`) on real Forward+/Vulkan with the Khronos validation
+layer, then with GPU-assisted validation (out-of-bounds shader access) built
+from the 1.4.321 SDK sources, and measured GPU memory per phase.
+
+1. **Godot 4.7.2 engine bug, Forward+ only: VoxelGI read through a linear
+   sampler.** With *Global illumination* on (the default *Balanced* preset),
+   the app routed GI on Android Forward+ to VoxelGI (baked on project open).
+   Godot's GI compute pass then binds the `R8G8_UINT` VoxelGI buffer with a
+   **linear** sampler: the check that should pick the sampler-less shader
+   variant is inverted (`gi.cpp`, `GI::process_gi`). Integer formats are never
+   linear-filterable, so this is invalid Vulkan
+   (`VUID-vkCmdDispatch-magFilter-04553`) on every frame of live render and of
+   *Full* exports — 112 errors in one test run, 0 with GI off. Mali GPUs may
+   fault on it; desktop GPUs tolerate it, which is why it went unnoticed.
+   - Engine fix: `scripts/godot-patches/0001-voxelgi-uint-buffer-without-linear-sampler.patch`,
+     applied by the new CI step `scripts/apply-godot-patches.sh` before the
+     Android template is compiled (the build fails if it does not apply).
+   - App fix (works even with an unpatched engine): on Android/iOS, Forward+
+     uses VoxelGI only with the high-end switch on (`Gfx.uses_voxel_gi_for()`).
+     The Mobile renderer never creates a VoxelGI node (it cannot render one).
+2. **Godot 4.7.2 engine bug, Forward+ only: SSAO output written with the
+   wrong storage format.** SSAO is on by default in Forward+. Its final
+   interleave pass writes the `R8_UNORM` AO texture through an image declared
+   `rgba8`; the Vulkan spec leaves such loads/stores undefined (reported by
+   GPU-assisted validation on every SSAO frame).
+   - Engine fix: `scripts/godot-patches/0002-ssao-interleave-r8-storage-format.patch`
+     (declares the image `r8`; the output is identical).
+3. **Forward+ MSAA in exports used hundreds of MB of unified memory.** Forward+
+   has no on-tile MSAA: colour, depth, normal/roughness (and the VoxelGI
+   buffer) are all stored per sample and resolved by compute. Measured on the
+   test scene, a 1080p 4× still added ~180 MB of GPU memory; the device log
+   shows Android's low-memory killer firing in the same 70 ms as the GPU
+   fault. Forward+ on Android/iOS now never allocates MSAA targets: the live
+   view and every capture use FXAA (`Gfx.msaa_mode_for()` / `uses_fxaa_for()`),
+   and the Samples setting names what the backend really does
+   (`Gfx.msaa_label()`). The Mobile renderer keeps real 4× in captures.
+4. **Shadow-atlas churn.** Preview set the main viewport's positional shadow
+   atlas to 0 and Real-Time Render/captures set it back, so every toggle (and
+   every frame of an export without probe reuse) freed and reallocated shadow
+   textures and framebuffers. The atlas now keeps its size; preview lights are
+   still culled and cast no shadows.
+5. **Sky radiance on phones** is 128 px instead of 256 px: a quarter of the
+   work for every radiance update (sky draw + Forward+ compute filter chain).
+
+Verification (desktop Vulkan, Android code paths forced, stock 4.7.2 engine):
+with the 0.1.7 app changes the core validation layer reports no errors in live
+render, fast / balanced / full sequence exports and a still capture;
+synchronization validation reports no hazards; GPU-assisted validation finds
+no out-of-bounds shader access. Its remaining reports are the SSAO format
+issue fixed by patch `0002`, and one false positive on stride-0 default vertex
+buffers, which Vulkan allows. The engine patches were checked to apply
+cleanly to Godot 4.7.2 and are compiled by CI. They were not run on a Mali
+device here.
+
+Diagnostics: when live render or an export starts, the app now writes one line
+to the device log with the effective profile (renderer, GPU, MSAA/FXAA, GI,
+VoxelGI, shadows, viewport size). A future crash log shows exactly what ran.
+
+Correction to the 0.1.6 notes: the REALTIME sky was expensive per-frame work,
+not invalid Vulkan; it was not by itself a proven cause of the GPU fault.
+
 ## 0.1.6 (versionCode 3)
 
 ### Fixed: Forward+ crash (GPU fault / `VK_ERROR_DEVICE_LOST`) in live render and exports

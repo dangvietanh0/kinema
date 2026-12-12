@@ -239,8 +239,8 @@ func _test_editing_markers() -> void:
 	var dir_light_off := _doc.nodes[_light_id].get_node_or_null("Light") as Light3D
 	_check(dir_light_off != null and dir_light_off.light_cull_mask == 0 and not dir_light_off.shadow_enabled,
 		"preview mode disables document Light3D illumination and shadows")
-	_check(_view._viewport.positional_shadow_atlas_size == 0,
-		"preview mode disables positional shadow atlas")
+	_check(_view._viewport.positional_shadow_atlas_size == Gfx.shadow_atlas_for(int(Gfx.safe_forward_plus_profile()["shadow_quality"])),
+		"preview keeps the positional shadow atlas allocated (no realloc churn on render/capture toggles)")
 	var penv: Environment = _view._env_node.environment
 	_check(not penv.ssao_enabled and not penv.ssil_enabled and not penv.ssr_enabled and not penv.sdfgi_enabled and not penv.glow_enabled and not penv.volumetric_fog_enabled and not penv.fog_enabled,
 		"preview mode disables heavy environment post-processing effects")

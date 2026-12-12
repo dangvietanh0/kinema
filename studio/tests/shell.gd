@@ -1230,16 +1230,29 @@ func _test_desktop_shell() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.1.6", "settings reports 0.1.6")
+	_check(SettingsPanelScript.APP_VERSION == "0.1.7", "settings reports 0.1.7")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="3"'), "manifest versionCode is 3")
-	_check(manifest.contains('android:versionName="0.1.6"'), "manifest versionName is 0.1.6")
+	_check(manifest.contains('android:versionCode="4"'), "manifest versionCode is 4")
+	_check(manifest.contains('android:versionName="0.1.7"'), "manifest versionName is 0.1.7")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=3"), "CI exports versionCode 3")
-	_check(workflow.contains("-Pexport_version_name=0.1.6"), "CI exports versionName 0.1.6")
-	_check(workflow.contains("Prodot-Studio-0.1.6-arm64-debug"), "CI artifact uses 0.1.6")
+	_check(workflow.contains("-Pexport_version_code=4"), "CI exports versionCode 4")
+	_check(workflow.contains("-Pexport_version_name=0.1.7"), "CI exports versionName 0.1.7")
+	_check(workflow.contains("Prodot-Studio-0.1.7-arm64-debug"), "CI artifact uses 0.1.7")
+	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
+	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
+		"CI applies the Prodot engine patches before compiling the Android template")
+	var voxel_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0001-voxelgi-uint-buffer-without-linear-sampler.patch"))
+	_check(voxel_patch.contains("servers/rendering/renderer_rd/environment/gi.cpp")
+			and voxel_patch.contains("+\tbool without_sampler = true;"),
+		"the VoxelGI uint-buffer sampler fix ships as an engine patch")
+	var ssao_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0002-ssao-interleave-r8-storage-format.patch"))
+	_check(ssao_patch.contains("servers/rendering/renderer_rd/shaders/effects/ssao_interleave.glsl")
+			and ssao_patch.contains("+layout(r8, set = 0, binding = 0) uniform restrict writeonly image2D dest_image;"),
+		"the SSAO interleave storage-format fix ships as an engine patch")
 
 
 func _test_viewport_first_context_wiring() -> void:

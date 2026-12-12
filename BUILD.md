@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.1.6` (code `3`) |
+| Version | `0.1.7` (code `4`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -49,18 +49,20 @@ The job:
 3. installs Android SDK 36, build-tools 36.1.0, and NDK 29.0.14206865;
 4. installs SCons 4.8.1 and ccache;
 5. clones Godot at `4.7.2-stable` and verifies the pinned commit;
-6. runs `scripts/stage-android.sh` against the Godot tree;
-7. generates a throwaway debug keystore;
-8. builds `:app:assembleStandardDebug` with native libraries;
-9. copies, hashes, inspects, and uploads the APK.
+6. applies the Prodot engine fixes in `scripts/godot-patches/` with
+   `scripts/apply-godot-patches.sh` (the build fails if one does not apply);
+7. runs `scripts/stage-android.sh` against the Godot tree;
+8. generates a throwaway debug keystore;
+9. builds `:app:assembleStandardDebug` with native libraries;
+10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.1.6-arm64-debug`.
+Artifact name: `Prodot-Studio-0.1.7-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.1.6-arm64-debug.apk
-Prodot-Studio-0.1.6-arm64-debug.apk.sha256
+Prodot-Studio-0.1.7-arm64-debug.apk
+Prodot-Studio-0.1.7-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -113,13 +115,27 @@ test "$(git -C godot rev-parse HEAD)" = \
 Use a clean clone. The staging script replaces the app module's `assets/`
 directory, so do not point it at a tree containing unrelated project assets.
 
-### 3. Stage the project and Android overlay
+### 3. Apply the engine fixes, then stage the project and Android overlay
 
 From the Prodot Studio repository root:
 
 ```bash
+bash scripts/apply-godot-patches.sh "$PWD/godot"
 bash scripts/stage-android.sh "$PWD/godot"
 ```
+
+`scripts/godot-patches/*.patch` are small, documented fixes to Godot 4.7.2
+itself, found by running Prodot's Android code paths under the Vulkan
+validation layer (including GPU-assisted validation):
+
+- `0001`: Forward+ bound the R8G8_UINT VoxelGI buffer through a linear sampler
+  (`VUID-vkCmdDispatch-magFilter-04553`), which is invalid Vulkan;
+- `0002`: the SSAO interleave pass wrote its R8_UNORM result through an image
+  declared `rgba8`, which the spec leaves undefined.
+
+Desktop drivers tolerate both; mobile drivers are not required to. The script is
+idempotent and refuses to continue if a patch neither applies nor is already
+present, so an APK is never built from an unpatched engine by accident.
 
 The script verifies that the target looks like Godot 4.7.2-stable and writes
 only inside `godot/platform/android/java/app`:
@@ -159,8 +175,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=3 \
-  -Pexport_version_name=0.1.6 \
+  -Pexport_version_code=4 \
+  -Pexport_version_name=0.1.7 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -205,7 +221,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='3' versionName='0.1.6'
+package: name='studio.prodot.app' versionCode='4' versionName='0.1.7'
 ```
 
 Install on a connected arm64 device:

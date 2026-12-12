@@ -29,20 +29,41 @@ func _check(condition: bool, message: String) -> void:
 ## target is silently created with one sample while Forward+ still resolves it,
 ## which faulted Mali GPUs. 2x/8x must never reach a mobile Vulkan backend.
 func _test_safe_msaa() -> void:
-	for method in ["forward_plus", "mobile"]:
-		for platform in ["Android", "iOS"]:
-			_check(Gfx.msaa_mode_for(1, "view", platform, method) == Viewport.MSAA_DISABLED,
-				"%s %s: 2x in the live view falls back to no MSAA (FXAA)" % [platform, method])
-			_check(Gfx.msaa_mode_for(1, "capture", platform, method) == Viewport.MSAA_4X,
-				"%s %s: 2x in a capture becomes the guaranteed 4x" % [platform, method])
-			_check(Gfx.msaa_mode_for(3, "capture", platform, method) == Viewport.MSAA_4X,
-				"%s %s: 8x clamps to the guaranteed 4x" % [platform, method])
-			_check(Gfx.msaa_mode_for(0, "capture", platform, method) == Viewport.MSAA_DISABLED,
-				"%s %s: off stays off" % [platform, method])
+	for platform in ["Android", "iOS"]:
+		# Mobile renderer: real on-tile MSAA, but only the guaranteed 4x.
+		_check(Gfx.msaa_mode_for(1, "view", platform, "mobile") == Viewport.MSAA_DISABLED,
+			"%s mobile: 2x in the live view falls back to no MSAA (FXAA)" % platform)
+		_check(Gfx.msaa_mode_for(1, "capture", platform, "mobile") == Viewport.MSAA_4X,
+			"%s mobile: 2x in a capture becomes the guaranteed 4x" % platform)
+		_check(Gfx.msaa_mode_for(3, "capture", platform, "mobile") == Viewport.MSAA_4X,
+			"%s mobile: 8x clamps to the guaranteed 4x" % platform)
+		_check(Gfx.msaa_mode_for(0, "capture", platform, "mobile") == Viewport.MSAA_DISABLED,
+			"%s mobile: off stays off" % platform)
+		# Forward+ on a phone never allocates MSAA targets: FXAA everywhere.
+		for idx in [1, 2, 3]:
+			for purpose in ["view", "capture"]:
+				_check(Gfx.msaa_mode_for(idx, purpose, platform, "forward_plus") == Viewport.MSAA_DISABLED,
+					"%s forward_plus: MSAA index %d (%s) allocates no MSAA target" % [platform, idx, purpose])
+				_check(Gfx.uses_fxaa_for(idx, purpose, platform, "forward_plus"),
+					"%s forward_plus: MSAA index %d (%s) is served by FXAA" % [platform, idx, purpose])
+		_check(not Gfx.uses_fxaa_for(0, "capture", platform, "forward_plus"),
+			"%s forward_plus: anti-aliasing off stays off" % platform)
+		_check(Gfx.msaa_label(2, platform, "forward_plus") == "FXAA" and Gfx.msaa_label(2, platform, "mobile") == "4×",
+			"%s: the Samples labels name what each backend really allocates" % platform)
+		# VoxelGI is a Forward+ high-end feature on phones.
+		_check(not Gfx.uses_voxel_gi_for(platform, "forward_plus", "auto", false, true),
+			"%s forward_plus: GI never routes through VoxelGI without the high-end switch" % platform)
+		_check(Gfx.uses_voxel_gi_for(platform, "forward_plus", "auto", true, true),
+			"%s forward_plus: the high-end switch allows VoxelGI" % platform)
+		_check(not Gfx.uses_voxel_gi_for(platform, "mobile", "voxel", true, true),
+			"%s mobile renderer: VoxelGI is never created (the backend ignores it)" % platform)
 	_check(Gfx.msaa_mode_for(1, "view", "Android", "gl_compatibility") == Viewport.MSAA_2X,
 		"Compatibility (OpenGL) keeps 2x, the GL driver clamps samples itself")
 	_check(Gfx.msaa_mode_for(1, "view", "Windows", "forward_plus") == Viewport.MSAA_2X,
 		"desktop Forward+ keeps 2x")
+	_check(Gfx.uses_voxel_gi_for("Windows", "forward_plus", "voxel", false, true)
+			and not Gfx.uses_voxel_gi_for("Windows", "forward_plus", "voxel", false, false),
+		"desktop Forward+ keeps VoxelGI when GI is on, and drops it when GI is off")
 	var editor_view_source := FileAccess.get_file_as_string("res://src/viewport/editor_view.gd")
 	var gfx_source := FileAccess.get_file_as_string("res://src/core/gfx.gd")
 	_check(not editor_view_source.contains("MSAA_MODES[") and not gfx_source.contains("msaa_3d = MSAA_MODES["),

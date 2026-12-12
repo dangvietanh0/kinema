@@ -4,8 +4,8 @@
 
 The 3D viewport stays front and center while workspaces, tools, and drawers adapt across phone, tablet, and desktop layouts (`compact`, `studio`, `desktop`). All projects stay local on-device, and exports publish directly into shared Android storage (`Prodot Studio/rendered`) via `MediaStore`.
 
-> **Status: 0.1.6** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
-> See **[CHANGELOG.md](CHANGELOG.md)** for the 0.1.6 Forward+ crash fix (Mali GPU fault in live render and exports) and the production fixes that shipped with it.
+> **Status: 0.1.7** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
+> See **[CHANGELOG.md](CHANGELOG.md)** for 0.1.7: two Godot 4.7.2 Forward+ engine fixes (VoxelGI sampler, SSAO storage format) applied in CI, and an Android Forward+ profile without MSAA targets (FXAA instead), aimed at the Mali GPU fault in live render and exports.
 
 ---
 
@@ -75,7 +75,7 @@ See **[BUILD.md](BUILD.md)** for full Android APK build instructions (GitHub Act
 Quick reference:
 - **Launcher label:** `ProdotST`
 - **Package:** `studio.prodot.app`
-- **Version:** `0.1.6` (versionCode `3`)
+- **Version:** `0.1.7` (versionCode `4`)
 - **ABI:** `arm64-v8a`
 - **Android SDK:** min `24` / target & compile `36`
 - **Renderer:** Forward+ / Vulkan (Mobile renderer default on Android, OpenGL 3 fallback)

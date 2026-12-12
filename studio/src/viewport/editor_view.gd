@@ -320,9 +320,11 @@ func _sync_viewport_shading() -> void:
 		_sync_voxel_gi()
 		return
 	# Lightweight Preview (Workbench): no scene shadows, no scene lights, and
-	# no heavy GI / screen-space post-processing effects. Keep the shadow-atlas
-	# allocations stable so toggling Real-Time Render never reallocates Vulkan
-	# shadow framebuffers mid-session on mobile GPUs.
+	# no heavy GI / screen-space post-processing effects. The positional shadow
+	# atlas keeps its Real-Time Render size: preview lights are culled and cast
+	# no shadows, so the atlas is simply unused, and toggling Real-Time Render
+	# or starting a capture never frees and reallocates Vulkan shadow textures
+	# and framebuffers mid-session on mobile GPUs.
 	# The global soft-shadow filter quality is deliberately left alone here: it
 	# is a scene-shader specialization constant, so flipping it on every
 	# preview/render/capture switch invalidated every 3D pipeline and forced a
@@ -332,7 +334,8 @@ func _sync_viewport_shading() -> void:
 		_viewport.msaa_3d = Viewport.MSAA_DISABLED
 		_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		_viewport.use_taa = false
-		_viewport.positional_shadow_atlas_size = 0
+		if _viewport.positional_shadow_atlas_size <= 0 and Gfx != null:
+			_viewport.positional_shadow_atlas_size = Gfx.shadow_atlas_for(int(Gfx.safe_forward_plus_profile()["shadow_quality"]))
 		_viewport.use_debanding = false
 		_viewport.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 		_viewport.mesh_lod_threshold = 1.6
@@ -371,10 +374,7 @@ func voxel_subdiv_for(platform: String = OS.get_name()) -> VoxelGI.Subdiv:
 
 
 func _sync_voxel_gi() -> void:
-	var method := Gfx.renderer_name()
-	var vulkan := method == "forward_plus" or method == "mobile"
-	var sdfgi := Gfx.uses_sdfgi_for(OS.get_name(), method, Gfx.gi_mode)
-	var wants_voxel := Gfx.gi_enabled and vulkan and not sdfgi
+	var wants_voxel := Gfx.uses_voxel_gi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode, Gfx.risk_enabled, Gfx.gi_enabled)
 	if not wants_voxel:
 		if _voxel_gi != null:
 			_voxel_gi.visible = false
@@ -397,8 +397,7 @@ func _sync_voxel_gi() -> void:
 func bake_voxel_gi() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	var method := Gfx.renderer_name()
-	if method != "forward_plus" and method != "mobile":
+	if not Gfx.uses_voxel_gi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode, Gfx.risk_enabled, Gfx.gi_enabled):
 		return
 	_sync_voxel_gi()
 	if _voxel_gi == null or not _voxel_gi.visible or doc == null:
@@ -413,7 +412,7 @@ func bake_voxel_gi() -> void:
 func _on_sky_changed() -> void:
 	apply_document_sky()
 	refresh_reflection_probe()
-	if Gfx.gi_enabled and not Gfx.uses_sdfgi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode):
+	if Gfx.uses_voxel_gi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode, Gfx.risk_enabled, Gfx.gi_enabled):
 		call_deferred("bake_voxel_gi")
 	_repaint()
 
@@ -775,6 +774,8 @@ func set_render_mode(enabled: bool) -> void:
 	set_draft_quality(Gfx.draft_editing if Gfx != null else true)
 	_sync_viewport_shading()
 	_apply_viewport_size()
+	if enabled and Gfx != null:
+		print(Gfx.describe_profile("live render", _viewport))
 	if _viewport != null:
 		if enabled and doc != null and doc.is_playing:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -3098,6 +3099,9 @@ func _apply_capture_opt_to_probe(probe: SubViewport, requested_msaa: int) -> Dic
 	if (OS.get_name() == "Android" or OS.get_name() == "iOS") and Gfx != null and not Gfx.risk_enabled:
 		capped_msaa = mini(capped_msaa, 1)
 	probe.msaa_3d = Gfx.msaa_mode_for(capped_msaa, "capture") if Gfx != null else Viewport.MSAA_DISABLED
+	# A requested sample count the backend will not allocate (Forward+ on a
+	# phone, or no Gfx) still gets anti-aliased edges through FXAA.
+	probe.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if (Gfx != null and Gfx.uses_fxaa_for(capped_msaa, "capture")) else Viewport.SCREEN_SPACE_AA_DISABLED
 	probe.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 	probe.use_debanding = Gfx.uses_debanding_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
 	var scale := clampf(float(opt.get("scale", 1.0)), 0.5, 1.0)
@@ -3188,6 +3192,8 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	add_child(probe)
 	_reuse_probe = probe
 	_reuse_probe_cam = shot_camera
+	if Gfx != null:
+		print(Gfx.describe_profile("export", probe))
 	return true
 
 

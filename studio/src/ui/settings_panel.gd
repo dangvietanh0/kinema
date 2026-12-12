@@ -39,7 +39,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.1.6"
+const APP_VERSION := "0.1.7"
 const ScaleSliderScript = preload("res://src/ui/components/scale_slider.gd")
 
 # Graphics risk copy. The panel emits the request; the editor owns the
@@ -683,14 +683,14 @@ func _graphics(parent: Control) -> void:
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Anti-aliasing"))
-	# Vulkan phones only guarantee 4× MSAA (Mali has no 2× target), so 2× is
-	# honestly labelled as the FXAA fallback it becomes in the live view.
-	var two_x_label := "2×" if Gfx.msaa_mode_for(1, "view") != Viewport.MSAA_DISABLED else "FXAA"
+	# Vulkan phones only guarantee 4× MSAA (Mali has no 2× target) and
+	# Forward+ on a phone uses FXAA instead of MSAA targets, so every label
+	# names what the live view really gets (Gfx.msaa_label()).
 	_choice_row(parent, "Samples", RISK_ACCEPTED_HINT if risk_unlocked else (clamp_reason if msaa_cap < 2 else "MSAA"), [
-		{"label": "Off", "value": 0},
-		{"label": two_x_label, "value": 1},
-		{"label": "4×", "value": 2, "disabled": msaa_cap < 2},
-		{"label": "8×", "value": 3, "disabled": msaa_cap < 3},
+		{"label": Gfx.msaa_label(0), "value": 0},
+		{"label": Gfx.msaa_label(1), "value": 1},
+		{"label": Gfx.msaa_label(2), "value": 2, "disabled": msaa_cap < 2},
+		{"label": Gfx.msaa_label(3), "value": 3, "disabled": msaa_cap < 3},
 	], Gfx.msaa, func(value: Variant) -> void: Gfx.set_option("msaa", value))
 	_gfx_choice(parent, "Temporal", effects_hint, [
 		{"label": "Off", "value": false},
@@ -886,8 +886,8 @@ func _build_sky_hdri_controls(parent: Control) -> void:
 		)
 	var bake_btn := Kit.text_button("Bake VoxelGI", "sun", false, true)
 	bake_btn.custom_minimum_size = Vector2(120.0, 44.0)
-	bake_btn.tooltip_text = "Bake multi-bounce indirect lighting for Mobile & VoxelGI mode."
-	bake_btn.disabled = editor == null or editor.get("_view") == null
+	bake_btn.tooltip_text = "Bake VoxelGI indirect lighting (Forward+; on Android/iOS only with high-end effects on)."
+	bake_btn.disabled = editor == null or editor.get("_view") == null or not Gfx.uses_voxel_gi_for()
 	bake_btn.pressed.connect(func() -> void:
 		if editor != null:
 			var view_ref = editor.get("_view")
