@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Check out Kinema Studio
+      - name: Check out Prodot Studio
         uses: actions/checkout@v4
 
       - name: Free disk space
@@ -76,20 +76,23 @@ jobs:
             exit 1
           }
 
+      - name: Check Basalt class cache
+        run: bash scripts/prepare-basalt.sh --check
+
       - name: Stage project and Android overlay
         run: bash scripts/stage-android.sh "$PWD/godot"
 
       - name: Create CI debug keystore
         run: |
           keytool -genkeypair \
-            -keystore "$RUNNER_TEMP/kinema-debug.keystore" \
-            -storepass kinema-ci \
-            -keypass kinema-ci \
-            -alias kinema \
+            -keystore "$RUNNER_TEMP/prodot-debug.keystore" \
+            -storepass prodot-ci \
+            -keypass prodot-ci \
+            -alias prodot \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=Kinema Studio CI, OU=Android, O=Kinema Studio, C=US"
+            -dname "CN=Prodot Studio CI, OU=Android, O=Prodot Studio, C=US"
 
       - name: Restore native build cache
         uses: actions/cache@v4
@@ -109,21 +112,21 @@ jobs:
           cd godot/platform/android/java
           ./gradlew --no-daemon :app:assembleStandardDebug \
             -PgenerateNativeLibs=true \
-            -Pexport_package_name=studio.kinema.app \
+            -Pexport_package_name=studio.prodot.app \
             -Pexport_enabled_abis=arm64-v8a \
-            -Pexport_version_code=1 \
-            -Pexport_version_name=0.1.0 \
+            -Pexport_version_code=3 \
+            -Pexport_version_name=0.1.6 \
             -Pperform_signing=true \
             -Pperform_zipalign=true \
-            -Pdebug_keystore_file="$RUNNER_TEMP/kinema-debug.keystore" \
-            -Pdebug_keystore_password=kinema-ci \
-            -Pdebug_keystore_alias=kinema
+            -Pdebug_keystore_file="$RUNNER_TEMP/prodot-debug.keystore" \
+            -Pdebug_keystore_password=prodot-ci \
+            -Pdebug_keystore_alias=prodot
 
       - name: Collect APK
         run: |
           apk="$(find godot/platform/android/java/app/build/outputs/apk -name '*.apk' -print -quit)"
           test -n "$apk"
-          out="$PWD/Kinema-Studio-0.1.0-arm64-debug.apk"
+          out="$PWD/Prodot-Studio-0.1.6-arm64-debug.apk"
           cp "$apk" "$out"
           sha256sum "$out" | tee "$out.sha256"
           test -s "$out"
@@ -131,17 +134,19 @@ jobs:
       - name: Inspect APK package and contents
         run: |
           "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt" dump badging \
-            Kinema-Studio-0.1.0-arm64-debug.apk > badging.txt
+            Prodot-Studio-0.1.6-arm64-debug.apk > badging.txt
           head -20 badging.txt
-          grep -F "package: name='studio.kinema.app'" badging.txt
-          unzip -l Kinema-Studio-0.1.0-arm64-debug.apk | grep -E \
-            'assets/project\.godot|assets/src/app/main\.tscn|assets/assets/fonts/Inter\.ttf|assets/assets/licenses/godot/COPYRIGHT\.txt|lib/arm64-v8a/libgodot_android\.so'
+          grep -F "package: name='studio.prodot.app'" badging.txt
+          grep -F "versionCode='3'" badging.txt
+          grep -F "versionName='0.1.6'" badging.txt
+          unzip -l Prodot-Studio-0.1.6-arm64-debug.apk | grep -E \
+            'assets/project\.godot|assets/src/app/main\.tscn|assets/assets/fonts/IBMPlexSans-Regular\.ttf|assets/assets/licenses/godot/LICENSE\.txt|lib/arm64-v8a/libgodot_android\.so'
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Kinema-Studio-0.1.0-arm64-debug
+          name: Prodot-Studio-0.1.6-arm64-debug
           path: |
-            Kinema-Studio-0.1.0-arm64-debug.apk
-            Kinema-Studio-0.1.0-arm64-debug.apk.sha256
+            Prodot-Studio-0.1.6-arm64-debug.apk
+            Prodot-Studio-0.1.6-arm64-debug.apk.sha256
           if-no-files-found: error

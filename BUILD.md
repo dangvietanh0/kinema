@@ -1,6 +1,6 @@
-# Building Kinema Studio
+# Building Prodot Studio
 
-Kinema Studio is packaged as a custom Godot 4.7.2 Android application. It does
+Prodot Studio is packaged as a custom Godot 4.7.2 Android application. It does
 **not** use a Godot export preset or a `.pck` file: the project is copied as raw
 files into the APK's `assets/` directory and read directly by the template
 runtime. The build is a normal Gradle build of Godot's Android app module with a
@@ -23,8 +23,8 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | Android Gradle Plugin | 8.6.1 (from Godot source) |
 | SCons | 4.8.1 |
 | Python | 3.x |
-| Package | `studio.kinema.app` |
-| Version | `0.1.0` (code `1`) |
+| Package | `studio.prodot.app` |
+| Version | `0.1.6` (code `3`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -54,13 +54,13 @@ The job:
 8. builds `:app:assembleStandardDebug` with native libraries;
 9. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Kinema-Studio-0.1.0-arm64-debug`.
+Artifact name: `Prodot-Studio-0.1.6-arm64-debug`.
 
 The artifact contains:
 
 ```
-Kinema-Studio-0.1.0-arm64-debug.apk
-Kinema-Studio-0.1.0-arm64-debug.apk.sha256
+Prodot-Studio-0.1.6-arm64-debug.apk
+Prodot-Studio-0.1.6-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -115,7 +115,7 @@ directory, so do not point it at a tree containing unrelated project assets.
 
 ### 3. Stage the project and Android overlay
 
-From the Kinema Studio repository root:
+From the Prodot Studio repository root:
 
 ```bash
 bash scripts/stage-android.sh "$PWD/godot"
@@ -126,7 +126,7 @@ only inside `godot/platform/android/java/app`:
 
 - replaces `src/main/assets/` with `project.godot`, `assets/`, and `src/`;
 - copies `studio/android/app/res/` over the app's resource directory;
-- replaces `src/main/AndroidManifest.xml` with the Kinema manifest;
+- replaces `src/main/AndroidManifest.xml` with the Prodot Studio manifest;
 - verifies the staged entry scene, Inter font, themes, adaptive icon, and splash
   icon exist.
 
@@ -140,14 +140,14 @@ password for both.
 
 ```bash
 keytool -genkeypair \
-  -keystore "$HOME/kinema-debug.keystore" \
-  -storepass kinema-ci \
-  -keypass kinema-ci \
-  -alias kinema \
+  -keystore "$HOME/prodot-debug.keystore" \
+  -storepass prodot-ci \
+  -keypass prodot-ci \
+  -alias prodot \
   -keyalg RSA \
   -keysize 2048 \
   -validity 10000 \
-  -dname "CN=Kinema Studio CI, OU=Android, O=Kinema Studio, C=US"
+  -dname "CN=Prodot Studio CI, OU=Android, O=Prodot Studio, C=US"
 ```
 
 ### 5. Build
@@ -157,15 +157,15 @@ cd godot/platform/android/java
 
 ./gradlew --no-daemon :app:assembleStandardDebug \
   -PgenerateNativeLibs=true \
-  -Pexport_package_name=studio.kinema.app \
+  -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=1 \
-  -Pexport_version_name=0.1.0 \
+  -Pexport_version_code=3 \
+  -Pexport_version_name=0.1.6 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
-  -Pdebug_keystore_file="$HOME/kinema-debug.keystore" \
-  -Pdebug_keystore_password=kinema-ci \
-  -Pdebug_keystore_alias=kinema
+  -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
+  -Pdebug_keystore_password=prodot-ci \
+  -Pdebug_keystore_alias=prodot
 ```
 
 Output:
@@ -205,7 +205,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.kinema.app' versionCode='1' versionName='0.1.0'
+package: name='studio.prodot.app' versionCode='3' versionName='0.1.6'
 ```
 
 Install on a connected arm64 device:
@@ -264,15 +264,15 @@ Notes:
 | File | Purpose |
 | --- | --- |
 | `AndroidManifest.xml` | app identity, launcher alias, orientation, resizeability, no network permission |
-| `res/values/strings.xml` | `Kinema Studio` app label |
+| `res/values/strings.xml` | `ProdotST` launcher app label |
 | `res/values/colors.xml` | app background, icon background, amber accent |
 | `res/values/themes.xml` | splash theme and transparent system bars |
 | `res/mipmap-*` | legacy and adaptive launcher icons |
 | `res/mipmap-anydpi-v33/icon.xml` | Android 13 monochrome icon |
-| `res/drawable-nodpi/kinema_splash.png` | 1152×1152 splash artwork |
+| `res/drawable-nodpi/prodot_splash.png` | 1152×1152 splash artwork |
 
 Godot's template app supplies the `GodotApp` activity in `com.godot.game`; the
-application ID remains `studio.kinema.app`. The manifest uses a launcher
+application ID remains `studio.prodot.app`. The manifest uses a launcher
 `activity-alias`, so the launcher entry remains stable even if the activity
 class changes.
 
@@ -325,7 +325,7 @@ Check that `assets/project.godot` and `assets/src/app/main.tscn` are present in
 the APK and that the app has not been built from a stale `assets/` directory.
 
 **Staging says a file is missing** — confirm the splash icon is at
-`studio/android/app/res/drawable-nodpi/kinema_splash.png` and the adaptive icon at
+`studio/android/app/res/drawable-nodpi/prodot_splash.png` and the adaptive icon at
 `studio/android/app/res/mipmap-anydpi-v26/icon.xml`. Re-run the script from the
 repository root.
 

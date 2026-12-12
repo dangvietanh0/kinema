@@ -16,7 +16,7 @@
     <style name="GodotAppSplashTheme" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/app_background</item>
         <item name="android:windowSplashScreenBackground">@color/app_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/kinema_splash</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/prodot_splash</item>
         <item name="postSplashScreenTheme">@style/GodotAppMainTheme</item>
         <item name="android:windowIsTranslucent">false</item>
         <item name="android:windowLightStatusBar">false</item>

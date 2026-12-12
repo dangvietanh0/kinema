@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the Kinema Studio project and Android resources into a pinned Godot
+# Stage the Prodot Studio project and Android resources into a pinned Godot
 # source tree before a Gradle build.
 #
 # Usage:
@@ -33,7 +33,7 @@ if ! grep -q '^minor = 7$' "$GODOT_SRC/version.py" \
     exit 1
 fi
 
-echo "Staging Kinema Studio into $APP"
+echo "Staging Prodot Studio into $APP"
 
 # Project data is read directly from the APK's assets directory at runtime.
 # Only runtime files are copied: the project manifest, fonts/icons, and source.
@@ -42,6 +42,18 @@ mkdir -p "$APP/src/main/assets"
 cp "$STUDIO/project.godot" "$APP/src/main/assets/project.godot"
 cp -R "$STUDIO/assets" "$APP/src/main/assets/assets"
 cp -R "$STUDIO/src" "$APP/src/main/assets/src"
+cp -R "$STUDIO/basalt_ui" "$APP/src/main/assets/basalt_ui"
+mkdir -p "$APP/src/main/assets/.godot"
+cp "$STUDIO/android/class_cache/global_script_class_cache.cfg" \
+   "$APP/src/main/assets/.godot/global_script_class_cache.cfg"
+
+# Java sources for the Android media backend (WS-B). Source:
+# studio/android/app/java -> $APP/src/main/java. The directory is absent in a
+# clean contract checkout, so this block stays optional until it lands.
+if [[ -d "$STUDIO/android/app/java" ]]; then
+    mkdir -p "$APP/src/main/java"
+    cp -R "$STUDIO/android/app/java/." "$APP/src/main/java/"
+fi
 
 # Android resources and manifest override Godot's template defaults.
 mkdir -p "$APP/res"
@@ -50,19 +62,21 @@ cp "$OVERLAY/AndroidManifest.xml" "$APP/src/main/AndroidManifest.xml"
 
 for required in \
     "$APP/src/main/assets/project.godot" \
+    "$APP/src/main/assets/basalt_ui/controls/bs_button.gd" \
+    "$APP/src/main/assets/.godot/global_script_class_cache.cfg" \
     "$APP/src/main/assets/src/app/main.tscn" \
     "$APP/src/main/assets/src/core/gfx.gd" \
     "$APP/src/main/assets/src/core/obj_importer.gd" \
     "$APP/src/main/assets/src/core/render_export.gd" \
     "$APP/src/main/assets/src/viewport/studio_sky.gdshader" \
-    "$APP/src/main/assets/assets/fonts/Inter.ttf" \
+    "$APP/src/main/assets/assets/fonts/IBMPlexSans-Regular.ttf" \
     "$APP/src/main/assets/assets/icons/tool-move.svg" \
     "$APP/src/main/assets/assets/icons/speed-graph.svg" \
     "$APP/src/main/assets/assets/licenses/godot/LICENSE.txt" \
     "$APP/res/values/themes.xml" \
     "$APP/res/mipmap-anydpi-v26/icon.xml" \
     "$APP/res/mipmap-xxxhdpi/icon_foreground.png" \
-    "$APP/res/drawable-nodpi/kinema_splash.png"; do
+    "$APP/res/drawable-nodpi/prodot_splash.png"; do
     if [[ ! -f "$required" ]]; then
         echo "error: missing staged file: $required" >&2
         exit 1

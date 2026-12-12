@@ -1,0 +1,97 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://src/app/scene_workspace.gd" id="1_scene_workspace"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/workspace_panel.tscn" id="2_workspace_panel"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/transport_bar.tscn" id="3_transport_bar"]
+
+[node name="SceneWorkspace" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_scene_workspace")
+
+[node name="Body" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_bottom = -45.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 1
+
+[node name="StageMount" type="Control" parent="Body"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+
+[node name="ColumnSplitter" type="Control" parent="Body"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(44, 0)
+layout_mode = 2
+mouse_filter = 0
+mouse_default_cursor_shape = 6
+
+[node name="RightColumn" type="VBoxContainer" parent="Body"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(240, 0)
+layout_mode = 2
+theme_override_constants/separation = 1
+
+[node name="OutlinerPanel" type="PanelContainer" parent="Body/RightColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="InspectorPanel" type="PanelContainer" parent="Body/RightColumn"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="BottomBand" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 1
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -44.0
+grow_horizontal = 2
+grow_vertical = 0
+
+[node name="BandBox" type="VBoxContainer" parent="BottomBand"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="TimelineMount" type="Control" parent="BottomBand/BandBox"]
+unique_name_in_owner = true
+visible = false
+clip_contents = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="TransportMount" parent="BottomBand/BandBox" instance=ExtResource("3_transport_bar")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="OverlayHost" type="Control" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="WorkspaceOverlay" parent="OverlayHost" instance=ExtResource("2_workspace_panel")]
+unique_name_in_owner = true
+layout_mode = 1

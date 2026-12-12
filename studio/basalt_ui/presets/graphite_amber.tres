@@ -1,0 +1,33 @@
+[gd_resource type="Resource" script_class="BSPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://basalt_ui/bs_preset.gd" id="1_bsp"]
+
+[resource]
+script = ExtResource("1_bsp")
+display_name = "Graphite amber"
+density = -1
+ui_scale = 1.0
+toggle_shape = 0
+accent = Color(0.87843, 0.62745, 0.18824, 1.0)
+success = Color(0.41569, 0.65882, 0.30980, 1.0)
+warning = Color(0.90980, 0.72157, 0.29020, 1.0)
+danger = Color(0.85098, 0.32549, 0.30980, 1.0)
+info = Color(0.35294, 0.62745, 0.75294, 1.0)
+screen = Color(0.04706, 0.04706, 0.04706, 1.0)
+field = Color(0.06275, 0.06275, 0.06275, 1.0)
+base = Color(0.08627, 0.08627, 0.08627, 1.0)
+panel = Color(0.10980, 0.10980, 0.10980, 1.0)
+control_lo = Color(0.13333, 0.13333, 0.13333, 1.0)
+control = Color(0.16863, 0.16863, 0.16863, 1.0)
+control_hi = Color(0.20784, 0.20784, 0.20784, 1.0)
+line = Color(0.18824, 0.18824, 0.18824, 1.0)
+line_strong = Color(0.26667, 0.26667, 0.26667, 1.0)
+line_hover = Color(0.37647, 0.37647, 0.37647, 1.0)
+text = Color(0.89412, 0.88627, 0.86667, 1.0)
+text_hi = Color(1.00000, 1.00000, 1.00000, 1.0)
+text_dim = Color(0.62745, 0.61569, 0.58824, 1.0)
+text_faint = Color(0.41961, 0.40784, 0.38431, 1.0)
+text_off = Color(0.30196, 0.29412, 0.27843, 1.0)
+hover_tint = Color(1, 1, 1, 0.04)
+font_size_offset = 0
+tabular_numbers = true

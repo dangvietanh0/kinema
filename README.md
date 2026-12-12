@@ -1,115 +1,41 @@
-# Kinema Studio
+# Prodot Studio
 
-Kinema Studio is a touch-first 3D animation workspace for Android. It is a
-small, local tool: open a project, place geometry, move it through time, and
-render a still or a PNG sequence. The interface follows a restrained
-Blender/Godot-like layout rather than a game-style dashboard.
+**Prodot Studio** (launcher display name: **`ProdotST`**) is a touch-first 3D creation, animation, simulation, and rendering workspace for Android, built on **Godot Engine 4.7.2-stable**.
 
-The app is built on **Godot Engine 4.7.2-stable**, using its Forward+ renderer,
-scene graph, `Animation` resources, and glTF importer. OBJ is parsed at runtime
-by a small GDScript importer. The product layer is a custom GDScript interface;
-the Android package is assembled from Godot's official Android Gradle app.
+The 3D viewport stays front and center while workspaces, tools, and drawers adapt across phone, tablet, and desktop layouts (`compact`, `studio`, `desktop`). All projects stay local on-device, and exports publish directly into shared Android storage (`Prodot Studio/rendered`) via `MediaStore`.
 
-> **Status: 0.1.0 prototype.** The source is complete and the headless test
-> suite passes. A debug APK is built by GitHub Actions. The app has not yet been
-> validated on a physical Android device, and no release build is provided.
+> **Status: 0.1.6** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
+> See **[CHANGELOG.md](CHANGELOG.md)** for the 0.1.6 Forward+ crash fix (Mali GPU fault in live render and exports) and the production fixes that shipped with it.
 
 ---
 
-## What it does
+## Features
 
-- **Project browser** — create a blank stage or a small animated study, reopen
-  recent projects, rename or delete them. Project files stay on the device.
-- **Scene authoring** — cube, sphere, cylinder, cone, torus, plane, empty,
-  camera, directional light, omni light, and imported glTF or OBJ models.
-- **Direct manipulation** — select, move, rotate, and scale with a touch-sized
-  axis gizmo; the same transforms are editable numerically in the inspector.
-  The preview renders at device resolution, so edges and gizmos stay crisp on
-  a phone screen.
-- **Animation** — per-object position, rotation, and scale tracks in a compact
-  dope sheet. Insert keys at the playhead, drag keys to retime, snap to frames,
-  enable autokey, choose linear or cubic interpolation, and loop playback.
-- **Speed graph** — switch the timeline to a real speed plot sampled from
-  Godot's `Animation` evaluation. Drag the ease handles or use the `EASE`
-  presets to edit each source key's transition, then watch the speed curve
-  change. This edits engine keys, not a decorative overlay.
-- **Responsive workspace** — a permanent scene/properties dock on wide screens;
-  the dock becomes a drawer when the window is narrow. Landscape short screens
-  keep a compact timeline bar, and the full timeline opens on demand.
-- **Rendering** — quick or save-dialog stills at 1280/1920/2560/3840 px long
-  edge with selectable MSAA, plus a PNG frame sequence packaged as a real ZIP.
-  Captures use the live 3D world, including lights, shadows, materials and the
-  studio sky.
-- **Graphics controls** — Forward+ / Vulkan with an OpenGL fallback, quality
-  presets, MSAA/TAA, SSAO, SSIL, glow, shadow quality/distance/splits, and 3D
-  resolution scaling. Settings persist in `user://graphics.json`.
-- **Local persistence** — human-readable JSON projects, a `models/` folder for
-  imported assets, atomic writes, 30-second autosave, and undo/redo.
-- **No network permission** — projects, imports, and exports are local.
-
-### Not included
-
-Kinema Studio 0.1 is intentionally narrow. It does **not** provide:
-
-- video, MP4, or GIF export, or camera-animation export;
-- binary FBX import — Godot's FBX importer is editor-only, so convert FBX to
-  GLB or OBJ before importing;
-- skeletal rigging, skinning, constraints, IK, or pose libraries;
-- physics simulation, particles, cloth, or destruction tools;
-- text, curves, booleans, modifiers, sculpting, UV editing, or texture painting;
-- a shader graph, scripting console, add-on system, or asset store;
-- cloud sync, accounts, collaboration, or telemetry;
-- glTF animation playback (models are imported as static scene references);
-- `.gltf` files that depend on external `.bin` or texture files;
-- OBJ imports whose `.mtl` or texture files sit beside the picked file on
-  Android. The document picker exposes one content URI, so sibling files may
-  not be readable. Desktop path imports can resolve them.
-
-Rendering produces real PNG stills and a ZIP of numbered PNG frames. MP4
-encoding is deliberately absent because no native encoder is bundled; nothing
-in the app claims to produce video.
+- **Project browser** — create a blank stage or a primitive study, reopen recent projects, rename or delete them, with non-destructive migration from legacy `KinemaStudio` local projects if present.
+- **Scene authoring & modeling** — primitives (cube, sphere, cylinder, cone, torus, plane), empty nodes, cameras, directional/omni lights, and editable polygon mesh modeling (`editable_mesh.gd`).
+- **Import** — glTF / GLB (`GLTFDocument`), Wavefront OBJ (`obj_importer.gd`), FBX (`ufbx` where supported by the runtime), Godot scenes (`.tscn`/`.scn`), textures, sky HDRIs, and materials (`.glb`, `.gltf`, `.mtlx`, `.kmat`, `.gdshader`, `.glsl`, `.blend`).
+- **Animation, NLA & Motion Graph** — keyframe dope sheet, multi-clip NLA strips (`animation_system.gd`, `clip_mixer.gd`), cubic/preset Motion Graph easing (`speed_curve.gd`), and 3-tier looping:
+  - Transport loop (`doc.loop`)
+  - Per-clip loop & NLA strip repeat
+  - Per-object cycle (`Off`, `Repeat`, `Ping-Pong`) evaluated consistently through Motion Graph curves.
+- **Skeletal rigging** — skeleton creation, skinning, two-bone IK, and pose library (`rig_system.gd`, `skinning.gd`, `ik_solver.gd`, `pose_library.gd`).
+- **Physics, particles & cloth** — 3D physics (`physics_system.gd`), deterministic particles (`particle_system.gd`), and Verlet cloth simulation (`cloth_system.gd`).
+- **Material editor & compositor** — PBR / procedural node-graph & shader materials (`material_system.gd`, `material_exchange.gd`) and multi-layer compositing (`video_compositor.gd`).
+- **Audio & video reference** — WAV/OGG/MP3 audio tracks with fade/trim/mute (`audio_library.gd`, `media_system.gd`) and video reference frame proxies (`video_reference.gd`, `ProdotVideoFrames.java`).
+- **Preview vs. interactive Real-Time Render** — lightweight viewport **Preview** mode for responsive editing without heavy lights/shadows/GI, plus an interactive **Real-Time Render** toggle (`RENDER` HUD badge, full scene lights, shadows, GI, live `ReflectionProbe`, and post-processing while keeping gizmos, selection, and timeline editing live).
+- **Rendering & export** — PNG stills, PNG frame sequence ZIPs (`zip_directory_ex`), GIFs (`gif_encoder.gd`), Camera track JSON (`camera_export.gd`), 3D export (`GLB`, `glTF`, `TSCN` via `glb_export.gd` with `ProdotScene` root), and **Android H.264 + AAC MP4** (`ProdotVideoEncoder.java` with `SemiPlanar`/`Planar`/`YUV420Flexible` codec support and multi-stage fallback) with multi-track audio decoding/mixing (`WAV`/`MP3`/`OGG`) and render optimization presets (`Fast`, `Balanced`, `Full`, persistent `SubViewport` probe reuse).
 
 ---
 
-## Interface
+## Interface & Controls
 
-### Home
+### Workspaces
+- **Scene** — viewport stage, transform tool rail, contextual strip, outliner, inspector, and docked/expandable timeline.
+- **Graph** — Motion Graph curve editor and saved curve graph library.
+- **Mat** — material browser, PBR/shader node graph, and live material preview.
+- **Rig** & **Render** — floating/expandable panels for rigging/poses and media/3D/compositor export.
 
-The left column holds the project list and creation flow; the right side shows
-a quiet preview of the workspace. **New project** asks for a name and a starting
-point:
-
-- **Blank stage** — camera, key light, and a neutral cube.
-- **Primitive study** — a short looping form-and-orbit study with existing keys.
-
-Recent projects expose **Rename** and **Delete** from their overflow menu.
-Deleting a project also deletes its imported models.
-
-### Editor
-
-| Region | Purpose |
-| --- | --- |
-| Top bar | Back, project title, save, undo/redo, project menu |
-| Left rail | Select, move, rotate, scale, frame selection, add object |
-| Viewport | 3D stage, selection outline, axis gizmo, view compass |
-| Compact bar | Add, Scene, Properties, timeline toggle (narrow screens) |
-| Timeline | Playback, timecode, ruler, per-channel keys and tools |
-| Right dock | Scene outliner and object inspector |
-| Project menu | Settings, import, render and export, help, about, close |
-
-The inspector adapts to the selected object: transforms for every object,
-material properties for meshes, field of view for cameras, and color, energy,
-and range for lights.
-
-A small **AUTO** indicator in the timeline shows when autokey is active.
-Autosave runs every 30 seconds while the editor is open and the document is
-dirty, but pauses while a modal sheet is open.
-
----
-
-## Touch and keyboard controls
-
-### Viewport
+### Touch & mouse gestures (Viewport)
 
 | Gesture | Action |
 | --- | --- |
@@ -121,19 +47,7 @@ dirty, but pauses while a modal sheet is open.
 | Mouse wheel | Zoom |
 | Right/middle mouse drag | Pan |
 
-The gizmo is large enough for a finger and ignores the synthesized mouse events
-that Android produces from touch, so a gesture is never applied twice.
-
-### Timeline
-
-- Tap or drag the ruler to scrub.
-- Drag a diamond to retime a key.
-- Use the transport for start, previous key, play/pause, next key, and end.
-- Toggle **AUTO** to insert/update transform keys while editing.
-- Toggle **snap** to keep keys and transforms on clean frame/step values.
-- Toggle **loop** for repeated playback.
-
-### Hardware keyboard (optional)
+### Keyboard shortcuts (optional)
 
 | Shortcut | Action |
 | --- | --- |
@@ -143,154 +57,73 @@ that Android produces from touch, so a gesture is never applied twice.
 | `Delete` | Delete selected object |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | Undo, redo (`Ctrl+Y` also redoes) |
 | `Ctrl+S` | Save |
-| `Esc` | Close the compact drawer or current modal |
-
-The app is designed for touch first. A keyboard is a convenience, not a
-requirement.
+| `Esc` | Close the active drawer or modal |
 
 ---
 
-## Projects and storage
+## Storage & Export Output
 
-Everything is stored under Godot's `user://` directory, which maps to
-**app-private storage** on Android. The logical layout is:
-
-```
-user://
-├── recent_projects.json
-└── projects/
-    └── <timestamp>-<slug>/
-        ├── project.json
-        └── models/
-            ├── <imported>.glb
-            └── <obj-name>/
-                ├── <imported>.obj
-                ├── materials/
-                │   └── <name>.mtl
-                └── textures/
-                    └── <texture>
-```
-
-`project.json` is a versioned, human-readable document containing:
-
-- title, frame rate, duration, loop, interpolation, current playhead, and
-  selection;
-- object records (kind, name, transform, color/material, camera/light fields,
-  imported model path);
-- animation tracks and keys in seconds.
-
-Writes go to a temporary file and are then renamed, so an interrupted save does
-not leave a half-written project. Recent entries are validated against the
-filesystem when the app starts. Removing a project removes its folder and
-models.
-
-Projects are not exported to shared storage. PNG stills and ZIP frame
-archives are the only files written outside the app sandbox, and only when you
-choose a destination.
-
-### Importing models
-
-Use **Project → Import 3D model** or **Add object → Assets**. Kinema accepts:
-
-- binary glTF (`.glb`);
-- embedded glTF (`.gltf`) whose buffers and images are data URIs;
-- Wavefront OBJ (`.obj`) with optional MTL materials.
-
-glTF files are copied into the project's `models/` folder, parsed with Godot's
-`GLTFDocument`, and only added to the scene if parsing succeeds. External
-buffers/textures are rejected with an explanatory message. Imported glTF models
-are static: animation or skinning data inside the file is not played.
-
-OBJ files are parsed at runtime by `src/core/obj_importer.gd` because Godot's
-OBJ importer is editor-only. Positions, UVs, normals, negative indices, MTL
-`Kd`/`Ks`/`Ns`/`d` values, and a diffuse texture are supported. OBJ is copied
-into the project with its MTL files and textures, and the copied material
-references are rewritten to the new locations.
-
-Binary FBX is not imported. Godot only ships its FBX importer in the editor,
-and Kinema does not bundle a native FBX parser. The import sheet explains this
-and suggests converting to GLB or OBJ.
-
-Android's document picker may list files beyond these formats depending on the
-provider; the import is validated after selection. On Android, a picked OBJ may
-not be able to read a sibling `.mtl` or texture because SAF grants access to
-one content URI. Those materials fall back to defaults.
-
-### Render and export
-
-**Render and export** pauses playback and opens a sheet with real output
-options:
-
-- **Quick still** captures immediately at the selected long edge and MSAA level
-  and saves into app storage.
-- **Save still…** captures at the same settings and opens Android's
-  `ACTION_CREATE_DOCUMENT` picker; if the picker is unavailable, the PNG is
-  saved in app storage and the location is shown in a toast.
-- **Render PNG sequence** samples every frame at the project's frame rate,
-  captures numbered `frame_0001.png` files at the selected frame size, and
-  packages them into a ZIP. The intermediate frames are removed after
-  packaging.
-
-Stills and sequences are captured by a second `SubViewport` that shares the
-editor's world, camera transform and environment. Lights, shadows, SSAO and
-materials therefore match the preview. The grid and helper markers are hidden
-for the capture.
-
-MP4 is not offered: encoding video requires a native encoder that this build
-does not include. A ZIP of lossless PNG frames is the honest output.
+- **Project storage (`user://`)**: Stored in app-private storage under custom user dir `ProdotStudio` (`user://projects/<id>/project.json`, `models/`, `audio/`, etc.).
+- **Shared render output on Android**: Exported stills, GIFs, MP4s, PNG sequence ZIPs, camera JSONs, and 3D exports publish via `ProdotStorage.java` (`MediaStore` on Android 10+ / public `Documents` + media scan on older versions) into `Prodot Studio/rendered` (`Pictures/`, `Movies/`, or `Documents/` by MIME type), falling back cleanly to `user://renders` on desktop/headless environments.
 
 ---
 
-## Building and testing
+## Building & Testing
 
-The Android APK cannot be built inside Termux. The authoritative build is the
-GitHub Actions workflow; see **[BUILD.md](BUILD.md)** for the exact pinned
-source, SDK/NDK versions, Gradle command, keystore, and local headless test
-commands.
+See **[BUILD.md](BUILD.md)** for full Android APK build instructions (GitHub Actions workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) and local Linux staging).
 
 Quick reference:
-
-- Package: `studio.kinema.app`
-- Version: `0.1.0` (code `1`)
-- ABI: `arm64-v8a`
-- Minimum Android: API 24
-- Target/compile SDK: API 36
-- Renderer: Forward+ / Vulkan, OpenGL 3 fallback
-- Build type: debug, signed with a CI-generated debug key
-- Output: `android_debug.apk`
-
-The workflow runs on pushes to `main`, pull requests, and manual dispatch. The
-APK and its SHA-256 are uploaded as a workflow artifact.
+- **Launcher label:** `ProdotST`
+- **Package:** `studio.prodot.app`
+- **Version:** `0.1.6` (versionCode `3`)
+- **ABI:** `arm64-v8a`
+- **Android SDK:** min `24` / target & compile `36`
+- **Renderer:** Forward+ / Vulkan (Mobile renderer default on Android, OpenGL 3 fallback)
+- **Check Basalt class cache:**
+  ```bash
+  bash scripts/prepare-basalt.sh --check
+  ```
+- **Regenerate Android icons & splash from `studio/android/icon/*.svg`:**
+  ```bash
+  godot --headless --path studio --script res://tools/render_android_icons.gd
+  ```
+- **Run headless tests:**
+  ```bash
+  godot --headless --path studio res://tests/smoke.tscn
+  ```
 
 ---
 
-## Source layout
+## Source Layout
 
-```
+```text
 studio/
 ├── project.godot              app configuration and autoloads
-├── assets/fonts/              Inter and JetBrains Mono (OFL)
+├── assets/fonts/              IBM Plex Sans & IBM Plex Mono (SIL OFL 1.1)
 ├── assets/icons/              Lucide SVGs (ISC)
-├── assets/licenses/           engine, font and icon notices
-├── src/app/                   shell, home, editor
-├── src/core/                  document, graphics settings, import and render helpers
-├── src/ui/                    theme, inspector, outliner, timeline, overlays
-├── src/viewport/              SubViewport, camera, gizmo, gestures, capture, sky
-├── android/app/               manifest and Android resources overlay
-├── tests/smoke.gd             headless regression test
-└── tools/                     icon rasterizer
-scripts/stage-android.sh       stage project + overlay into Godot source
-.github/workflows/build.yml    pinned Android debug build
+├── assets/licenses/           engine, font, and icon notices
+├── basalt_ui/                 vendored Basalt UI controls & theme applier
+├── src/app/                   shell, home browser, editor
+├── src/core/                  document, animation, rigging, physics, materials, media & export
+├── src/ui/                    panels, sheets, timeline, graph editor, overlays
+├── src/viewport/              3D viewport, camera, gizmos, gestures, capture, sky
+├── android/icon/              source SVGs (icon, foreground, monochrome, splash)
+├── android/app/               AndroidManifest, resources overlay, Java media/storage bridge
+├── tests/                     29 headless test suites
+└── tools/                     fontdata & Android icon rasterizer scripts
+scripts/
+├── prepare-basalt.sh          generate/verify Basalt global script class cache
+└── stage-android.sh           stage project, Java sources, and Android overlay into Godot source
+.github/workflows/build.yml    pinned Android arm64 debug APK workflow
 ```
 
-The project uses raw assets inside the APK. There is no editor import pass and
-no `.pck`; `project.godot`, scripts, fonts, and icons are read from the APK's
-`assets/` directory at runtime.
-
 ---
+
+## Credits
+
+- **Author / Maintainer:** `dangvietanh0`
+- **GitHub:** https://github.com/dangvietanh0/
 
 ## License
 
-Original Kinema Studio code is released under the MIT License (see
-[LICENSE](LICENSE)). Godot Engine and the bundled fonts/icons keep their own
-licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).
+Prodot Studio's original source code and assets are **temporarily closed-source / proprietary** (All Rights Reserved; see [LICENSE](LICENSE)). Godot Engine (MIT) and bundled fonts/icons (SIL OFL 1.1 / ISC) keep their respective licenses; see [THIRD_PARTY.md](THIRD_PARTY.md).

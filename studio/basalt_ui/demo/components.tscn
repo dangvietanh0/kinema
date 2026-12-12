@@ -1,0 +1,698 @@
+[gd_scene load_steps=15 format=3]
+
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_theme_applier.gd" id="1_bs_theme_applier"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_button.gd" id="2_bs_button"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_panel.gd" id="3_bs_panel"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_badge.gd" id="4_bs_badge"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_slider.gd" id="5_bs_slider"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_segmented.gd" id="6_bs_segmented"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_section.gd" id="7_bs_section"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_vector_field.gd" id="8_bs_vector_field"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_toggle.gd" id="9_bs_toggle"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_list_item.gd" id="10_bs_list_item"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_form_field.gd" id="11_bs_form_field"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_knob.gd" id="12_bs_knob"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_icon.gd" id="13_bs_icon"]
+[ext_resource type="Script" path="res://basalt_ui/controls/bs_spinner.gd" id="14_bs_spinner"]
+
+[node name="Components" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="ThemeApplier" type="Node" parent="."]
+script = ExtResource("1_bs_theme_applier")
+builtin = "basalt_dark"
+
+[node name="Scroll" type="ScrollContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+horizontal_scroll_mode = 0
+
+[node name="Page" type="MarginContainer" parent="Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 24
+
+[node name="Column" type="VBoxContainer" parent="Scroll/Page"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 14
+
+[node name="Title" type="Label" parent="Scroll/Page/Column"]
+layout_mode = 2
+theme_type_variation = &"LabelTitle"
+text = "Basalt components"
+
+[node name="Hint" type="Label" parent="Scroll/Page/Column"]
+layout_mode = 2
+theme_type_variation = &"LabelDim"
+text = "Select any node and edit it in the Inspector. Change the whole look from ThemeApplier."
+autowrap_mode = 3
+
+[node name="Buttons" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Button kinds"
+
+[node name="Flow" type="HFlowContainer" parent="Scroll/Page/Column/Buttons"]
+layout_mode = 2
+
+[node name="Default" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Default"
+script = ExtResource("2_bs_button")
+kind = 0
+
+[node name="Primary" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Primary"
+script = ExtResource("2_bs_button")
+kind = 1
+
+[node name="Soft" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Soft"
+script = ExtResource("2_bs_button")
+kind = 2
+
+[node name="Outline" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Outline"
+script = ExtResource("2_bs_button")
+kind = 3
+
+[node name="Ghost" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Ghost"
+script = ExtResource("2_bs_button")
+kind = 4
+
+[node name="Danger" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Danger"
+script = ExtResource("2_bs_button")
+kind = 5
+
+[node name="Success" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Success"
+script = ExtResource("2_bs_button")
+kind = 6
+
+[node name="Warning" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Warning"
+script = ExtResource("2_bs_button")
+kind = 7
+
+[node name="Chip" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Chip"
+script = ExtResource("2_bs_button")
+kind = 9
+
+[node name="Link" type="Button" parent="Scroll/Page/Column/Buttons/Flow"]
+layout_mode = 2
+text = "Link"
+script = ExtResource("2_bs_button")
+kind = 10
+
+[node name="Shapes" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Sizes, shapes, icons and custom colours"
+
+[node name="Flow" type="HFlowContainer" parent="Scroll/Page/Column/Shapes"]
+layout_mode = 2
+
+[node name="Small" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Small"
+script = ExtResource("2_bs_button")
+kind = 1
+button_size = 0
+
+[node name="Medium" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Medium"
+script = ExtResource("2_bs_button")
+kind = 1
+button_size = 1
+
+[node name="Large" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Large"
+script = ExtResource("2_bs_button")
+kind = 1
+button_size = 2
+
+[node name="Pill" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Pill"
+script = ExtResource("2_bs_button")
+kind = 1
+shape = 2
+
+[node name="Soft" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Soft corners"
+script = ExtResource("2_bs_button")
+shape = 1
+
+[node name="Circle" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+script = ExtResource("2_bs_button")
+kind = 8
+shape = 2
+glyph = "plus"
+
+[node name="Search" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Search"
+script = ExtResource("2_bs_button")
+kind = 3
+glyph = "search"
+
+[node name="Share" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Share"
+script = ExtResource("2_bs_button")
+kind = 2
+shape = 2
+glyph = "share"
+
+[node name="Flagged" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Needs review"
+script = ExtResource("2_bs_button")
+edge = 1
+edge_color = Color(0.83, 0.6, 0.16, 1)
+
+[node name="Custom" type="Button" parent="Scroll/Page/Column/Shapes/Flow"]
+layout_mode = 2
+text = "Custom colours"
+script = ExtResource("2_bs_button")
+custom_colors = true
+fill = Color(0.48, 0.24, 0.56, 1)
+border = Color(0.64, 0.41, 0.74, 1)
+
+[node name="Badges" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Badges"
+
+[node name="Flow" type="HFlowContainer" parent="Scroll/Page/Column/Badges"]
+layout_mode = 2
+
+[node name="Neutral" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Neutral"
+kind = 0
+
+[node name="Accent" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Accent"
+kind = 1
+
+[node name="Success" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Success"
+kind = 2
+
+[node name="Warning" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Warning"
+kind = 3
+
+[node name="Danger" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Danger"
+kind = 4
+
+[node name="Info" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Info"
+kind = 5
+
+[node name="Beta" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "beta"
+kind = 1
+outlined = true
+
+[node name="Live" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Live"
+kind = 2
+shape = 2
+glyph = "play"
+
+[node name="Locked" type="Control" parent="Scroll/Page/Column/Badges/Flow"]
+layout_mode = 2
+script = ExtResource("4_bs_badge")
+text = "Locked"
+shape = 1
+glyph = "lock"
+
+[node name="CalloutInfo" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 9
+edge = 1
+
+[node name="Text" type="Label" parent="Scroll/Page/Column/CalloutInfo"]
+layout_mode = 2
+text = "Textures are streamed; the first frame may look soft."
+autowrap_mode = 3
+
+[node name="CalloutSuccess" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 10
+edge = 1
+
+[node name="Text" type="Label" parent="Scroll/Page/Column/CalloutSuccess"]
+layout_mode = 2
+text = "Imported 4 maps. Mipmaps generated."
+autowrap_mode = 3
+
+[node name="CalloutWarning" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 11
+edge = 1
+
+[node name="Text" type="Label" parent="Scroll/Page/Column/CalloutWarning"]
+layout_mode = 2
+text = "Normal map is not in tangent space."
+autowrap_mode = 3
+
+[node name="CalloutDanger" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 12
+edge = 1
+
+[node name="Text" type="Label" parent="Scroll/Page/Column/CalloutDanger"]
+layout_mode = 2
+text = "Albedo texture could not be found."
+autowrap_mode = 3
+
+[node name="Toggles" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Toggles in three shapes"
+
+[node name="Stack" type="VBoxContainer" parent="Scroll/Page/Column/Toggles"]
+layout_mode = 2
+
+[node name="Wifi" type="Control" parent="Scroll/Page/Column/Toggles/Stack"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Wi-Fi only"
+description = "Download assets on Wi-Fi networks only"
+button_pressed = true
+
+[node name="Switches" type="HFlowContainer" parent="Scroll/Page/Column/Toggles/Stack"]
+layout_mode = 2
+
+[node name="Square" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Switches"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Square"
+shape = 1
+indicator_side = 1
+button_pressed = true
+
+[node name="Soft" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Switches"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Soft"
+shape = 2
+indicator_side = 1
+button_pressed = true
+
+[node name="Round" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Switches"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Round"
+shape = 3
+indicator_side = 1
+button_pressed = true
+
+[node name="Checks" type="HFlowContainer" parent="Scroll/Page/Column/Toggles/Stack"]
+layout_mode = 2
+
+[node name="Square" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Checks"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Square"
+kind = 1
+shape = 1
+button_pressed = true
+
+[node name="Soft" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Checks"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Soft"
+kind = 1
+shape = 2
+button_pressed = true
+
+[node name="Round" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Checks"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Round"
+kind = 1
+shape = 3
+button_pressed = true
+
+[node name="Radios" type="HFlowContainer" parent="Scroll/Page/Column/Toggles/Stack"]
+layout_mode = 2
+
+[node name="Orbit" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Radios"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Orbit"
+kind = 2
+radio_group = "camera_mode"
+button_pressed = true
+
+[node name="Pan" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Radios"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Pan"
+kind = 2
+radio_group = "camera_mode"
+button_pressed = false
+
+[node name="Fly" type="Control" parent="Scroll/Page/Column/Toggles/Stack/Radios"]
+layout_mode = 2
+script = ExtResource("9_bs_toggle")
+text = "Fly"
+kind = 2
+radio_group = "camera_mode"
+button_pressed = false
+
+[node name="List" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 1
+title = "Grouped list"
+
+[node name="Rows" type="VBoxContainer" parent="Scroll/Page/Column/List"]
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="Appearance" type="Control" parent="Scroll/Page/Column/List/Rows"]
+layout_mode = 2
+script = ExtResource("10_bs_list_item")
+title = "Appearance"
+glyph = "sun"
+value_text = "Dark"
+
+[node name="Notifications" type="Control" parent="Scroll/Page/Column/List/Rows"]
+layout_mode = 2
+script = ExtResource("10_bs_list_item")
+title = "Notifications"
+subtitle = "Build finished, import errors"
+glyph = "bell"
+
+[node name="Storage" type="Control" parent="Scroll/Page/Column/List/Rows"]
+layout_mode = 2
+script = ExtResource("10_bs_list_item")
+title = "Storage"
+glyph = "folder"
+value_text = "1.2 GB"
+
+[node name="Delete" type="Control" parent="Scroll/Page/Column/List/Rows"]
+layout_mode = 2
+script = ExtResource("10_bs_list_item")
+title = "Delete project"
+glyph = "trash"
+chevron = false
+divider = false
+tone = 2
+
+[node name="Form" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Form field"
+
+[node name="Name" type="VBoxContainer" parent="Scroll/Page/Column/Form"]
+layout_mode = 2
+script = ExtResource("11_bs_form_field")
+label = "Material name"
+required = true
+helper = "Used as the resource file name"
+error = "A material named Rock_Basalt already exists."
+
+[node name="Input" type="LineEdit" parent="Scroll/Page/Column/Form/Name"]
+layout_mode = 2
+text = "Rock_Basalt"
+
+[node name="Knobs" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Knobs and gauge"
+
+[node name="Flow" type="HFlowContainer" parent="Scroll/Page/Column/Knobs"]
+layout_mode = 2
+
+[node name="Gain" type="Control" parent="Scroll/Page/Column/Knobs/Flow"]
+layout_mode = 2
+script = ExtResource("12_bs_knob")
+label = "Gain"
+value = 0.7
+
+[node name="Pan" type="Control" parent="Scroll/Page/Column/Knobs/Flow"]
+layout_mode = 2
+script = ExtResource("12_bs_knob")
+label = "Pan"
+bipolar = true
+min_value = -1.0
+max_value = 1.0
+default_value = 0.0
+value = 0.25
+
+[node name="Cpu" type="Control" parent="Scroll/Page/Column/Knobs/Flow"]
+layout_mode = 2
+script = ExtResource("12_bs_knob")
+label = "CPU"
+mode = 1
+max_value = 100.0
+step = 1.0
+value = 62.0
+suffix = "%"
+
+[node name="Busy" type="Control" parent="Scroll/Page/Column/Knobs/Flow"]
+layout_mode = 2
+script = ExtResource("14_bs_spinner")
+
+[node name="Icons" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Built-in icons"
+
+[node name="Flow" type="HFlowContainer" parent="Scroll/Page/Column/Icons"]
+layout_mode = 2
+
+[node name="Search" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "search"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Plus" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "plus"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Check" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "check"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Home" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "home"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Folder" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "folder"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Image" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "image"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Sliders" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "sliders"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Trash" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "trash"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Edit" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "edit"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Eye" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "eye"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Lock" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "lock"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Bell" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "bell"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Share" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "share"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Play" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "play"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Cube" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "cube"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Layers" type="Control" parent="Scroll/Page/Column/Icons/Flow"]
+layout_mode = 2
+script = ExtResource("13_bs_icon")
+glyph = "layers"
+tint = Color(0.87, 0.87, 0.87, 1)
+
+[node name="Fields" type="PanelContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("3_bs_panel")
+kind = 4
+padding = 0
+title = "Sliders, vectors and segments"
+
+[node name="Stack" type="VBoxContainer" parent="Scroll/Page/Column/Fields"]
+layout_mode = 2
+
+[node name="Roughness" type="Control" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("5_bs_slider")
+label = "Roughness"
+min_value = 0.0
+max_value = 1.0
+step = 0.01
+value = 0.62
+
+[node name="NormalDepth" type="Control" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("5_bs_slider")
+label = "Normal depth"
+min_value = -1.0
+max_value = 1.0
+step = 0.01
+value = 0.35
+fill_from_zero = true
+
+[node name="Energy" type="Control" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("5_bs_slider")
+label = "Light energy"
+mode = 1
+min_value = 0.0
+max_value = 64.0
+step = 0.25
+value = 1.5
+
+[node name="Position" type="HBoxContainer" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("8_bs_vector_field")
+step = 0.05
+values = PackedFloat32Array(0, 0.5, 0)
+
+[node name="Blend" type="Control" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("6_bs_segmented")
+items = PackedStringArray("Opaque", "Alpha", "Additive")
+current = 0
+
+[node name="Nav" type="Control" parent="Scroll/Page/Column/Fields/Stack"]
+layout_mode = 2
+script = ExtResource("6_bs_segmented")
+items = PackedStringArray("Library", "Scene", "Assets", "Settings")
+glyphs = PackedStringArray("layers", "cube", "image", "sliders")
+stacked = true
+current = 1
+
+[node name="Group" type="VBoxContainer" parent="Scroll/Page/Column"]
+layout_mode = 2
+script = ExtResource("7_bs_section")
+title = "Collapsible section"
+
+[node name="Row" type="Label" parent="Scroll/Page/Column/Group"]
+layout_mode = 2
+theme_type_variation = &"LabelDim"
+text = "Anything placed inside hides when the header is tapped."
+autowrap_mode = 3
