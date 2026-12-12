@@ -287,6 +287,8 @@ func _on_go_back() -> void:
 func _quit_app() -> void:
 	if _editor != null and is_instance_valid(_editor):
 		_editor.save_now()
+	if Gfx != null:
+		Gfx.set_render_session("")
 	get_tree().quit()
 
 func _notification(what: int) -> void:

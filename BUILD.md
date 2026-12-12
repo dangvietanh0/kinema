@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.1.7` (code `4`) |
+| Version | `0.1.8` (code `5`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.1.7-arm64-debug`.
+Artifact name: `Prodot-Studio-0.1.8-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.1.7-arm64-debug.apk
-Prodot-Studio-0.1.7-arm64-debug.apk.sha256
+Prodot-Studio-0.1.8-arm64-debug.apk
+Prodot-Studio-0.1.8-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -131,9 +131,19 @@ validation layer (including GPU-assisted validation):
 - `0001`: Forward+ bound the R8G8_UINT VoxelGI buffer through a linear sampler
   (`VUID-vkCmdDispatch-magFilter-04553`), which is invalid Vulkan;
 - `0002`: the SSAO interleave pass wrote its R8_UNORM result through an image
-  declared `rgba8`, which the spec leaves undefined.
+  declared `rgba8`, which the spec leaves undefined;
+- `0003` (Android only): enables Vulkan `robustBufferAccess`, so an
+  out-of-range uniform/storage/vertex buffer read returns in-range data or zero
+  instead of faulting the GPU (Mali reports such reads as a TRANSLATION_FAULT
+  and the device is lost);
+- `0004`: tags every Forward+ geometry pass with a GPU breadcrumb (debug
+  builds), so a device-lost log names the pass that was running. The
+  breadcrumb's user data is the pass mode + 1 (1 color, 2 shadow, 3 omni
+  shadow, 4 depth, 5 depth + normal/roughness, 6 the same + VoxelGI,
+  7 depth + material, 8 SDF); `SKY_PASS | User data: 256` is the background
+  sky draw, plain `SKY_PASS` the radiance update.
 
-Desktop drivers tolerate both; mobile drivers are not required to. The script is
+Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
 present, so an APK is never built from an unpatched engine by accident.
 
@@ -175,8 +185,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=4 \
-  -Pexport_version_name=0.1.7 \
+  -Pexport_version_code=5 \
+  -Pexport_version_name=0.1.8 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -221,7 +231,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='4' versionName='0.1.7'
+package: name='studio.prodot.app' versionCode='5' versionName='0.1.8'
 ```
 
 Install on a connected arm64 device:

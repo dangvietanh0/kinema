@@ -771,6 +771,7 @@ func set_render_mode(enabled: bool) -> void:
 	if enabled and look_through:
 		exit_look_through()
 	render_mode = enabled
+	_sync_render_session()
 	set_draft_quality(Gfx.draft_editing if Gfx != null else true)
 	_sync_viewport_shading()
 	_apply_viewport_size()
@@ -785,6 +786,26 @@ func set_render_mode(enabled: bool) -> void:
 	_draw_gizmo()
 	_repaint()
 	queue_redraw()
+
+## Persist which GPU work is running so a launch after a GPU fault knows the
+## previous one died mid-render (see Gfx.resolve_render_session_boot()).
+func _sync_render_session() -> void:
+	if Gfx == null:
+		return
+	if _capture_probe_depth > 0:
+		Gfx.set_render_session("export")
+	elif render_mode:
+		Gfx.set_render_session("live render")
+	else:
+		Gfx.set_render_session("")
+
+func _notification(what: int) -> void:
+	# A backgrounded app can be killed by Android for memory without any GPU
+	# fault; only a session that is running in the foreground counts.
+	if (what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_EXIT_TREE) and Gfx != null:
+		Gfx.set_render_session("")
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		_sync_render_session()
 
 func _on_resized() -> void:
 	_apply_viewport_size()
@@ -3168,6 +3189,7 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	if _draft_active:
 		_end_draft()
 	_capture_probe_depth += 1
+	_sync_render_session()
 	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	_reuse_probe_grid_was_on = _grid_on
@@ -3225,6 +3247,7 @@ func end_capture_probe() -> void:
 	_reuse_probe = null
 	_reuse_probe_cam = null
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_sync_render_session()
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
 	_restore_main_viewport_after_capture()
@@ -3254,6 +3277,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 		_end_draft()
 		await RenderingServer.frame_post_draw
 	_capture_probe_depth += 1
+	_sync_render_session()
 	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	var grid_visible := _grid_on
@@ -3291,6 +3315,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	var image := probe.get_texture().get_image()
 	probe.queue_free()
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_sync_render_session()
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
 	_restore_main_viewport_after_capture()
@@ -3320,6 +3345,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 		_end_draft()
 		await RenderingServer.frame_post_draw
 	_capture_probe_depth += 1
+	_sync_render_session()
 	_pause_main_viewport_for_capture()
 	_sync_viewport_shading()
 	var grid_visible := _grid_on
@@ -3354,6 +3380,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	var image := probe.get_texture().get_image()
 	probe.queue_free()
 	_capture_probe_depth = maxi(0, _capture_probe_depth - 1)
+	_sync_render_session()
 	_restore_doc_light_shadows()
 	_sync_viewport_shading()
 	_restore_main_viewport_after_capture()

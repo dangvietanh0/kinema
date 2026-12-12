@@ -83,6 +83,8 @@ func _ready() -> void:
 	_test_capabilities()
 	_test_safe_msaa()
 	_test_settings_risk_ui()
+	_test_render_session_guard()
+	_test_forward_plus_memory_settings()
 
 	_restore_preferences()
 	var status := "PASS" if _failures.is_empty() else "FAIL"
@@ -118,6 +120,7 @@ func _reset_risk(enabled: bool = false, boot: String = "idle", last_error: Strin
 	Gfx.risk_enabled = enabled
 	Gfx.risk_boot = boot
 	Gfx.risk_last_error = last_error
+	Gfx.render_session = ""
 
 
 func _fresh_gfx():
@@ -477,3 +480,54 @@ func _test_settings_risk_ui() -> void:
 	Gfx.gi_enabled = prev_gi
 	Gfx.gi_mode = prev_gi_mode
 	Gfx.scale_3d = prev_scale
+
+
+# -------------------------------------------------------------------------
+# Render session guard and Forward+ memory settings
+# -------------------------------------------------------------------------
+
+func _test_render_session_guard() -> void:
+	print("GRAPHICS STEP: render session guard")
+	var d: Dictionary = Gfx.resolve_render_session_boot("Android", "forward_plus", "", true)
+	_check(not bool(d.get("crashed", true)), "no stored session is not a crash")
+	_check(bool(d.get("risk_enabled", false)), "no stored session keeps the risk switch")
+
+	d = Gfx.resolve_render_session_boot("Android", "forward_plus", "export", true)
+	_check(bool(d.get("crashed", false)), "a stored export session marks the previous launch as crashed")
+	_check(not bool(d.get("risk_enabled", true)), "a crash mid-export with high-end Forward+ on a phone turns it off")
+	_check(str(d.get("reason", "")).contains("export"), "the revert names what was rendering")
+
+	d = Gfx.resolve_render_session_boot("Android", "forward_plus", "live render", false)
+	_check(bool(d.get("crashed", false)) and not bool(d.get("risk_enabled", true)) and str(d.get("reason", "x")) == "",
+		"a crash without the high-end profile changes nothing and adds no warning")
+
+	d = Gfx.resolve_render_session_boot("Android", "mobile", "export", true)
+	_check(bool(d.get("risk_enabled", false)), "the Mobile renderer keeps the stored risk switch")
+	d = Gfx.resolve_render_session_boot("Linux", "forward_plus", "export", true)
+	_check(bool(d.get("risk_enabled", false)), "desktop keeps the stored risk switch")
+
+	_reset_risk()
+	Gfx.set_render_session("export")
+	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(Gfx.PATH))
+	_check(raw is Dictionary and str((raw as Dictionary).get("render_session", "")) == "export",
+		"a running export is persisted at once")
+	Gfx.set_render_session("")
+	raw = JSON.parse_string(FileAccess.get_file_as_string(Gfx.PATH))
+	_check(raw is Dictionary and str((raw as Dictionary).get("render_session", "x")) == "",
+		"a finished render clears the persisted session")
+
+	var view_source := FileAccess.get_file_as_string("res://src/viewport/editor_view.gd")
+	_check(view_source.count("_sync_render_session()") >= 7,
+		"live render, the reusable probe, stills and camera captures all update the render session")
+	_check(view_source.contains("NOTIFICATION_APPLICATION_PAUSED") and view_source.contains('Gfx.set_render_session("")'),
+		"backgrounding the app never counts as a crash")
+	_check(Gfx.describe_profile("test").contains("vram="), "the render profile log line reports GPU memory")
+
+
+func _test_forward_plus_memory_settings() -> void:
+	print("GRAPHICS STEP: Forward+ memory settings")
+	var count := int(ProjectSettings.get_setting("rendering/reflections/reflection_atlas/reflection_count", 64))
+	_check(count >= 1 and count <= 8,
+		"the reflection atlas holds a few probes, not Godot's default 64 (one studio probe is used)")
+	_check(not ProjectSettings.has_setting("rendering/rendering/anti_aliasing/quality/msaa_3d"),
+		"project.godot has no misspelled rendering/rendering/ MSAA key")

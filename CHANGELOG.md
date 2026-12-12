@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.1.8 (versionCode 5)
+
+### Forward+ on Mali: what the 0.1.7 crash log shows, and what changed
+
+The 0.1.7 report included the kernel log of the GPU driver for four crashes.
+Each one is the same fault:
+
+```
+mali: Unhandled Page fault in AS1 at VA 0x0000005FF54130C0
+Reason: Memory is not mapped on the GPU
+exception type 0xC3: TRANSLATION_FAULT at level 3
+access type 0x2: READ
+source id ... Shader core 2, Load/store cache
+```
+
+A shader *read* through the load/store unit (buffer, shared/local memory or
+vertex data, not a filtered texture fetch) hit an address with no memory
+behind it, at the same address in three separate launches. In the same report
+the app ran with the high-end switch on (`risk=true voxel=true`, 1920x1080
+export, 4096 shadow atlas), and Android's low-memory killer was again closing
+other apps a moment before the fault. Validation on desktop (core, GPU-assisted
+and synchronization) with the Android settings and the high-end profile finds
+no out-of-bounds buffer access, so the faulting read only goes out of range
+on Mali, or under Mali's memory conditions.
+
+1. **Bounds-checked buffer access on Android (engine patch `0003`).** Godot
+   leaves Vulkan `robustBufferAccess` off for speed. Without it an
+   out-of-range uniform, storage, texel or vertex buffer read is undefined,
+   and on Mali that is exactly this TRANSLATION_FAULT. Android builds now
+   enable it, so such a read returns in-range data or zero instead of losing
+   the device. Every Vulkan device supports the feature.
+2. **Forward+ used far more GPU memory than needed.**
+   - The reflection atlas kept room for Godot's default 64 reflection probes;
+     the studio uses one. `reflection_count` is now 4: about 200 MB less in
+     live render and in every export with the high-end switch on (the studio
+     probe is only created with it).
+   - Measured with the Android settings at 1920x1080, high-end on: live render
+     406 MB → 205 MB, export 505 MB → 304 MB.
+3. **Crash guard for rendering.** Live render and every capture/export now
+   record that GPU work is running (persisted at once) and clear it when they
+   finish, when the app is backgrounded or when it quits. If the next launch
+   still finds it set, the previous launch died mid-render: on an Android/iOS
+   Forward+ device with the high-end switch on, that switch is turned off
+   (the same rule the switch already used for a launch that never reached the
+   editor), and a notice says which render stopped.
+4. **Better crash reports.**
+   - Engine patch `0004` tags every Forward+ geometry pass (depth pre-pass,
+     opaque, transparent, shadows, background sky) with a GPU breadcrumb, as
+     the Mobile renderer already does. A device-lost log now names the pass;
+     BUILD.md lists the codes.
+   - The `Prodot render [...]` log line now also reports GPU memory in use.
+5. **project.godot:** the 3D MSAA default was written under a misspelled key
+   (`rendering/rendering/...`) and had no effect; fixed.
+
+Verification: a Godot 4.7.2 build with all four engine patches was compiled
+and run here (desktop Vulkan, software GPU) with the Android project settings,
+risk switch on, GI on, full preset, 1920×1080: live render, a 3-frame
+sequence export and a still all completed, with Vulkan core validation and
+GPU-assisted validation enabled. The patched build no longer reports the
+VoxelGI sampler error or the SSAO storage-format error; the only remaining
+validation message (a read flag in a barrier's source access mask) is also
+reported by the official 4.7.2 binary and has no effect on synchronization.
+All 29 test suites pass. Nothing was run on a Mali device here.
+
 ## 0.1.7 (versionCode 4)
 
 ### Fixed: Forward+ still crashed on Mali (Pixel 9) in 0.1.6

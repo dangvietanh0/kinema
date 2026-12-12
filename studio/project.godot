@@ -57,13 +57,14 @@ renderer/rendering_method.mobile="mobile"
 rendering_device/driver="vulkan"
 rendering_device/driver.mobile="vulkan"
 rendering_device/fallback_to_opengl3=true
-rendering/anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/msaa_3d=0
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)
 textures/default_filters/use_nearest_mipmap_filter=false
 lights_and_shadows/directional_shadow/size=2048
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
 lights_and_shadows/positional_shadow/soft_shadow_filter_quality=2
 lights_and_shadows/positional_shadow/atlas_size=2048
+reflections/reflection_atlas/reflection_count=4
 
 [physics]
 

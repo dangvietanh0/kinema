@@ -1,0 +1,21 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 4b1bd9f..00338cf 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -871,6 +871,16 @@ Error RenderingDeviceDriverVulkan::_check_device_features() {
+ 	VK_DEVICEFEATURE_ENABLE_IF(shaderResourceMinLod);
+ 	VK_DEVICEFEATURE_ENABLE_IF(variableMultisampleRate);
+ 
++#ifdef ANDROID_ENABLED
++	// Prodot: bounds-check buffer accesses on Android. Without this feature an
++	// out-of-range uniform, storage, texel or vertex buffer read is undefined;
++	// on Mali it is a GPU page fault (TRANSLATION_FAULT, device lost) as soon
++	// as it crosses into an unmapped page. With it, such reads return in-range
++	// data or zero and stray writes are dropped. Every Vulkan device supports
++	// robustBufferAccess.
++	VK_DEVICEFEATURE_ENABLE_IF(robustBufferAccess);
++#endif
++
+ 	return OK;
+ }
+ 

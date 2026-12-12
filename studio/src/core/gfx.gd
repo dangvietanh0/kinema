@@ -116,6 +116,12 @@ var last_renderer_error := ""
 var risk_enabled := false
 var risk_boot := "idle"
 var risk_last_error := ""
+## The GPU work in flight ("live render", "export", "still"), persisted while it
+## runs. Still set at the next launch means that launch died mid-render (on
+## Android a GPU fault kills the process), see resolve_render_session_boot().
+var render_session := ""
+## What the previous launch was rendering when it stopped, for this launch only.
+var last_render_crash := ""
 ## Legacy mirror for callers written before the preference split.
 var renderer_choice := ""
 var _restart_request := PackedStringArray()
@@ -167,6 +173,17 @@ func _ready() -> void:
 	if risk_reason != "":
 		risk_last_error = risk_reason
 	if str(risk_decision.get("action", "none")) != "none":
+		save_preferences()
+	var session_decision := resolve_render_session_boot(OS.get_name(), actual_method())
+	if bool(session_decision.get("crashed", false)):
+		last_render_crash = render_session
+		risk_enabled = bool(session_decision.get("risk_enabled", risk_enabled))
+		if str(session_decision.get("reason", "")) != "":
+			risk_last_error = str(session_decision["reason"])
+		if not risk_enabled:
+			risk_boot = "idle"
+		push_warning("Prodot: the previous launch stopped during %s; %s" % [last_render_crash, "high-end effects were turned off" if not risk_enabled else "render profile unchanged"])
+		render_session = ""
 		save_preferences()
 	apply_globals()
 
@@ -295,6 +312,33 @@ func begin_risk_boot(platform: String, method: String) -> Dictionary:
 		"risk_enabled": enabled,
 		"reason": reason,
 	}
+
+
+## Pure boot decision for a render session that never ended. A session left
+## set means the previous launch was killed while the GPU was rendering (a
+## device-lost GPU fault aborts the process). With the high-end profile on an
+## Android/iOS Forward+ device that profile is turned off, the same way a
+## failed risk probe is reverted; otherwise nothing changes.
+func resolve_render_session_boot(platform: String, method: String, session: String = render_session, risk: bool = risk_enabled) -> Dictionary:
+	if session == "":
+		return {"crashed": false, "risk_enabled": risk, "reason": ""}
+	var mobile := platform == "Android" or platform == "iOS"
+	if risk and mobile and method == "forward_plus":
+		return {
+			"crashed": true,
+			"risk_enabled": false,
+			"reason": "High-end Forward+ effects were turned off because the previous %s stopped unexpectedly." % session,
+		}
+	return {"crashed": true, "risk_enabled": risk, "reason": ""}
+
+
+## Mark GPU work as in flight ("live render", "export"; persisted at once) or
+## finished (""). Repeated calls with the same value write nothing.
+func set_render_session(kind: String) -> void:
+	if render_session == kind:
+		return
+	render_session = kind
+	save_preferences()
 
 
 ## Turn the high-end profile on. The probe is written before apply_all() so a
@@ -890,6 +934,7 @@ func describe_profile(context: String, viewport: Viewport = null) -> String:
 		"glow=%s" % str(bool(profile["glow"])),
 		"gi=%s voxel=%s sdfgi=%s" % [str(gi_enabled), str(uses_voxel_gi_for()), str(gi_enabled and uses_sdfgi_for())],
 		"clouds=%s" % str(clouds_enabled),
+		"vram=%.0fMB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0),
 	])
 	if viewport != null:
 		parts.append("size=%dx%d msaa=%d fxaa=%s scale=%.2f atlas=%d" % [
@@ -985,6 +1030,7 @@ func to_dict() -> Dictionary:
 		"risk_enabled": risk_enabled,
 		"risk_boot": risk_boot,
 		"risk_last_error": risk_last_error,
+		"render_session": render_session,
 	}
 
 func load_preferences() -> void:
@@ -1014,6 +1060,7 @@ func load_preferences() -> void:
 	if not risk_boot in ["idle", "probing", "proven"]:
 		risk_boot = "idle"
 	risk_last_error = str(raw.get("risk_last_error", ""))
+	render_session = str(raw.get("render_session", ""))
 
 func save_preferences() -> void:
 	var file := FileAccess.open(PATH, FileAccess.WRITE)

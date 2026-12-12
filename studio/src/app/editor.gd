@@ -326,6 +326,18 @@ func _ready() -> void:
 
 	resized.connect(_on_resized)
 	call_deferred("_apply_shell")
+	call_deferred("_report_render_crash")
+
+
+## One notice per launch when the previous launch stopped mid-render.
+func _report_render_crash() -> void:
+	if Gfx == null or Gfx.last_render_crash == "" or _overlay == null or not _overlay.has_method("toast"):
+		return
+	var text := "The last %s stopped unexpectedly." % Gfx.last_render_crash
+	if Gfx.risk_last_error != "" and not Gfx.risk_enabled:
+		text += " High-end effects were turned off."
+	_overlay.toast(text, "triangle-alert", Kit.WARNING)
+	Gfx.last_render_crash = ""
 
 # -------------------------------------------------------------------------
 # Construction
