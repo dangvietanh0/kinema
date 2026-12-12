@@ -756,17 +756,23 @@ func uses_sdfgi_for(platform: String = OS.get_name(), method: String = renderer_
 	return true
 
 
-## Whether spot (and area) lights may inject light into SDFGI. Godot's
-## `sdfgi_direct_light` compute pass handles a spot light with a `continue`
-## inside a `switch`; Mali shader compilers can turn that into a loop that
-## never advances, which hung the GPU (device lost) as soon as a spot light
-## was in a live Forward+ render with SDFGI. Engine patch 0006 rewrites the
-## shader; as a second guard, Android/iOS Forward+ keeps spot lights out of
-## SDFGI so that path never runs. They still light and shadow the scene
-## directly; only their indirect bounce is dropped.
-func spot_lights_feed_sdfgi(platform: String = OS.get_name(), method: String = renderer_name(),
-		mode: String = gi_mode, enabled: bool = gi_enabled) -> bool:
-	if not enabled or not uses_sdfgi_for(platform, method, mode):
+## Whether spot (and area) lights may feed Forward+ GI (SDFGI or VoxelGI).
+## A spot light in a live Forward+ render hung Mali GPUs (device lost) in the
+## GI light passes: first SDFGI's `sdfgi_direct_light` (a `continue` inside a
+## `switch`, engine patch 0006), then, with "auto" GI on a phone routing
+## through VoxelGI, in the frame's compute work before the first shadow pass
+## (engine patch 0007 bounds the VoxelGI light march and the light-cluster
+## loop). As a second guard, Android/iOS Forward+ keeps spot/area lights out of
+## whichever GI is active (`BAKE_DISABLED` removes a light from both SDFGI and
+## VoxelGI). They still light and shadow the scene directly; only their
+## indirect bounce is dropped.
+func spot_lights_feed_gi(platform: String = OS.get_name(), method: String = renderer_name(),
+		mode: String = gi_mode, enabled: bool = gi_enabled, risk: bool = risk_enabled) -> bool:
+	if not enabled:
+		return true
+	var sdfgi := uses_sdfgi_for(platform, method, mode)
+	var voxel := uses_voxel_gi_for(platform, method, mode, risk, enabled)
+	if not sdfgi and not voxel:
 		return true
 	return platform != "Android" and platform != "iOS"
 

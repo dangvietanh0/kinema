@@ -85,7 +85,7 @@ func _ready() -> void:
 	_test_settings_risk_ui()
 	_test_render_session_guard()
 	_test_forward_plus_memory_settings()
-	_test_spot_sdfgi_guard()
+	_test_spot_gi_guard()
 
 	_restore_preferences()
 	var status := "PASS" if _failures.is_empty() else "FAIL"
@@ -525,29 +525,37 @@ func _test_render_session_guard() -> void:
 	_check(Gfx.describe_profile("test").contains("vram="), "the render profile log line reports GPU memory")
 
 
-## Mali hung (device lost) in Godot's SDFGI light pass as soon as a spot light
-## was in a Forward+ scene: engine patch 0006 fixes the shader, and phones
-## additionally keep spot/area lights out of SDFGI's light injection.
-func _test_spot_sdfgi_guard() -> void:
-	print("GRAPHICS STEP: spot light SDFGI guard")
+## Mali hung (device lost) in Forward+ GI light passes as soon as a spot
+## light was in a live render: SDFGI (engine patch 0006) and, with "auto" GI on
+## a phone, VoxelGI (engine patch 0007). Phones additionally keep spot/area
+## lights out of whichever GI is active.
+func _test_spot_gi_guard() -> void:
+	print("GRAPHICS STEP: spot light GI guard")
 	var prev_gi := Gfx.gi_enabled
 	var prev_mode := Gfx.gi_mode
 	var prev_risk := Gfx.risk_enabled
 	Gfx.gi_enabled = true
-	Gfx.gi_mode = "sdfgi"
 	Gfx.risk_enabled = true
+	Gfx.gi_mode = "sdfgi"
 	_check(bool(Gfx.uses_sdfgi_for("Android", "forward_plus", "sdfgi")),
 		"the fixture really runs SDFGI on Android Forward+ (risk on)")
-	_check(not Gfx.spot_lights_feed_sdfgi("Android", "forward_plus", "sdfgi", true),
-		"Android Forward+ with SDFGI keeps spot lights out of SDFGI")
-	_check(not Gfx.spot_lights_feed_sdfgi("iOS", "forward_plus", "sdfgi", true),
-		"iOS Forward+ with SDFGI keeps spot lights out of SDFGI")
-	_check(Gfx.spot_lights_feed_sdfgi("Linux", "forward_plus", "sdfgi", true),
-		"desktop SDFGI keeps spot light bounce")
-	_check(Gfx.spot_lights_feed_sdfgi("Android", "forward_plus", "voxel", true)
-			and Gfx.spot_lights_feed_sdfgi("Android", "mobile", "sdfgi", true)
-			and Gfx.spot_lights_feed_sdfgi("Android", "forward_plus", "sdfgi", false),
-		"without SDFGI spot lights keep their normal bake mode")
+	_check(not Gfx.spot_lights_feed_gi("Android", "forward_plus", "sdfgi", true, true),
+		"Android Forward+ with SDFGI keeps spot lights out of GI")
+	_check(not Gfx.spot_lights_feed_gi("iOS", "forward_plus", "sdfgi", true, true),
+		"iOS Forward+ with SDFGI keeps spot lights out of GI")
+	_check(Gfx.uses_voxel_gi_for("Android", "forward_plus", "auto", true, true)
+			and not Gfx.uses_sdfgi_for("Android", "forward_plus", "auto"),
+		"the crash setup: auto GI on Android Forward+ (risk on) runs VoxelGI, not SDFGI")
+	_check(not Gfx.spot_lights_feed_gi("Android", "forward_plus", "auto", true, true)
+			and not Gfx.spot_lights_feed_gi("Android", "forward_plus", "voxel", true, true),
+		"Android Forward+ with VoxelGI keeps spot lights out of GI too")
+	_check(Gfx.spot_lights_feed_gi("Linux", "forward_plus", "sdfgi", true, true)
+			and Gfx.spot_lights_feed_gi("Linux", "forward_plus", "voxel", true, true),
+		"desktop GI keeps spot light bounce")
+	_check(Gfx.spot_lights_feed_gi("Android", "mobile", "auto", true, true)
+			and Gfx.spot_lights_feed_gi("Android", "forward_plus", "auto", false, true)
+			and Gfx.spot_lights_feed_gi("Android", "forward_plus", "voxel", true, false),
+		"without any GI pass spot lights keep their normal bake mode")
 
 	var doc = load("res://src/core/document.gd").new()
 	add_child(doc)
@@ -556,16 +564,19 @@ func _test_spot_sdfgi_guard() -> void:
 	var area_id: String = doc.add_light("area", Vector3(1.0, 3.0, 0.0))
 	var spot := (doc.nodes.get(spot_id) as Node3D).get_node_or_null("Light") as SpotLight3D
 	var area := (doc.nodes.get(area_id) as Node3D).get_node_or_null("Light") as SpotLight3D
-	doc.apply_graphics("Android", "forward_plus")
-	_check(spot != null and spot.light_bake_mode == Light3D.BAKE_DISABLED,
-		"a spot light on Android Forward+ SDFGI is excluded from SDFGI (BAKE_DISABLED)")
-	_check(area != null and area.light_bake_mode == Light3D.BAKE_DISABLED,
-		"an area light (a SpotLight3D) is excluded too")
+	for mode in ["sdfgi", "auto", "voxel"]:
+		Gfx.gi_mode = mode
+		doc.apply_graphics("Linux", "forward_plus")
+		doc.apply_graphics("Android", "forward_plus")
+		_check(spot != null and spot.light_bake_mode == Light3D.BAKE_DISABLED,
+			"a spot light on Android Forward+ (GI %s) is excluded from GI (BAKE_DISABLED)" % mode)
+		_check(area != null and area.light_bake_mode == Light3D.BAKE_DISABLED,
+			"an area light (a SpotLight3D) is excluded too (GI %s)" % mode)
 	_check(spot != null and spot.visible and spot.light_energy > 0.0,
 		"the spot light still lights the scene directly")
 	doc.apply_graphics("Linux", "forward_plus")
 	_check(spot != null and spot.light_bake_mode == Light3D.BAKE_DYNAMIC,
-		"desktop keeps the spot light in SDFGI (BAKE_DYNAMIC)")
+		"desktop keeps the spot light in GI (BAKE_DYNAMIC)")
 	doc.queue_free()
 	Gfx.gi_enabled = prev_gi
 	Gfx.gi_mode = prev_mode

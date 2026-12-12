@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.1 (versionCode 8)
+
+### Fixed (second attempt): crash with a spot light in a live Forward+ render
+
+0.2.0 did not fix it. Two new device logs show the same GPU hang with SDFGI
+**and** with VoxelGI. In the SDFGI run, 0.2.0 already kept the spot light out
+of SDFGI and the SDFGI shader was patched, so GI was not the cause. In both
+logs the GPU stopped after the previous frame had finished and before the
+next frame's first shadow pass.
+
+The editor's Preview mode draws no scene lights, so a spot light reaches the
+GPU only in live render. One pass in that window runs for every light and
+has a loop with no exit guarantee: Forward+ light clustering
+(`cluster_render.glsl`). For each light it rasterizes a sphere (omni) or a
+cone (spot) and groups the GPU threads of a cluster with a `while (true)` loop
+around subgroup operations. On a driver that counts helper threads in that
+loop it never ends. Cone triangles are long and thin, so they produce far
+more helper threads than the sphere. This matches "only with a spot light"
+and "never in the Mobile renderer", which has no light clustering.
+
+- Engine patch `0007`:
+  - Light clustering no longer uses the subgroup loop: each fragment writes
+    its own bits. The result is the same, so the image does not change.
+  - On Android/iOS a spot light is clustered with the same sphere as an omni
+    light instead of the cone mesh. The scene shader still applies the exact
+    cone, so the light looks the same.
+  - The VoxelGI light march is capped at 2048 steps, and a light exactly on
+    a voxel no longer produces a NaN direction.
+  - The light clustering pass now leaves a GPU breadcrumb. If a hang still
+    happens there, the log shows `DEBUG_PASS | User data: 193`.
+  - Checked on a desktop Vulkan driver: the stock and patched engines render
+    the same image pixel for pixel (spot, omni, both; VoxelGI and SDFGI), even
+    with spheres forced on desktop. Vulkan validation reports nothing new.
+- The app-side guard now covers VoxelGI as well: on Android/iOS Forward+, spot
+  and area lights stay out of whichever GI is on (SDFGI or VoxelGI). With
+  "Auto" GI, a phone uses VoxelGI, which 0.2.0 did not cover.
+
 ## 0.2.0 (versionCode 7)
 
 ### Fixed: crash with a spot light in a live Forward+ render

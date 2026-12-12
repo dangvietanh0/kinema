@@ -1230,16 +1230,16 @@ func _test_desktop_shell() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.2.0", "settings reports 0.2.0")
+	_check(SettingsPanelScript.APP_VERSION == "0.2.1", "settings reports 0.2.1")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="7"'), "manifest versionCode is 7")
-	_check(manifest.contains('android:versionName="0.2.0"'), "manifest versionName is 0.2.0")
+	_check(manifest.contains('android:versionCode="8"'), "manifest versionCode is 8")
+	_check(manifest.contains('android:versionName="0.2.1"'), "manifest versionName is 0.2.1")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=7"), "CI exports versionCode 7")
-	_check(workflow.contains("-Pexport_version_name=0.2.0"), "CI exports versionName 0.2.0")
-	_check(workflow.contains("Prodot-Studio-0.2.0-arm64-debug"), "CI artifact uses 0.2.0")
+	_check(workflow.contains("-Pexport_version_code=8"), "CI exports versionCode 8")
+	_check(workflow.contains("-Pexport_version_name=0.2.1"), "CI exports versionName 0.2.1")
+	_check(workflow.contains("Prodot-Studio-0.2.1-arm64-debug"), "CI artifact uses 0.2.1")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1282,6 +1282,18 @@ func _test_version_strings() -> void:
 	_check(switch_patch.contains("shaders/particles.glsl")
 			and switch_patch.contains("+\t\t\tbool prodot_skip = false;"),
 		"the particle attractor and collider loops no longer continue from inside a switch")
+	var loops_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0007-cluster-render-and-voxelgi-no-unbounded-loops.patch"))
+	_check(loops_patch.contains("shaders/cluster_render.glsl")
+			and loops_patch.contains("-\t\twhile (true) {")
+			and loops_patch.contains("+\t\taux = atomicOr(cluster_render.data[usage_write_offset], usage_write_bit);"),
+		"light clustering no longer spins in an unbounded subgroup loop (engine patch)")
+	_check(loops_patch.contains("shaders/environment/voxel_gi.glsl")
+			and loops_patch.contains("march_steps < 2048u"),
+		"the VoxelGI light march is bounded (engine patch)")
+	_check(loops_patch.contains("cluster_builder_rd.cpp")
+			and loops_patch.contains("RDD::BreadcrumbMarker::DEBUG_PASS | 0xC1u"),
+		"light clustering carries a GPU breadcrumb")
 
 
 func _test_viewport_first_context_wiring() -> void:

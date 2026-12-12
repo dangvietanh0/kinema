@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.2.0` (code `7`) |
+| Version | `0.2.1` (code `8`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.2.0-arm64-debug`.
+Artifact name: `Prodot-Studio-0.2.1-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.2.0-arm64-debug.apk
-Prodot-Studio-0.2.0-arm64-debug.apk.sha256
+Prodot-Studio-0.2.1-arm64-debug.apk
+Prodot-Studio-0.2.1-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -158,6 +158,18 @@ validation layer (including GPU-assisted validation):
   device lost) as soon as a spot or area light was in a Forward+ scene with
   SDFGI on. The patch also bounds the SDFGI shadow march to 1024 steps. The
   output is unchanged: a desktop check gave the same image before and after.
+- `0007`: removes unbounded GPU loops that a spot light reaches in Forward+.
+  - Light clustering (`cluster_render.glsl`) no longer groups threads with a
+    `while (true)` subgroup loop: each fragment ORs its own bits, which gives
+    the same result.
+  - On Android/iOS, spot lights are clustered with the omni sphere instead of
+    the cone mesh (`cluster_builder_rd.h`). The scene shader still applies
+    the cone.
+  - The VoxelGI light march (`voxel_gi.glsl`) is capped at 2048 steps and
+    skips zero-length light vectors.
+  - The clustering draw list carries a breadcrumb (`DEBUG_PASS | User data:
+    193`).
+  - A desktop check gave pixel-identical images with VoxelGI and SDFGI.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -201,8 +213,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=7 \
-  -Pexport_version_name=0.2.0 \
+  -Pexport_version_code=8 \
+  -Pexport_version_name=0.2.1 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -247,7 +259,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='7' versionName='0.2.0'
+package: name='studio.prodot.app' versionCode='8' versionName='0.2.1'
 ```
 
 Install on a connected arm64 device:

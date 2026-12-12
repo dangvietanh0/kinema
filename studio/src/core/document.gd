@@ -1065,16 +1065,17 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 		spot.shadow_bias = 0.018
 		spot.shadow_normal_bias = 0.48
 		spot.shadow_blur = 1.65 if str(obj.get("light_type", "")) == "area" else 1.15
-		# See Gfx.spot_lights_feed_sdfgi: BAKE_DISABLED keeps the light out of
-		# SDFGI's light injection on phones, where that pass hung Mali GPUs.
-		var feeds_gi := bool(effective.get("spot_sdfgi", Gfx.spot_lights_feed_sdfgi()))
+		# See Gfx.spot_lights_feed_gi: BAKE_DISABLED keeps the light out of
+		# SDFGI and VoxelGI light injection on phones, where those passes hung
+		# Mali GPUs.
+		var feeds_gi := bool(effective.get("spot_gi", Gfx.spot_lights_feed_gi()))
 		spot.light_bake_mode = Light3D.BAKE_DYNAMIC if feeds_gi else Light3D.BAKE_DISABLED
 
 func apply_graphics(platform: String = "", actual_method: String = "") -> void:
 	var profile: Dictionary = Gfx.safe_forward_plus_profile()
 	if platform != "":
 		profile = Gfx.safe_forward_plus_profile(platform, actual_method)
-		profile["spot_sdfgi"] = Gfx.spot_lights_feed_sdfgi(platform, actual_method)
+		profile["spot_gi"] = Gfx.spot_lights_feed_gi(platform, actual_method)
 	for id in nodes.keys():
 		var node: Node3D = nodes[id]
 		if node == null:
