@@ -66,6 +66,7 @@ func _ready() -> void:
 	await _test_outliner_search()
 	await _test_outliner_identity()
 	await _test_outliner_targets()
+	await _test_outliner_drag_parent()
 	await _test_stage_feedback()
 	await _test_empty_part_gizmo()
 	await _test_flat_part_gizmo()
@@ -533,6 +534,106 @@ func _new_view(doc: Variant) -> Variant:
 	for _i in 3:
 		await get_tree().process_frame
 	return view
+
+
+## Drag a row onto another row to parent it; drop on the top-level strip to
+## clear the parent. Uses the real touch path (long press, drag, release).
+func _test_outliner_drag_parent() -> void:
+	var doc: Variant = await _new_doc("DragParent")
+	var box: String = doc.add_primitive("box", Vector3(2.0, 0.5, 0.0))
+	var empty: String = doc.add_empty(Vector3(-1.0, 1.0, 0.0))
+	var lamp: String = doc.add_light("omni", Vector3(0.0, 3.0, 1.0))
+	(doc.nodes[empty] as Node3D).rotation_degrees = Vector3(0.0, 35.0, 0.0)
+	var outliner: Variant = await _new_outliner(doc)
+	var box_row: Control = _root_row(outliner, box)
+	var empty_row: Control = _root_row(outliner, empty)
+	_check(box_row != null and empty_row != null, "drag fixture rows exist")
+	if box_row == null or empty_row == null:
+		await _free_doc(doc)
+		return
+	var box_world: Transform3D = (doc.nodes[box] as Node3D).global_transform
+	var history_before: int = doc.history_size() if doc.has_method("history_size") else -1
+
+	# A quick swipe is a scroll, not a drag.
+	var press := InputEventScreenTouch.new()
+	press.index = 0
+	press.pressed = true
+	press.position = box_row.size * 0.5
+	box_row.gui_input.emit(press)
+	var swipe := InputEventScreenDrag.new()
+	swipe.index = 0
+	swipe.position = press.position + Vector2(0.0, 40.0)
+	swipe.relative = Vector2(0.0, 40.0)
+	box_row.gui_input.emit(swipe)
+	await get_tree().create_timer(0.5).timeout
+	_check(not outliner.is_dragging(), "moving before the hold completes scrolls instead of dragging")
+	var lift := InputEventScreenTouch.new()
+	lift.index = 0
+	lift.pressed = false
+	lift.position = swipe.position
+	box_row.gui_input.emit(lift)
+
+	# Long press picks the row up.
+	box_row.gui_input.emit(press)
+	await get_tree().create_timer(0.5).timeout
+	_check(outliner.is_dragging() and outliner.dragged_id() == box, "a long press picks the row up")
+	_check(outliner.drop_root_zone() != null and outliner.drop_root_zone().visible,
+		"the top-level drop strip appears while dragging")
+	var over_empty: Vector2 = box_row.get_global_transform().affine_inverse() * empty_row.get_global_rect().get_center()
+	var move := InputEventScreenDrag.new()
+	move.index = 0
+	move.position = over_empty
+	move.relative = over_empty - press.position
+	box_row.gui_input.emit(move)
+	_check(outliner.drag_target() == empty and outliner.can_drop(empty), "dragging over another row targets it")
+	var over_self := InputEventScreenDrag.new()
+	over_self.index = 0
+	over_self.position = press.position
+	box_row.gui_input.emit(over_self)
+	_check(not outliner.can_drop(outliner.drag_target()), "an object cannot be dropped on itself")
+	box_row.gui_input.emit(move)
+	var drop := InputEventScreenTouch.new()
+	drop.index = 0
+	drop.pressed = false
+	drop.position = over_empty
+	box_row.gui_input.emit(drop)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(str(doc.get_object(box).get("parent_id", "")) == empty, "dropping on a row makes the object its child")
+	_check((doc.nodes[box] as Node3D).get_parent() == doc.nodes[empty], "the child node moves under the parent node")
+	_check(((doc.nodes[box] as Node3D).global_transform.origin - box_world.origin).length() < 0.001,
+		"parenting keeps the object where it was in the world")
+	_check(not outliner.is_dragging(), "the drop ends the drag")
+	var child_row: Control = _root_row(outliner, box)
+	var parent_row: Control = _root_row(outliner, empty)
+	_check(child_row != null and parent_row != null and child_row.get_index() > parent_row.get_index(),
+		"the outliner shows the child under its new parent")
+	if history_before >= 0:
+		_check(doc.history_size() == history_before + 1, "parenting is one undo step")
+
+	# Cycles are refused: the parent cannot become a child of its own child.
+	_check(outliner.start_drag(empty), "a parent row can be picked up")
+	_check(not outliner.can_drop(box), "a parent cannot be dropped onto its own child")
+	_check(not outliner.drop_on(box) and str(doc.get_object(empty).get("parent_id", "")) == "",
+		"a refused drop changes nothing")
+
+	# Drop on another row, then back to the top level.
+	_check(outliner.start_drag(lamp) and outliner.drop_on(box), "a light can be parented to a mesh")
+	_check(str(doc.get_object(lamp).get("parent_id", "")) == box, "the light is now the mesh's child")
+	_check(outliner.start_drag(box) and outliner.drop_on(""), "dropping on the top-level strip clears the parent")
+	_check(str(doc.get_object(box).get("parent_id", "")) == "" and str(doc.get_object(lamp).get("parent_id", "")) == box,
+		"the unparented object keeps its own children")
+	_check(((doc.nodes[box] as Node3D).global_transform.origin - box_world.origin).length() < 0.001,
+		"unparenting keeps the world position")
+	_check(not outliner.start_drag(box) or not outliner.can_drop(""), "the top level is not a target for an object already there")
+	outliner.cancel_drag()
+
+	# Undo restores the previous parent.
+	doc.undo()
+	await get_tree().process_frame
+	_check(str(doc.get_object(box).get("parent_id", "")) == empty, "undo restores the previous parent")
+	outliner.get_parent().queue_free()
+	await _free_doc(doc)
 
 
 func _root_row(outliner: Variant, id: String) -> Control:

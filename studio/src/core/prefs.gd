@@ -45,6 +45,8 @@ const DEFAULTS := {
 	"editor.timeline_default": "dope",
 	"editor.show_fps": true,
 	"editor.reduce_motion": false,
+	## On-screen move/look joystick in the viewport and the camera view.
+	"editor.joystick": false,
 	"editor.haptics": false,
 	"editor.graph_tab": "ease",
 	"editor.collapsed_sections": [],

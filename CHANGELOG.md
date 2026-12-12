@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.2.0 (versionCode 7)
+
+### Fixed: crash with a spot light in a live Forward+ render
+
+With the high-end switch on and a spot (or area) light in the scene, live
+render froze and the app was closed. The device log showed a GPU hang, not a
+memory fault: display fences timed out for about 4 seconds, the Mali driver
+then reported `RESOURCE_EVICTION_TIMEOUT` and Vulkan reported the device lost.
+The high-end profile ran SDFGI. Godot's SDFGI light pass skips a spot light
+for voxels outside its cone with a `continue` inside a `switch`. Mali shader
+compilers are known to mishandle that construct and can produce a loop that
+never advances. Omni and directional lights never take that path, which
+matches "no crash without a spot light".
+
+- Engine patch `0006` rewrites the SDFGI light pass and the GPU-particle
+  attractor/collider loops so that no `continue` sits inside a `switch`. It
+  also caps the SDFGI shadow march at 1024 steps, so a bad ray can never spin
+  forever. On a desktop Vulkan driver the patched engine renders the same
+  image as before (spot, omni and both, with SDFGI on), and Vulkan validation
+  reports nothing new.
+- Second guard in the app: on Android/iOS Forward+ with SDFGI on, spot and
+  area lights are kept out of SDFGI (`light_bake_mode = Disabled`). They still
+  light the scene and cast shadows; only their indirect bounce in SDFGI is
+  dropped. The cause could not be confirmed on the device itself, so this
+  keeps the spot path out of SDFGI even if the shader fix is not enough.
+
+### New: drag and drop in the scene tree to set parent and child
+
+- Long-press an object in the scene tree and drag it onto another object to
+  make it that object's child. With a mouse, just drag the row. A quick swipe
+  still scrolls the list.
+- While dragging, a **Drop here: top level (no parent)** strip appears above
+  the list. Drop there, or on the empty area below the last row, to clear the
+  parent.
+- The object stays where it is in the world, its own children come with it,
+  animation tracks follow the new path, and each drop is one undo step. The
+  target row is outlined while you drag: accent when the drop is allowed, red
+  when it is not (the object itself, or one of its own children). The list
+  scrolls when you drag near its top or bottom edge, and the new parent opens
+  so the child is visible.
+
+### New: navigation joystick for the viewport and the camera view
+
+- Off by default. Turn it on from the project menu (**Show joystick**), from
+  **Settings → Editor → Navigation joystick**, or with the **Joystick** button
+  next to **Exit camera** in the camera view. The choice is saved.
+- In the editor view, the left stick walks the view on the ground plane
+  (speed follows the zoom), the right stick turns the view in place, and the
+  ▲/▼ buttons rise and sink. The sticks have a dead zone and a curve, so small
+  movements are fine and the rim is full speed. Each stick tracks its own
+  finger, so you can move and look at the same time.
+- In the camera view the joystick flies the document camera itself, along its
+  own view direction, and a one-finger drag looks around (turns the camera in
+  place). Turning speed follows the lens, and roll is kept. Each flight is one
+  undo step. Playback pauses while you fly, as it does for a gizmo drag. With
+  the joystick off, the camera view stays exactly as before: drags do nothing.
+- The joystick is drawn over the viewport, not into it, so stills, sequences
+  and video exports never show it.
+
+### Tests
+
+- The overlapping-capture check in the gizmo suite assumed a capture takes a
+  fixed number of frames. Since 0.1.9 a capture waits until pipeline compiles
+  go quiet, so it failed with a real renderer (it passed headless). It now
+  records the state at the moment the first capture reports done.
+- New checks: engine patch 0006 and the spot/SDFGI guard (shell, graphics),
+  the navigation joystick in the viewport and the camera view
+  (object_visuals), and drag-to-parent in the outliner (hierarchy).
+
 ## 0.1.9 (versionCode 6)
 
 0.1.8 stopped the Forward+ crash on the Pixel 9 (Mali-G715), including with

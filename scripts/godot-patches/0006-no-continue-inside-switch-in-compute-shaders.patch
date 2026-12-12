@@ -1,0 +1,200 @@
+diff --git a/servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl b/servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl
+index ea32726..226b40f 100644
+--- a/servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl
++++ b/servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl
+@@ -321,51 +321,53 @@ void main() {
+ 		float light_distance = 1e20;
+ 		vec3 texture_color = vec3(1.0);
+ 
+-		switch (lights.data[i].type) {
+-			case LIGHT_TYPE_DIRECTIONAL: {
+-				direction = -lights.data[i].direction;
+-			} break;
+-			case LIGHT_TYPE_OMNI: {
+-				vec3 rel_vec = lights.data[i].position - position;
+-				direction = normalize(rel_vec);
+-				light_distance = length(rel_vec);
+-				rel_vec.y /= params.y_mult;
+-				attenuation = get_omni_attenuation(light_distance, 1.0 / lights.data[i].radius, lights.data[i].attenuation);
+-
+-			} break;
+-			case LIGHT_TYPE_SPOT: {
+-				vec3 rel_vec = lights.data[i].position - position;
+-				direction = normalize(rel_vec);
+-				light_distance = length(rel_vec);
+-				rel_vec.y /= params.y_mult;
+-				attenuation = get_omni_attenuation(light_distance, 1.0 / lights.data[i].radius, lights.data[i].attenuation);
+-
+-				float cos_spot_angle = lights.data[i].cos_spot_angle;
+-				float cos_angle = dot(-direction, lights.data[i].direction);
+-
+-				if (cos_angle < cos_spot_angle) {
+-					continue;
+-				}
+-
++		// Prodot: no `continue` inside a `switch`. Some mobile shader compilers
++		// (seen on Mali) miscompile it so the light loop never advances, which
++		// hangs the GPU as soon as a spot light leaves a voxel outside its cone.
++		bool skip_light = false;
++		uint light_type = lights.data[i].type;
++
++		if (light_type == LIGHT_TYPE_DIRECTIONAL) {
++			direction = -lights.data[i].direction;
++		} else if (light_type == LIGHT_TYPE_OMNI) {
++			vec3 rel_vec = lights.data[i].position - position;
++			direction = normalize(rel_vec);
++			light_distance = length(rel_vec);
++			rel_vec.y /= params.y_mult;
++			attenuation = get_omni_attenuation(light_distance, 1.0 / lights.data[i].radius, lights.data[i].attenuation);
++		} else if (light_type == LIGHT_TYPE_SPOT) {
++			vec3 rel_vec = lights.data[i].position - position;
++			direction = normalize(rel_vec);
++			light_distance = length(rel_vec);
++			rel_vec.y /= params.y_mult;
++			attenuation = get_omni_attenuation(light_distance, 1.0 / lights.data[i].radius, lights.data[i].attenuation);
++
++			float cos_spot_angle = lights.data[i].cos_spot_angle;
++			float cos_angle = dot(-direction, lights.data[i].direction);
++
++			if (cos_angle < cos_spot_angle) {
++				skip_light = true;
++			} else {
+ 				float scos = max(cos_angle, cos_spot_angle);
+ 				float spot_rim = max(0.0001, (1.0 - scos) / (1.0 - cos_spot_angle));
+ 				attenuation *= 1.0 - pow(spot_rim, lights.data[i].inv_spot_attenuation);
+-			} break;
+-			case LIGHT_TYPE_AREA: {
+-				float EPSILON = 1e-7f;
+-				vec3 area_width = lights.data[i].area_width.xyz;
+-				vec3 area_height = lights.data[i].area_height.xyz;
+-				if (dot(area_width, area_width) < EPSILON || dot(area_height, area_height) < EPSILON) {
+-					continue; // area is 0
+-				}
+-				if (dot(lights.data[i].direction, position - lights.data[i].position) <= 0) {
+-					continue; // position is behind light
+-				}
++			}
++		} else if (light_type == LIGHT_TYPE_AREA) {
++			float EPSILON = 1e-7f;
++			vec3 area_width = lights.data[i].area_width.xyz;
++			vec3 area_height = lights.data[i].area_height.xyz;
++			if (dot(area_width, area_width) < EPSILON || dot(area_height, area_height) < EPSILON) {
++				skip_light = true; // area is 0
++			} else if (dot(lights.data[i].direction, position - lights.data[i].position) <= 0) {
++				skip_light = true; // position is behind light
++			} else {
+ 				compute_area_light(i, position, attenuation, direction, light_distance, texture_color);
+-			} break;
++			}
++		} else {
++			skip_light = true;
+ 		}
+ 
+-		if (attenuation < 0.001) {
++		if (skip_light || !(attenuation >= 0.001)) {
+ 			continue;
+ 		}
+ 
+@@ -400,8 +402,11 @@ void main() {
+ 
+ 			float advance = 0.0;
+ 			float occlusion = 1.0;
++			// Prodot: bound the march so a degenerate ray can never spin forever.
++			uint march_steps = 0u;
+ 
+-			while (advance < max_advance) {
++			while (advance < max_advance && march_steps < 1024u) {
++				march_steps++;
+ 				//read how much to advance from SDF
+ 				vec3 uvw = (pos + ray_dir * advance) * pos_to_uvw;
+ 
+diff --git a/servers/rendering/renderer_rd/shaders/particles.glsl b/servers/rendering/renderer_rd/shaders/particles.glsl
+index 20aa6c2..8526673 100644
+--- a/servers/rendering/renderer_rd/shaders/particles.glsl
++++ b/servers/rendering/renderer_rd/shaders/particles.glsl
+@@ -455,12 +455,15 @@ void main() {
+ 			vec3 rel_vec = PARTICLE.xform[3].xyz - FRAME.attractors[i].transform[3].xyz;
+ 			vec3 local_pos = rel_vec * mat3(FRAME.attractors[i].transform);
+ 
++			// Prodot: no `continue` inside a `switch` (miscompiled by some mobile drivers).
++			bool prodot_skip = false;
+ 			switch (FRAME.attractors[i].type) {
+ 				case ATTRACTOR_TYPE_SPHERE: {
+ 					dir = safe_normalize(rel_vec);
+ 					float d = length(local_pos) / FRAME.attractors[i].extents.x;
+ 					if (d > 1.0) {
+-						continue;
++						prodot_skip = true;
++						break;
+ 					}
+ 					amount = max(0.0, 1.0 - d);
+ 				} break;
+@@ -470,7 +473,8 @@ void main() {
+ 					vec3 abs_pos = abs(local_pos / FRAME.attractors[i].extents);
+ 					float d = max(abs_pos.x, max(abs_pos.y, abs_pos.z));
+ 					if (d > 1.0) {
+-						continue;
++						prodot_skip = true;
++						break;
+ 					}
+ 					amount = max(0.0, 1.0 - d);
+ 
+@@ -478,7 +482,8 @@ void main() {
+ 				case ATTRACTOR_TYPE_VECTOR_FIELD: {
+ 					vec3 uvw_pos = (local_pos / FRAME.attractors[i].extents + 1.0) * 0.5;
+ 					if (any(lessThan(uvw_pos, vec3(0.0))) || any(greaterThan(uvw_pos, vec3(1.0)))) {
+-						continue;
++						prodot_skip = true;
++						break;
+ 					}
+ 					vec3 s = texture(sampler3D(sdf_vec_textures[FRAME.attractors[i].texture_index], SAMPLER_LINEAR_CLAMP), uvw_pos).xyz * -2.0 + 1.0;
+ 					dir = mat3(FRAME.attractors[i].transform) * safe_normalize(s); //revert direction
+@@ -486,6 +491,9 @@ void main() {
+ 
+ 				} break;
+ 			}
++			if (prodot_skip) {
++				continue;
++			}
+ 			amount = pow(amount, FRAME.attractors[i].attenuation);
+ 			dir = safe_normalize(mix(dir, FRAME.attractors[i].transform[2].xyz, FRAME.attractors[i].directionality));
+ 			attractor_force -= mass * amount * dir * FRAME.attractors[i].strength;
+@@ -548,6 +556,8 @@ void main() {
+ 
+ 				// Allowing for a small epsilon to allow particle just touching colliders to count as collided
+ 				const float EPSILON = 0.001;
++				// Prodot: no `continue` inside a `switch` (miscompiled by some mobile drivers).
++				bool prodot_skip = false;
+ 				switch (FRAME.colliders[i].type) {
+ 					case COLLIDER_TYPE_SPHERE: {
+ 						float d = length(rel_vec) - (particle_size + FRAME.colliders[i].extents.x);
+@@ -601,7 +611,8 @@ void main() {
+ 						}
+ 
+ 						if (extra_dist > particle_size) {
+-							continue;
++							prodot_skip = true;
++							break;
+ 						}
+ 
+ 						vec3 uvw_pos = (local_pos / FRAME.colliders[i].extents) * 0.5 + 0.5;
+@@ -626,7 +637,8 @@ void main() {
+ 						local_pos_bottom.y -= particle_size;
+ 
+ 						if (any(greaterThan(abs(local_pos_bottom), FRAME.colliders[i].extents))) {
+-							continue;
++							prodot_skip = true;
++							break;
+ 						}
+ 						const float DELTA = 1.0 / 8192.0;
+ 
+@@ -650,6 +662,9 @@ void main() {
+ 
+ 					} break;
+ 				}
++				if (prodot_skip) {
++					continue;
++				}
+ 
+ 				if (col) {
+ 					if (!collided) {

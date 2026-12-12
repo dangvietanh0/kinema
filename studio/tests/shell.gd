@@ -228,7 +228,7 @@ func _test_workspace_bar_and_floats() -> void:
 	bar.action_button("menu").pressed.emit()
 	await get_tree().process_frame
 	var project = editor._project_menu
-	var expected := ["physics", "rig", "render_preview", "grid", "frame", "media",
+	var expected := ["physics", "rig", "render_preview", "grid", "frame", "joystick", "media",
 		"settings", "import", "graphics", "interface", "performance",
 		"instrumentation", "reset_layout", "shortcuts", "about", "close"]
 	_check(project.row_count() == expected.size(), "the project menu has all expected rows")
@@ -1230,16 +1230,16 @@ func _test_desktop_shell() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.1.9", "settings reports 0.1.9")
+	_check(SettingsPanelScript.APP_VERSION == "0.2.0", "settings reports 0.2.0")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="6"'), "manifest versionCode is 6")
-	_check(manifest.contains('android:versionName="0.1.9"'), "manifest versionName is 0.1.9")
+	_check(manifest.contains('android:versionCode="7"'), "manifest versionCode is 7")
+	_check(manifest.contains('android:versionName="0.2.0"'), "manifest versionName is 0.2.0")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=6"), "CI exports versionCode 6")
-	_check(workflow.contains("-Pexport_version_name=0.1.9"), "CI exports versionName 0.1.9")
-	_check(workflow.contains("Prodot-Studio-0.1.9-arm64-debug"), "CI artifact uses 0.1.9")
+	_check(workflow.contains("-Pexport_version_code=7"), "CI exports versionCode 7")
+	_check(workflow.contains("-Pexport_version_name=0.2.0"), "CI exports versionName 0.2.0")
+	_check(workflow.contains("Prodot-Studio-0.2.0-arm64-debug"), "CI artifact uses 0.2.0")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1272,6 +1272,16 @@ func _test_version_strings() -> void:
 		"Forward+ can wait for specialized pipelines instead of keeping an ubershader frame (engine patch)")
 	_check(bool(ProjectSettings.get_setting("rendering/shading/wait_for_specialized_pipelines", false)),
 		"the project turns on waiting for specialized pipelines")
+	var switch_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0006-no-continue-inside-switch-in-compute-shaders.patch"))
+	_check(switch_patch.contains("shaders/environment/sdfgi_direct_light.glsl")
+			and switch_patch.contains("+\t\tbool skip_light = false;")
+			and switch_patch.contains("-\t\tswitch (lights.data[i].type) {")
+			and switch_patch.contains("march_steps < 1024u"),
+		"the SDFGI light pass no longer continues from inside a switch (engine patch)")
+	_check(switch_patch.contains("shaders/particles.glsl")
+			and switch_patch.contains("+\t\t\tbool prodot_skip = false;"),
+		"the particle attractor and collider loops no longer continue from inside a switch")
 
 
 func _test_viewport_first_context_wiring() -> void:

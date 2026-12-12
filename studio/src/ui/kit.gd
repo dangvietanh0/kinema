@@ -851,6 +851,30 @@ func scroll_metrics(scroll: ScrollContainer) -> Dictionary:
 	}
 
 
+## Set a helper scroll's offset on its axis (restoring a position after a
+## rebuild). Drag scrolling itself stays in the helper's own drive.
+func set_scroll_offset(scroll: ScrollContainer, offset: int) -> void:
+	if scroll == null or not is_instance_valid(scroll):
+		return
+	if scroll.horizontal_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED \
+			and scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED:
+		scroll.scroll_horizontal = maxi(0, offset)
+	else:
+		scroll.scroll_vertical = maxi(0, offset)
+
+
+## Move a helper scroll by `delta` px, for edge auto-scroll while a row is
+## dragged for drag and drop (the list itself is not being drag-scrolled).
+func nudge_scroll(scroll: ScrollContainer, delta: int) -> void:
+	if scroll == null or not is_instance_valid(scroll):
+		return
+	if scroll.horizontal_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED \
+			and scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED:
+		set_scroll_offset(scroll, scroll.scroll_horizontal + delta)
+	else:
+		set_scroll_offset(scroll, scroll.scroll_vertical + delta)
+
+
 func scroll_track_width() -> float:
 	return SCROLL_TRACK
 

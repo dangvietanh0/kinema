@@ -1065,11 +1065,16 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 		spot.shadow_bias = 0.018
 		spot.shadow_normal_bias = 0.48
 		spot.shadow_blur = 1.65 if str(obj.get("light_type", "")) == "area" else 1.15
+		# See Gfx.spot_lights_feed_sdfgi: BAKE_DISABLED keeps the light out of
+		# SDFGI's light injection on phones, where that pass hung Mali GPUs.
+		var feeds_gi := bool(effective.get("spot_sdfgi", Gfx.spot_lights_feed_sdfgi()))
+		spot.light_bake_mode = Light3D.BAKE_DYNAMIC if feeds_gi else Light3D.BAKE_DISABLED
 
 func apply_graphics(platform: String = "", actual_method: String = "") -> void:
 	var profile: Dictionary = Gfx.safe_forward_plus_profile()
 	if platform != "":
 		profile = Gfx.safe_forward_plus_profile(platform, actual_method)
+		profile["spot_sdfgi"] = Gfx.spot_lights_feed_sdfgi(platform, actual_method)
 	for id in nodes.keys():
 		var node: Node3D = nodes[id]
 		if node == null:
@@ -2114,6 +2119,22 @@ func object_depth(id: String) -> int:
 		cur = pid
 		guard += 1
 	return depth
+
+
+## True when `id` can be made a child of `parent_id` ("" = the scene root):
+## both exist, the parent is not the object itself or one of its descendants,
+## and the move would change something.
+func can_set_parent(id: String, parent_id: String) -> bool:
+	var obj := get_object(id)
+	if obj.is_empty() or not nodes.has(id):
+		return false
+	if str(obj.get("parent_id", "")) == parent_id:
+		return false
+	if parent_id == "":
+		return true
+	if parent_id == id or not nodes.has(parent_id) or get_object(parent_id).is_empty():
+		return false
+	return not _would_cycle_parent(id, parent_id)
 
 
 func set_object_parent(id: String, parent_id: String, keep_world: bool = true) -> bool:

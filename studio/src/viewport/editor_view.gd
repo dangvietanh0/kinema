@@ -46,12 +46,26 @@ signal grid_changed(enabled: bool)
 ## Emitted when look-through ends from any path, including the Exit control
 ## that lives inside the view. The editor restores its own header from this.
 signal look_through_exited
+## The on-screen navigation joystick was switched from the view's own toggle.
+signal joystick_toggled(enabled: bool)
 signal modeling_selection_changed(mode: String, indices: Array)
 
 const DocumentScript = preload("res://src/core/document.gd")
 const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 const TransformGizmo3DScript = preload("res://src/viewport/transform_gizmo_3d.gd")
 const NavGizmoScript = preload("res://src/ui/components/nav_gizmo.gd")
+const NavJoystickScript = preload("res://src/ui/components/nav_joystick.gd")
+
+## On-screen navigation. Move speed is metres per second at full deflection
+## (the editor view scales it with the orbit distance so it feels the same at
+## any zoom); look speed is radians per second at full deflection; drag-look
+## is radians per dp at a 60 degree FOV.
+const JOYSTICK_PREF := "editor.joystick"
+const JOYSTICK_MOVE_SPEED := 2.4
+const JOYSTICK_LOOK_SPEED := 1.8
+const JOYSTICK_RISE_SPEED := 1.6
+const LOOK_DRAG_RAD_PER_PX := 0.0045
+const LOOK_PITCH_LIMIT := 1.45
 var doc: DocumentScript = null
 var tool := "select"
 
@@ -108,6 +122,19 @@ var look_through := false
 var _look_camera_id := ""
 var _look_saved: Dictionary = {}
 var _exit_camera_button: Button = null
+var _joystick_enabled := false
+var _joystick_root: Control = null
+var _move_stick: Control = null
+var _look_stick: Control = null
+var _rise_up: Control = null
+var _rise_down: Control = null
+var _joystick_toggle: Button = null
+## Open undo transaction while the joystick or drag-look flies a document
+## camera in look-through; closed when every control is released.
+var _pilot_edit_open := false
+var _look_drag_index := -1
+var _look_drag_mouse := false
+var _joystick_was_active := false
 ## The editor's own FOV. Look-through copies the document camera's FOV and
 ## exit restores this value through the one orbit-camera path.
 var _editor_fov := 46.0
@@ -638,6 +665,7 @@ func _build_hud() -> void:
 	_apply_hud_insets()
 	_nav_gizmo.view_requested.connect(_on_nav_view_requested)
 	_build_look_through_control()
+	_build_joystick_controls()
 
 
 func nav_gizmo() -> Control:
@@ -662,6 +690,7 @@ func _apply_hud_insets() -> void:
 	if _top_right_hud != null:
 		_top_right_hud.offset_right = -(10.0 + nav_size + 8.0 + _hud_right_inset)
 		_top_right_hud.offset_top = 10.0
+	_layout_joysticks()
 
 ## The Exit control is not part of the HUD: look-through hides the HUD, and
 ## this button must outlive it. It is a direct child of the view, pinned to the
@@ -864,6 +893,7 @@ func _process(delta: float) -> void:
 				_end_draft()
 	if _camera == null:
 		return
+	_step_joystick(delta)
 	if look_through:
 		# The editor camera is a copy of the document camera. Orbit state must
 		# never overwrite it, and no editing chrome is rebuilt here; playback
@@ -1091,7 +1121,8 @@ func set_interactive(active: bool) -> void:
 ## finger or button is released; a tap that only changes the selection renders
 ## a single frame.
 func _preview_busy_check() -> void:
-	var busy := _mode == "gizmo" or _mode == "orbit" or _mode == "multi" or _mode == "pan"
+	var busy := _mode == "gizmo" or _mode == "orbit" or _mode == "multi" or _mode == "pan" \
+		or _look_drag_index != -1 or _look_drag_mouse or joystick_active()
 	if busy != _interactive:
 		set_interactive(busy)
 
@@ -1359,7 +1390,11 @@ func _gui_input(event: InputEvent) -> void:
 	if look_through:
 		# Look-through is a camera view: orbit, pan, gizmo and tap selection
 		# are all editing gestures and are ignored. The Exit control is a
-		# child button and receives its own press before this handler.
+		# child button and receives its own press before this handler. With
+		# the navigation joystick on, a one-finger drag looks around instead
+		# (it turns the document camera in place).
+		if _joystick_enabled:
+			_handle_look_drag(event)
 		return
 	if Kit.is_emulated_mouse(event):
 		return
@@ -3063,6 +3098,7 @@ func switch_look_through_camera(camera_id: String) -> bool:
 	if not _camera_target_is_live(obj, camera_id):
 		return false
 	var node: Node3D = doc.nodes.get(camera_id)
+	_end_pilot_edit()
 	_look_camera_id = camera_id
 	_copy_camera_view(obj, node)
 	_redraw_needed = true
@@ -3133,6 +3169,9 @@ func enter_look_through(camera_id: String) -> bool:
 	_gizmo_handles.clear()
 	if _exit_camera_button != null:
 		_exit_camera_button.visible = true
+	_look_drag_index = -1
+	_look_drag_mouse = false
+	_sync_joystick_visibility()
 	_touches.clear()
 	_mode = "idle"
 	_tap_candidate = false
@@ -3152,7 +3191,11 @@ func enter_look_through(camera_id: String) -> bool:
 func exit_look_through() -> void:
 	if not look_through:
 		return
+	_end_pilot_edit()
+	_look_drag_index = -1
+	_look_drag_mouse = false
 	look_through = false
+	_sync_joystick_visibility()
 	_sync_fps_visibility()
 	var saved := _look_saved
 	_look_saved = {}
@@ -3179,6 +3222,282 @@ func exit_look_through() -> void:
 	_repaint()
 	queue_redraw()
 	look_through_exited.emit()
+
+# -------------------------------------------------------------------------
+# Navigation joystick
+# -------------------------------------------------------------------------
+
+## The joystick layer sits under the HUD (the HUD stays the top viewport
+## layer) and outside it, because look-through hides the HUD and the sticks
+## must stay usable there. It never draws into the SubViewport, so captures
+## and renders stay clean.
+func _build_joystick_controls() -> void:
+	_joystick_root = Control.new()
+	_joystick_root.name = "NavJoystick"
+	_joystick_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_joystick_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_joystick_root.z_index = 22
+	_joystick_root.visible = false
+	add_child(_joystick_root)
+	_move_stick = NavJoystickScript.new()
+	_move_stick.name = "MoveStick"
+	_move_stick.configure("stick", 54.0, "move")
+	_look_stick = NavJoystickScript.new()
+	_look_stick.name = "LookStick"
+	_look_stick.configure("stick", 54.0, "look")
+	_rise_up = NavJoystickScript.new()
+	_rise_up.name = "RiseUp"
+	_rise_up.configure("hold", 22.0, "up", 1.0)
+	_rise_down = NavJoystickScript.new()
+	_rise_down.name = "RiseDown"
+	_rise_down.configure("hold", 22.0, "down", -1.0)
+	for control in [_move_stick, _look_stick, _rise_up, _rise_down]:
+		_joystick_root.add_child(control)
+	_layout_joysticks()
+
+	_joystick_toggle = Button.new()
+	_joystick_toggle.name = "JoystickToggle"
+	_joystick_toggle.text = "Joystick"
+	_joystick_toggle.toggle_mode = true
+	_joystick_toggle.focus_mode = Control.FOCUS_NONE
+	_joystick_toggle.custom_minimum_size = Vector2(96.0, 44.0)
+	_joystick_toggle.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_joystick_toggle.offset_left = 116.0
+	_joystick_toggle.offset_top = 12.0
+	_joystick_toggle.offset_right = 212.0
+	_joystick_toggle.offset_bottom = 56.0
+	_joystick_toggle.add_theme_font_size_override("font_size", 12)
+	_joystick_toggle.visible = false
+	_joystick_toggle.z_index = 24
+	_override_hud_button(_joystick_toggle)
+	_joystick_toggle.toggled.connect(func(on: bool) -> void:
+		set_joystick_enabled(on))
+	add_child(_joystick_toggle)
+	if _hud_root != null:
+		move_child(_joystick_root, _hud_root.get_index())
+		move_child(_joystick_toggle, _hud_root.get_index())
+
+
+func _layout_joysticks() -> void:
+	if _move_stick == null:
+		return
+	var margin := 18.0
+	var side: float = _move_stick.custom_minimum_size.x
+	_pin_bottom(_move_stick, false, margin, margin, side)
+	var hold: float = _rise_up.custom_minimum_size.x
+	var hold_x := margin + side + 10.0
+	_pin_bottom(_rise_up, false, hold_x, margin + side - hold, hold)
+	_pin_bottom(_rise_down, false, hold_x, margin, hold)
+	_pin_bottom(_look_stick, true, margin + _hud_right_inset, margin, side)
+
+
+func _pin_bottom(control: Control, right: bool, inset_x: float, inset_bottom: float, side: float) -> void:
+	control.anchor_left = 1.0 if right else 0.0
+	control.anchor_right = control.anchor_left
+	control.anchor_top = 1.0
+	control.anchor_bottom = 1.0
+	if right:
+		control.offset_left = -(inset_x + side)
+		control.offset_right = -inset_x
+	else:
+		control.offset_left = inset_x
+		control.offset_right = inset_x + side
+	control.offset_top = -(inset_bottom + side)
+	control.offset_bottom = -inset_bottom
+
+
+func joystick_enabled() -> bool:
+	return _joystick_enabled
+
+
+## The controls by role, for the shell and the tests.
+func joystick_controls() -> Dictionary:
+	return {
+		"root": _joystick_root,
+		"move": _move_stick,
+		"look": _look_stick,
+		"up": _rise_up,
+		"down": _rise_down,
+		"toggle": _joystick_toggle,
+	}
+
+
+## Show or hide the on-screen navigation. `notify` is false when the shell
+## restores the saved preference, so restoring never writes it back.
+func set_joystick_enabled(enabled: bool, notify: bool = true) -> void:
+	var changed := enabled != _joystick_enabled
+	_joystick_enabled = enabled
+	if not enabled:
+		for control in [_move_stick, _look_stick, _rise_up, _rise_down]:
+			if control != null:
+				control.release()
+		_look_drag_index = -1
+		_look_drag_mouse = false
+		_end_pilot_edit()
+	_sync_joystick_visibility()
+	if _joystick_toggle != null and _joystick_toggle.button_pressed != enabled:
+		_joystick_toggle.set_pressed_no_signal(enabled)
+	_preview_busy_check()
+	if changed and notify:
+		joystick_toggled.emit(enabled)
+
+
+func _sync_joystick_visibility() -> void:
+	if _joystick_root != null:
+		_joystick_root.visible = _joystick_enabled
+	if _joystick_toggle != null:
+		_joystick_toggle.visible = look_through
+
+
+func _stick_value(control: Control) -> Vector2:
+	return control.value if control != null else Vector2.ZERO
+
+
+func _rise_input() -> float:
+	var rise := 0.0
+	if _rise_up != null and _rise_up.is_held():
+		rise += 1.0
+	if _rise_down != null and _rise_down.is_held():
+		rise -= 1.0
+	return rise
+
+
+## True while a stick is deflected or a rise button is held.
+func joystick_active() -> bool:
+	if not _joystick_enabled or _joystick_root == null or not _joystick_root.visible:
+		return false
+	return _stick_value(_move_stick) != Vector2.ZERO or _stick_value(_look_stick) != Vector2.ZERO \
+		or _rise_input() != 0.0
+
+
+func _step_joystick(delta: float) -> void:
+	if not _joystick_enabled:
+		return
+	var active := joystick_active()
+	if active:
+		apply_joystick_input(_stick_value(_move_stick), _stick_value(_look_stick), _rise_input(), delta)
+	elif _pilot_edit_open and _look_drag_index == -1 and not _look_drag_mouse:
+		_end_pilot_edit()
+	if active != _joystick_was_active:
+		_joystick_was_active = active
+		_preview_busy_check()
+
+
+func _orbit_offset(p_yaw: float, p_pitch: float) -> Vector3:
+	return Vector3(cos(p_pitch) * sin(p_yaw), sin(p_pitch), cos(p_pitch) * cos(p_yaw)) * distance
+
+
+## One navigation step. `move` and `look` are stick values (screen axes, up is
+## negative y), `rise` is -1..1. In the editor view the stick walks the orbit
+## target on the ground plane and the look stick turns the view in place; in
+## look-through it flies the document camera along its own view direction.
+func apply_joystick_input(move: Vector2, look: Vector2, rise: float, delta: float) -> void:
+	if delta <= 0.0 or _camera == null:
+		return
+	if look_through:
+		var step := JOYSTICK_MOVE_SPEED * delta
+		_pilot_apply(Vector3(move.x * step, rise * JOYSTICK_RISE_SPEED * delta, -move.y * step),
+			-look.x * JOYSTICK_LOOK_SPEED * delta, -look.y * JOYSTICK_LOOK_SPEED * delta)
+		return
+	var reach := clampf(distance * 0.3, 0.5, 12.0)
+	if look != Vector2.ZERO:
+		var eye := target + _orbit_offset(yaw, pitch)
+		yaw -= look.x * JOYSTICK_LOOK_SPEED * delta
+		pitch = clampf(pitch + look.y * JOYSTICK_LOOK_SPEED * delta, -1.35, 1.45)
+		target = eye - _orbit_offset(yaw, pitch)
+	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var right := Vector3(cos(yaw), 0.0, -sin(yaw))
+	target += (forward * -move.y + right * move.x) * JOYSTICK_MOVE_SPEED * reach * delta
+	target.y += rise * JOYSTICK_RISE_SPEED * reach * delta
+	if move != Vector2.ZERO or look != Vector2.ZERO:
+		_preset = "Free"
+		_set_view_label("Free")
+	queue_redraw()
+
+
+## Fly the looked-through document camera: `local_move` is (right, world up,
+## forward) in metres, `d_yaw`/`d_pitch` in radians (positive pitch looks up).
+## The first change opens one undo step ("Fly camera") that closes when every
+## control is released; roll is kept, pitch is clamped short of vertical.
+func _pilot_apply(local_move: Vector3, d_yaw: float, d_pitch: float) -> bool:
+	if doc == null or _look_camera_id == "":
+		return false
+	var obj := doc.get_object(_look_camera_id)
+	if not _camera_target_is_live(obj, _look_camera_id):
+		return false
+	var node: Node3D = doc.nodes.get(_look_camera_id)
+	if not _pilot_edit_open:
+		if doc.is_playing:
+			doc.pause()
+		doc.begin_edit("Fly camera")
+		_pilot_edit_open = true
+	var current := node.global_transform
+	var euler := current.basis.orthonormalized().get_euler()
+	euler.y += d_yaw
+	euler.x = clampf(euler.x + d_pitch, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
+	var basis := Basis.from_euler(euler)
+	var origin := current.origin + basis.x * local_move.x + Vector3.UP * local_move.y - basis.z * local_move.z
+	var next := Transform3D(basis, origin)
+	var parent := node.get_parent() as Node3D
+	if parent != null:
+		next = parent.global_transform.affine_inverse() * next
+	doc.set_object_transform(_look_camera_id, next.origin,
+		next.basis.orthonormalized().get_rotation_quaternion(), node.scale)
+	_copy_camera_view(obj, node)
+	_repaint()
+	return true
+
+
+## Drag-to-look in look-through: radians per dp scale with the FOV so a
+## narrow lens turns as precisely as a wide one.
+func look_drag(relative: Vector2) -> bool:
+	if not look_through or _camera == null or relative == Vector2.ZERO:
+		return false
+	var rate := LOOK_DRAG_RAD_PER_PX * clampf(_camera.fov / 60.0, 0.25, 1.6)
+	return _pilot_apply(Vector3.ZERO, -relative.x * rate, -relative.y * rate)
+
+
+func _handle_look_drag(event: InputEvent) -> void:
+	if Kit.is_emulated_mouse(event):
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed and _look_drag_index == -1:
+			_look_drag_index = touch.index
+		elif not touch.pressed and touch.index == _look_drag_index:
+			_look_drag_index = -1
+			_finish_look_drag()
+		accept_event()
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if drag.index == _look_drag_index:
+			look_drag(drag.relative)
+		accept_event()
+	elif event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return
+		_look_drag_mouse = button.pressed
+		if not button.pressed:
+			_finish_look_drag()
+		accept_event()
+	elif event is InputEventMouseMotion and _look_drag_mouse:
+		look_drag((event as InputEventMouseMotion).relative)
+		accept_event()
+	_preview_busy_check()
+
+
+func _finish_look_drag() -> void:
+	if not joystick_active():
+		_end_pilot_edit()
+
+
+func _end_pilot_edit() -> void:
+	if not _pilot_edit_open:
+		return
+	_pilot_edit_open = false
+	if doc != null:
+		doc.end_edit()
 
 # -------------------------------------------------------------------------
 # Still capture

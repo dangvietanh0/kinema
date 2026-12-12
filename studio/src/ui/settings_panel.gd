@@ -39,7 +39,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.1.9"
+const APP_VERSION := "0.2.0"
 const ScaleSliderScript = preload("res://src/ui/components/scale_slider.gd")
 
 # Graphics risk copy. The panel emits the request; the editor owns the
@@ -396,6 +396,9 @@ func _editor(parent: Control) -> void:
 	)
 	_toggle_row(parent, "Show FPS chip", "Viewport monitor", bool(Prefs.get_value("editor.show_fps", true)), func(value: bool) -> void:
 		set_option("editor.show_fps", value)
+	)
+	_toggle_row(parent, "Navigation joystick", "Move and look sticks in the viewport and camera view", bool(Prefs.get_value("editor.joystick", false)), func(value: bool) -> void:
+		set_option("editor.joystick", value)
 	)
 	_toggle_row(parent, "Reduce motion", "Skip non-essential transitions", bool(Prefs.get_value("editor.reduce_motion", false)), func(value: bool) -> void:
 		set_option("editor.reduce_motion", value)

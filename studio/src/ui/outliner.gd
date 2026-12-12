@@ -64,6 +64,29 @@ var persistent_panel := false
 ## Rebuild counter for diagnostics and the smoke suite.
 var rebuild_count := 0
 
+## Drag to parent. Touch picks a row up with a long press, so a quick swipe
+## still scrolls the list; a mouse picks it up after a short drag. Dropping on
+## another row makes the object its child (the world transform is kept and the
+## move is one undo step); dropping on the "top level" strip or the empty list
+## area below the rows clears the parent.
+const DRAG_HOLD_SECONDS := 0.38
+const DRAG_HOLD_SLOP := 10.0
+const DRAG_MOUSE_START := 8.0
+const DRAG_EDGE_SCROLL := 32.0
+const DROP_ROOT := ""
+const DROP_NONE := "\u0000none"
+var _press_id := ""
+var _press_panel: Control = null
+var _press_index := -1
+var _press_global := Vector2.ZERO
+var _press_token := 0
+var _drag_id := ""
+var _drag_target := DROP_NONE
+var _drag_highlight: Control = null
+var _drag_ghost: PanelContainer = null
+var _drop_root_zone: PanelContainer = null
+var _drop_root_wrap: MarginContainer = null
+
 func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation", 0)
@@ -447,6 +470,9 @@ func _rebuild() -> void:
 		return
 	_track_identity()
 	rebuild_count += 1
+	# A rebuild frees the row that owns the touch, so a drag cannot survive it.
+	if _drag_id != "" or _press_id != "":
+		_end_drag()
 	var scroll_pos := _scroll.scroll_vertical
 	for child in _list.get_children():
 		_list.remove_child(child)
@@ -490,7 +516,7 @@ func _rebuild() -> void:
 		_empty_title.text = "No matching objects" if _filter != "" and not doc.objects.is_empty() else "The scene is empty"
 	_refresh_selection()
 	_sync_multi_bar()
-	_scroll.scroll_vertical = scroll_pos
+	Kit.set_scroll_offset(_scroll, scroll_pos)
 	_schedule_fit_rows()
 
 
@@ -672,6 +698,7 @@ func _make_root_row(obj: Dictionary, has_parts: bool, expanded: bool, disclosure
 	)
 	row.add_child(eye)
 	Kit.bind_tap(panel, _on_root_tapped.bind(id))
+	panel.gui_input.connect(_row_drag_input.bind(panel, id))
 	_update_row(id)
 	return panel
 
@@ -1040,3 +1067,292 @@ func _fit_rows() -> void:
 			guard = clampf(guard, 0.0, pitch - 1.0)
 	if absf(_bottom_guard.custom_minimum_size.y - guard) > 0.5:
 		_bottom_guard.custom_minimum_size.y = guard
+
+
+# -------------------------------------------------------------------------
+# Drag to parent
+# -------------------------------------------------------------------------
+
+func is_dragging() -> bool:
+	return _drag_id != ""
+
+
+func dragged_id() -> String:
+	return _drag_id
+
+
+## The current drop target: an object id, "" for the top level, or
+## DROP_NONE when the pointer is outside the list.
+func drag_target() -> String:
+	return _drag_target
+
+
+func drop_root_zone() -> Control:
+	return _drop_root_zone
+
+
+func _panel_global(panel: Control, local: Vector2) -> Vector2:
+	return panel.get_global_transform() * local
+
+
+func _row_drag_input(event: InputEvent, panel: Control, id: String) -> void:
+	if doc == null or Kit.is_emulated_mouse(event):
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			if _press_id == "" and _drag_id == "":
+				_begin_press(id, panel, touch.index, _panel_global(panel, touch.position), true)
+		elif touch.index == _press_index:
+			if _drag_id != "":
+				panel.accept_event()
+				_finish_drag(_panel_global(panel, touch.position))
+			else:
+				_end_drag()
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if drag.index != _press_index:
+			return
+		var point := _panel_global(panel, drag.position)
+		if _drag_id != "":
+			panel.accept_event()
+			update_drag(point)
+		elif point.distance_to(_press_global) > DRAG_HOLD_SLOP:
+			# Moved before the hold completed: this is a scroll.
+			_end_drag()
+	elif event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if button.pressed:
+			if _press_id == "" and _drag_id == "":
+				_begin_press(id, panel, -2, _panel_global(panel, button.position), false)
+		elif _press_index == -2:
+			if _drag_id != "":
+				panel.accept_event()
+				_finish_drag(_panel_global(panel, button.position))
+			else:
+				_end_drag()
+	elif event is InputEventMouseMotion and _press_index == -2:
+		var point := _panel_global(panel, (event as InputEventMouseMotion).position)
+		if _drag_id == "" and point.distance_to(_press_global) > DRAG_MOUSE_START:
+			start_drag()
+		if _drag_id != "":
+			panel.accept_event()
+			update_drag(point)
+
+
+func _begin_press(id: String, panel: Control, index: int, point: Vector2, hold: bool) -> void:
+	_press_id = id
+	_press_panel = panel
+	_press_index = index
+	_press_global = point
+	_press_token += 1
+	if hold and is_inside_tree():
+		var token := _press_token
+		get_tree().create_timer(DRAG_HOLD_SECONDS).timeout.connect(func() -> void:
+			if token == _press_token and _press_id != "" and _drag_id == "":
+				start_drag()
+		)
+
+
+## Pick up the pressed row. Public so the shell and the tests can start a drag
+## without waiting for the long-press timer.
+func start_drag(id: String = "") -> bool:
+	if doc == null:
+		return false
+	if id != "":
+		_press_id = id
+		_press_panel = _rows.get(id)
+		if _press_panel != null and _press_global == Vector2.ZERO:
+			_press_global = _press_panel.get_global_rect().get_center()
+	if _press_id == "" or doc.get_object(_press_id).is_empty():
+		return false
+	_drag_id = _press_id
+	if _press_panel != null and is_instance_valid(_press_panel):
+		# The release after a pick-up is a drop, never a tap.
+		_press_panel.set_meta("_kinema_tap_active", false)
+		_press_panel.modulate = Color(1, 1, 1, 0.45)
+	_ensure_drop_root_zone()
+	_set_drop_zone_visible(true)
+	_ensure_drag_ghost()
+	var ghost_label := _drag_ghost.get_child(0) as Label
+	ghost_label.text = str(doc.get_object(_drag_id).get("name", "Object"))
+	_drag_ghost.visible = true
+	if bool(Prefs.get_value("editor.haptics", false)):
+		Input.vibrate_handheld(12)
+	update_drag(_press_global)
+	return true
+
+
+func _ensure_drop_root_zone() -> void:
+	if _drop_root_zone != null and is_instance_valid(_drop_root_zone):
+		return
+	_drop_root_zone = PanelContainer.new()
+	_drop_root_zone.name = "DropTopLevel"
+	_drop_root_zone.custom_minimum_size = Vector2(0.0, 36.0)
+	_drop_root_zone.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drop_root_zone.add_theme_stylebox_override("panel", _drop_zone_style(false))
+	var label := Kit.label("Drop here: top level (no parent)", 11, Kit.TEXT_MUTED, 500)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drop_root_zone.add_child(label)
+	# Inset like the search row so the strip reads as part of the list.
+	_drop_root_wrap = MarginContainer.new()
+	_drop_root_wrap.name = "DropTopLevelRow"
+	_drop_root_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drop_root_wrap.add_theme_constant_override("margin_left", 10)
+	_drop_root_wrap.add_theme_constant_override("margin_right", 10)
+	_drop_root_wrap.add_theme_constant_override("margin_bottom", 6)
+	_drop_root_wrap.add_child(_drop_root_zone)
+	_set_drop_zone_visible(false)
+	add_child(_drop_root_wrap)
+	if _scroll != null:
+		move_child(_drop_root_wrap, _scroll.get_index())
+
+
+func _set_drop_zone_visible(shown: bool) -> void:
+	if _drop_root_zone != null and is_instance_valid(_drop_root_zone):
+		_drop_root_zone.visible = shown
+	if _drop_root_wrap != null and is_instance_valid(_drop_root_wrap):
+		_drop_root_wrap.visible = shown
+
+
+func _ensure_drag_ghost() -> void:
+	if _drag_ghost != null and is_instance_valid(_drag_ghost):
+		return
+	_drag_ghost = PanelContainer.new()
+	_drag_ghost.name = "DragGhost"
+	_drag_ghost.top_level = true
+	_drag_ghost.z_index = 40
+	_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_FLOAT, Kit.ACCENT, 1)
+	style.content_margin_left = 10
+	style.content_margin_right = 10
+	style.content_margin_top = 6
+	style.content_margin_bottom = 6
+	_drag_ghost.add_theme_stylebox_override("panel", style)
+	var label := Kit.label("", 12, Kit.TEXT, 500)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_ghost.add_child(label)
+	_drag_ghost.visible = false
+	add_child(_drag_ghost)
+
+
+func _drop_zone_style(active: bool) -> StyleBoxFlat:
+	var style := Kit.flat_style(Kit.SURFACE_ACTIVE if active else Color(0, 0, 0, 0), Kit.R_FLOAT,
+		Kit.ACCENT if active else Kit.TEXT_DIM, 1)
+	style.content_margin_left = 8
+	style.content_margin_right = 8
+	return style
+
+
+## Where a drop at `point` (global) would go.
+func drop_target_at(point: Vector2) -> String:
+	if _drop_root_zone != null and _drop_root_zone.is_visible_in_tree() and _drop_root_zone.get_global_rect().has_point(point):
+		return DROP_ROOT
+	for id in _rows.keys():
+		var panel: Control = _rows[id]
+		if panel != null and is_instance_valid(panel) and panel.is_visible_in_tree() \
+				and panel.get_global_rect().has_point(point):
+			return str(id)
+	if _scroll != null and _scroll.get_global_rect().has_point(point):
+		# Empty list area below the last row.
+		return DROP_ROOT
+	return DROP_NONE
+
+
+func can_drop(target: String) -> bool:
+	if doc == null or _drag_id == "" or target == DROP_NONE:
+		return false
+	return doc.can_set_parent(_drag_id, target)
+
+
+func update_drag(point: Vector2) -> void:
+	if _drag_id == "":
+		return
+	if _drag_ghost != null:
+		_drag_ghost.global_position = point + Vector2(14.0, -_drag_ghost.size.y - 6.0)
+	_auto_scroll(point)
+	_drag_target = drop_target_at(point)
+	_clear_drop_highlight()
+	var valid := can_drop(_drag_target)
+	if _drop_root_zone != null:
+		_drop_root_zone.add_theme_stylebox_override("panel", _drop_zone_style(_drag_target == DROP_ROOT and valid))
+	if _drag_target != DROP_ROOT and _drag_target != DROP_NONE and _drag_target != _drag_id:
+		var panel: Control = _rows.get(_drag_target)
+		if panel != null:
+			var style := Kit.flat_style(Kit.SURFACE_ACTIVE, Kit.R_CONTROL, Kit.ACCENT if valid else Kit.DANGER, 2)
+			panel.add_theme_stylebox_override("panel", style)
+			_drag_highlight = panel
+
+
+func _auto_scroll(point: Vector2) -> void:
+	if _scroll == null:
+		return
+	var rect := _scroll.get_global_rect()
+	if point.x < rect.position.x or point.x > rect.end.x:
+		return
+	if point.y < rect.position.y + DRAG_EDGE_SCROLL and point.y >= rect.position.y - DRAG_EDGE_SCROLL:
+		Kit.nudge_scroll(_scroll, -8)
+	elif point.y > rect.end.y - DRAG_EDGE_SCROLL and point.y <= rect.end.y + DRAG_EDGE_SCROLL:
+		Kit.nudge_scroll(_scroll, 8)
+
+
+func _clear_drop_highlight() -> void:
+	if _drag_highlight != null and is_instance_valid(_drag_highlight):
+		_apply_panel_style(_drag_highlight)
+	_drag_highlight = null
+
+
+## Drop at `point` (global). Returns true when the hierarchy changed.
+func _finish_drag(point: Vector2) -> bool:
+	var child := _drag_id
+	var target := drop_target_at(point)
+	var ok := can_drop(target)
+	_end_drag()
+	if not ok:
+		return false
+	if target != DROP_ROOT:
+		_expanded[target] = true
+	return bool(doc.set_object_parent(child, target))
+
+
+## Drop the current drag on an object id ("" = top level), as a release over
+## that row would. For the shell and the tests.
+func drop_on(target: String) -> bool:
+	if _drag_id == "":
+		return false
+	var point := Vector2.ZERO
+	if target == DROP_ROOT:
+		if _drop_root_zone == null:
+			return false
+		point = _drop_root_zone.get_global_rect().get_center()
+	else:
+		var panel: Control = _rows.get(target)
+		if panel == null:
+			_end_drag()
+			return false
+		point = panel.get_global_rect().get_center()
+	return _finish_drag(point)
+
+
+func cancel_drag() -> void:
+	_end_drag()
+
+
+func _end_drag() -> void:
+	_clear_drop_highlight()
+	if _press_panel != null and is_instance_valid(_press_panel):
+		_press_panel.modulate = Color(1, 1, 1, 1)
+	_set_drop_zone_visible(false)
+	if _drag_ghost != null and is_instance_valid(_drag_ghost):
+		_drag_ghost.visible = false
+	_press_token += 1
+	_press_id = ""
+	_press_panel = null
+	_press_index = -1
+	_press_global = Vector2.ZERO
+	_drag_id = ""
+	_drag_target = DROP_NONE

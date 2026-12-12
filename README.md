@@ -4,8 +4,8 @@
 
 The 3D viewport stays front and center while workspaces, tools, and drawers adapt across phone, tablet, and desktop layouts (`compact`, `studio`, `desktop`). All projects stay local on-device, and exports publish directly into shared Android storage (`Prodot Studio/rendered`) via `MediaStore`.
 
-> **Status: 0.1.9** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
-> See **[CHANGELOG.md](CHANGELOG.md)** for the Forward+ work on Mali (0.1.6–0.1.9): Godot 4.7.2 engine patches applied in CI (VoxelGI sampler, SSAO storage format, bounds-checked buffer access on Android, Forward+ GPU breadcrumbs, no single-frame ubershader renders), a leaner Android Forward+ profile, a guard that turns high-end effects off after a render that crashed, and imports that recognise files by content (Android picker addresses carry no extension).
+> **Status: 0.2.0** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
+> See **[CHANGELOG.md](CHANGELOG.md)** for the Forward+ work on Mali (0.1.6–0.2.0): Godot 4.7.2 engine patches applied in CI (VoxelGI sampler, SSAO storage format, bounds-checked buffer access on Android, Forward+ GPU breadcrumbs, no single-frame ubershader renders), a leaner Android Forward+ profile, a guard that turns high-end effects off after a render that crashed, and imports that recognise files by content (Android picker addresses carry no extension).
 
 ---
 
@@ -46,6 +46,27 @@ The 3D viewport stays front and center while workspaces, tools, and drawers adap
 | Drag an axis handle | Move, rotate, or scale on that axis |
 | Mouse wheel | Zoom |
 | Right/middle mouse drag | Pan |
+| Left stick (joystick on) | Walk the view; in the camera view, fly the camera |
+| Right stick (joystick on) | Turn the view in place |
+| ▲ / ▼ (joystick on) | Rise / sink |
+| One-finger drag in the camera view (joystick on) | Look around: turns the document camera |
+
+### Scene tree (outliner)
+
+| Gesture | Action |
+| --- | --- |
+| Tap a row | Select |
+| Long-press a row, then drag onto another row | Make it that object's child |
+| Long-press a row, then drop on **Drop here: top level** (or below the last row) | Clear its parent |
+| Mouse: drag a row | Same as long-press + drag |
+
+Parenting keeps the object where it is in the world and is one undo step. An
+object cannot be dropped onto itself or onto one of its own children.
+
+The navigation joystick is off by default. Turn it on from the project menu
+(**Show joystick**), from **Settings → Editor → Navigation joystick**, or with
+the **Joystick** button next to **Exit camera** in the camera view. Flying a
+document camera is one undo step per gesture.
 
 ### Keyboard shortcuts (optional)
 
@@ -75,7 +96,7 @@ See **[BUILD.md](BUILD.md)** for full Android APK build instructions (GitHub Act
 Quick reference:
 - **Launcher label:** `ProdotST`
 - **Package:** `studio.prodot.app`
-- **Version:** `0.1.9` (versionCode `6`)
+- **Version:** `0.2.0` (versionCode `7`)
 - **ABI:** `arm64-v8a`
 - **Android SDK:** min `24` / target & compile `36`
 - **Renderer:** Forward+ / Vulkan (Mobile renderer default on Android, OpenGL 3 fallback)

@@ -912,20 +912,33 @@ func _test_nested_capture_suppression() -> void:
 		return
 
 	var finished: Array[String] = []
+	# Captures warm their pipelines until compiles go quiet, so they take a
+	# variable number of frames and two overlapping ones can end on the same
+	# frame. Record the state at the moment the first one reports done: the
+	# second must still be in flight and holding the suppression.
+	var at_first := {}
 	var on_done := func(tag: String) -> void:
 		finished.append(tag)
+		if finished.size() == 1:
+			at_first["tag"] = tag
+			at_first["in_flight"] = int(_view.get("_capture_probe_depth")) > 0
+			at_first["suppressed"] = _view.get("_gizmo_suppressed") == true
+			at_first["hidden"] = not _gizmo.visible
 	capture_probe_finished.connect(on_done)
 	# Start the still, let it consume its first probe frame, then start the
-	# camera probe so the still finishes one frame before it.
+	# camera probe so the still finishes first.
 	_launch_capture_probe("still")
 	await RenderingServer.frame_post_draw
 	_launch_capture_probe("camera")
-	await RenderingServer.frame_post_draw
-	_check(finished.has("still"), "the first capture finished while the second is in flight")
-	_check(not finished.has("camera"), "the second capture is still between probe awaits")
-	_check(_view.get("_gizmo_suppressed") == true,
+	for _i in range(180):
+		if not finished.is_empty():
+			break
+		await RenderingServer.frame_post_draw
+	_check(str(at_first.get("tag", "")) == "still", "the first capture finished while the second is in flight")
+	_check(bool(at_first.get("in_flight", false)), "the second capture is still between probe awaits")
+	_check(bool(at_first.get("suppressed", false)),
 		"the first capture's release does not clear the nested suppression")
-	_check(not _gizmo.visible,
+	_check(bool(at_first.get("hidden", false)),
 		"the gizmo stays hidden while the second capture is still rendering")
 	for _i in range(180):
 		if finished.size() >= 2:

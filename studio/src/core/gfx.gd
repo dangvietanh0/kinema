@@ -756,6 +756,21 @@ func uses_sdfgi_for(platform: String = OS.get_name(), method: String = renderer_
 	return true
 
 
+## Whether spot (and area) lights may inject light into SDFGI. Godot's
+## `sdfgi_direct_light` compute pass handles a spot light with a `continue`
+## inside a `switch`; Mali shader compilers can turn that into a loop that
+## never advances, which hung the GPU (device lost) as soon as a spot light
+## was in a live Forward+ render with SDFGI. Engine patch 0006 rewrites the
+## shader; as a second guard, Android/iOS Forward+ keeps spot lights out of
+## SDFGI so that path never runs. They still light and shadow the scene
+## directly; only their indirect bounce is dropped.
+func spot_lights_feed_sdfgi(platform: String = OS.get_name(), method: String = renderer_name(),
+		mode: String = gi_mode, enabled: bool = gi_enabled) -> bool:
+	if not enabled or not uses_sdfgi_for(platform, method, mode):
+		return true
+	return platform != "Android" and platform != "iOS"
+
+
 ## VoxelGI is a Forward+ feature (the Mobile renderer ignores it). On Android
 ## and iOS it stays off unless the explicit high-end switch is on: Godot
 ## 4.7.2 resolves VoxelGI through a compute pass that binds its R8G8_UINT

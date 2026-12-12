@@ -63,6 +63,7 @@ func _ready() -> void:
 	await _test_picking()
 	await _test_inspector_action()
 	await _test_look_through()
+	await _test_joystick()
 	await _test_capture()
 	_finish()
 
@@ -911,6 +912,146 @@ func _test_look_through() -> void:
 	_doc.media_system.load_data({"media": {"audio": [], "video_refs": []}}, "")
 	for _i in 2:
 		await get_tree().process_frame
+
+
+# -------------------------------------------------------------------------
+# 8b. Navigation joystick (viewport and camera view)
+# -------------------------------------------------------------------------
+
+func _frames(count: int) -> void:
+	for _i in count:
+		await get_tree().process_frame
+
+
+func _test_joystick() -> void:
+	print("OBJECT VISUALS STEP: joystick")
+	if not _has(_view, "set_joystick_enabled") or not _has(_editor, "set_joystick_enabled"):
+		_check(false, "the view and shell expose the navigation joystick")
+		return
+	var prior := bool(Prefs.get_value("editor.joystick", false))
+	var controls: Dictionary = _view.joystick_controls()
+	var root: Control = controls["root"]
+	var move: Control = controls["move"]
+	var look: Control = controls["look"]
+	var toggle: Button = controls["toggle"]
+	_editor.set_joystick_enabled(false)
+	await _frames(2)
+	_check(not _view.joystick_enabled() and not root.visible, "the joystick is hidden while the preference is off")
+	_editor.set_joystick_enabled(true)
+	await _frames(2)
+	_check(bool(Prefs.get_value("editor.joystick", false)), "turning the joystick on persists the preference")
+	_check(root.visible and move.is_visible_in_tree() and look.is_visible_in_tree()
+		and controls["up"].is_visible_in_tree() and controls["down"].is_visible_in_tree(),
+		"move, look, up and down controls show in the editor view")
+	var kids: Array = _view.get_children()
+	_check(kids[kids.size() - 1] == _view._hud_root, "the HUD stays the top viewport layer with the joystick")
+	var view_rect := Rect2(Vector2.ZERO, _view.size)
+	_check(view_rect.encloses(Rect2(move.position, move.size)) and view_rect.encloses(Rect2(look.position, look.size))
+		and move.position.x < look.position.x, "the move stick sits bottom-left and the look stick bottom-right")
+	_check(not toggle.visible, "the camera-view toggle is hidden in the editor view")
+
+	# Stick response: dead zone, full rim, finer than linear in between.
+	var centre: Vector2 = move.size * 0.5
+	var radius: float = move.radius
+	_check(move.value_for_point(centre) == Vector2.ZERO, "the stick centre is a dead zone")
+	var rim: Vector2 = move.value_for_point(centre + Vector2(0.0, -radius * 2.0))
+	_check(_near(rim.y, -1.0, 0.001) and _near(rim.x, 0.0, 0.001), "pushing past the rim reads full forward")
+	var half: Vector2 = move.value_for_point(centre + Vector2(radius * 0.5, 0.0))
+	_check(half.x > 0.0 and half.x < 0.5, "half deflection gives finer than linear control")
+
+	# Editor view: walk on the ground plane, turn in place, rise.
+	await _frames(2)
+	var yaw0: float = _view.yaw
+	var target0: Vector3 = _view.target
+	_view.apply_joystick_input(Vector2(0.0, -1.0), Vector2.ZERO, 0.0, 0.5)
+	var walked: Vector3 = _view.target - target0
+	var forward := Vector3(-sin(yaw0), 0.0, -cos(yaw0))
+	_check(walked.length() > 0.05 and walked.normalized().dot(forward) > 0.99 and _near(walked.y, 0.0, 0.0001),
+		"the move stick walks the view forward on the ground plane")
+	await _frames(2)
+	var eye: Vector3 = _view._camera.global_position
+	var yaw1: float = _view.yaw
+	_view.apply_joystick_input(Vector2.ZERO, Vector2(1.0, 0.0), 0.0, 0.3)
+	await _frames(2)
+	_check(not _near(_view.yaw, yaw1, 0.01), "the look stick turns the view")
+	_check(_v_near(_view._camera.global_position, eye, 0.002), "the look stick turns the view in place")
+	var rise_y: float = _view.target.y
+	_view.apply_joystick_input(Vector2.ZERO, Vector2.ZERO, 1.0, 0.5)
+	_check(_view.target.y > rise_y + 0.05, "the up control raises the view")
+
+	# A held stick drives every frame and keeps the viewport rendering.
+	move.press_at(centre + Vector2(0.0, -radius))
+	var held_from: Vector3 = _view.target
+	await _frames(3)
+	_check(_view.is_interactive() and not _view.target.is_equal_approx(held_from),
+		"a held stick moves the view each frame and keeps it rendering")
+	move.release()
+	await _frames(2)
+	_check(not _view.is_interactive(), "releasing the stick ends continuous rendering")
+
+	# Camera view: the sticks and drag-look fly the document camera.
+	var cam_node: Node3D = _doc.nodes.get(_cam_id)
+	var start: Transform3D = cam_node.global_transform
+	_editor._enter_look_through(_cam_id)
+	await _frames(2)
+	_check(_view.is_look_through(), "the joystick test enters the camera view")
+	_check(toggle.visible and toggle.button_pressed, "the camera view shows the joystick toggle, switched on")
+	_check(root.visible, "the sticks stay usable in the camera view")
+	_view.apply_joystick_input(Vector2(0.0, -1.0), Vector2.ZERO, 0.0, 0.5)
+	var flown: Vector3 = cam_node.global_transform.origin - start.origin
+	var view_dir: Vector3 = -start.basis.orthonormalized().z
+	_check(flown.length() > 0.5 and flown.normalized().dot(view_dir) > 0.99,
+		"the move stick flies the document camera along its view")
+	_check(_xform_near(_view._camera.global_transform, cam_node.global_transform), "the camera view follows the flown camera")
+	var right_before: Vector3 = cam_node.global_transform.basis.orthonormalized().x
+	var dir_before: Vector3 = -cam_node.global_transform.basis.orthonormalized().z
+	var press := InputEventScreenTouch.new()
+	press.index = 0
+	press.pressed = true
+	press.position = Vector2(300.0, 200.0)
+	_view._gui_input(press)
+	var drag := InputEventScreenDrag.new()
+	drag.index = 0
+	drag.position = Vector2(380.0, 200.0)
+	drag.relative = Vector2(80.0, 0.0)
+	_view._gui_input(drag)
+	var dir_after: Vector3 = -cam_node.global_transform.basis.orthonormalized().z
+	_check(dir_after.angle_to(dir_before) > 0.1 and dir_after.dot(right_before) > 0.0,
+		"dragging right in the camera view turns the camera right")
+	var start_tilt := absf(start.basis.orthonormalized().x.y)
+	_check(start_tilt > 0.01 or absf(cam_node.global_transform.basis.orthonormalized().x.y) < 0.01,
+		"drag-look keeps a level camera level (no roll)")
+	var release := InputEventScreenTouch.new()
+	release.index = 0
+	release.pressed = false
+	release.position = drag.position
+	_view._gui_input(release)
+	await _frames(2)
+	_check(not _view._pilot_edit_open, "releasing every control closes the camera flight edit")
+	_editor._undo()
+	await _frames(2)
+	# Undo rebuilds the scene nodes from the snapshot; read the live node.
+	cam_node = _doc.nodes.get(_cam_id)
+	_check(cam_node != null and _xform_near(cam_node.global_transform, start), "one undo restores the camera flown in the camera view")
+	if cam_node == null:
+		_view.exit_look_through()
+		_editor.set_joystick_enabled(prior)
+		return
+
+	toggle.button_pressed = false
+	await _frames(2)
+	_check(not _view.joystick_enabled() and not root.visible, "the camera-view toggle hides the sticks")
+	_check(not bool(Prefs.get_value("editor.joystick", true)), "the camera-view toggle saves the choice")
+	var still: Transform3D = cam_node.global_transform
+	_view._gui_input(press)
+	_view._gui_input(drag)
+	_view._gui_input(release)
+	_check(_xform_near(cam_node.global_transform, still), "with the joystick off a drag in the camera view moves nothing")
+	_view.exit_look_through()
+	await _frames(2)
+	_check(not toggle.visible, "the joystick toggle hides when the camera view ends")
+	_editor.set_joystick_enabled(prior)
+	await _frames(1)
 
 
 # -------------------------------------------------------------------------

@@ -500,6 +500,8 @@ func _build_body() -> void:
 	_view.set_tool(_tool)
 	_view.grid_changed.connect(_on_view_grid_changed)
 	_view.look_through_exited.connect(_on_view_look_through_exited)
+	_view.set_joystick_enabled(bool(Prefs.get_value("editor.joystick", false)), false)
+	_view.joystick_toggled.connect(_on_view_joystick_toggled)
 
 	# The overlay is a sibling of the view so it floats above the 3D surface
 	# without becoming part of the viewport's own HUD layout.
@@ -5553,6 +5555,8 @@ func _open_project_menu(anchor: Control) -> void:
 	_project_menu.add_action("grid",
 		"Hide grid" if (_view != null and _view.grid_enabled()) else "Show grid", "grid-3x3")
 	_project_menu.add_action("frame", "Frame selection", "focus")
+	_project_menu.add_action("joystick",
+		"Hide joystick" if (_view != null and _view.joystick_enabled()) else "Show joystick", "move")
 	_project_menu.add_action("media", "Audio & video reference", "film")
 	_project_menu.add_separator()
 	_project_menu.add_action("settings", "Project settings", "sliders-horizontal")
@@ -5590,6 +5594,8 @@ func _on_project_menu_row(id: String) -> void:
 			_sync_context_state()
 		"frame":
 			_focus_selection()
+		"joystick":
+			set_joystick_enabled(not (_view != null and _view.joystick_enabled()))
 		"media":
 			_open_settings("media")
 		"settings":
@@ -5974,6 +5980,19 @@ func _confirm_risk_enable() -> void:
 	_open_graphics_settings()
 
 
+## The on-screen navigation joystick (viewport and camera view). One switch,
+## persisted, shared by the project menu, the settings sheet and the toggle
+## shown in the camera view.
+func set_joystick_enabled(enabled: bool) -> void:
+	Prefs.set_value("editor.joystick", enabled)
+	if _view != null:
+		_view.set_joystick_enabled(enabled, false)
+
+
+func _on_view_joystick_toggled(enabled: bool) -> void:
+	Prefs.set_value("editor.joystick", enabled)
+
+
 func _on_settings_pref_changed(key: String) -> void:
 	match key:
 		"editor.autosave_seconds":
@@ -5989,6 +6008,9 @@ func _on_settings_pref_changed(key: String) -> void:
 		"performance.min_preview_scale", "performance.preview_update", \
 		"performance.preview_cap", "performance.max_fps", "performance.vsync":
 			_apply_perf_preferences()
+		"editor.joystick":
+			if _view != null:
+				_view.set_joystick_enabled(bool(Prefs.get_value("editor.joystick", false)), false)
 		"editor.reduce_motion":
 			if _overlay != null and _overlay.has_method("set_reduce_motion"):
 				_overlay.set_reduce_motion(bool(Prefs.get_value("editor.reduce_motion", false)))
