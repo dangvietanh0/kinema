@@ -1,0 +1,209 @@
+diff --git a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+index 3619d5a..a4d91b4 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -303,6 +303,7 @@ void RenderForwardClustered::update() {
+ 
+ template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
++	const int prodot_pipeline_mode = GLOBAL_GET_CACHED(int, "debug/prodot/pipeline_mode");
+ 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+ 	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+ 	RD::DrawListID draw_list = p_draw_list;
+@@ -485,7 +486,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
+ 
+ 		pipeline_key.framebuffer_format_id = framebuffer_format;
+ 		pipeline_key.wireframe = p_params->force_wireframe;
+-		pipeline_key.ubershader = 0;
++		// Prodot (patch 0012): "debug/prodot/pipeline_mode", read at run time.
++		// 0 waits for specialized pipelines (patch 0005), 1 is Godot's default
++		// (ubershader while the specialized pipeline compiles), 2 draws with the
++		// ubershader only. -1 keeps rendering/shading/wait_for_specialized_pipelines.
++		pipeline_key.ubershader = prodot_pipeline_mode == 2 ? 1 : 0;
+ 
+ 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+ 
+@@ -526,7 +531,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
+ 				// ubershader result, and on Mali GPUs that result loses the
+ 				// directional light. If the specialized pipeline fails to compile,
+ 				// the loop still falls back to the ubershader.
+-				const bool wait_for_pipeline = pipeline_key.ubershader || wait_for_specialized_pipelines;
++				const bool wait_for_pipeline = pipeline_key.ubershader || prodot_pipeline_mode == 0 || (prodot_pipeline_mode < 0 && wait_for_specialized_pipelines);
+ 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, wait_for_pipeline, pipeline_source);
+ 
+ 				if (pipeline_rd.is_valid()) {
+@@ -5135,6 +5140,7 @@ void RenderForwardClustered::_update_shader_quality_settings() {
+ RenderForwardClustered::RenderForwardClustered() {
+ 	singleton = this;
+ 	wait_for_specialized_pipelines = GLOBAL_DEF_RST("rendering/shading/wait_for_specialized_pipelines", false);
++	GLOBAL_DEF("debug/prodot/pipeline_mode", -1);
+ 
+ 	/* SCENE SHADER */
+ 
+diff --git a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+index 44a97f3..f96f5ad 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+@@ -31,6 +31,7 @@
+ #include "scene_shader_forward_clustered.h"
+ 
+ #include "core/config/project_settings.h"
++#include "core/io/config_file.h"
+ #include "core/math/math_defs.h"
+ #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+ #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+@@ -636,7 +637,28 @@ SceneShaderForwardClustered::~SceneShaderForwardClustered() {
+ 	material_storage->material_free(debug_shadow_splits_material);
+ }
+ 
+-void SceneShaderForwardClustered::init(const String p_defines) {
++// Prodot (patch 0012): boot-time GPU isolation flags written by the app to
++// user://prodot_boot.cfg ([gpu] section). They change compiled shaders, so
++// they are read once when the renderer starts.
++bool SceneShaderForwardClustered::prodot_boot_flag(const String &p_key) {
++	Ref<ConfigFile> config;
++	config.instantiate();
++	if (config->load("user://prodot_boot.cfg") != OK) {
++		return false;
++	}
++	return bool(config->get_value("gpu", p_key, false));
++}
++
++void SceneShaderForwardClustered::init(const String p_defines_in) {
++	String p_defines = p_defines_in;
++	// Prodot: the clustered light, decal and probe loops make their bounds and
++	// masks uniform across the subgroup with subgroup operations in the
++	// fragment shader. "no_subgroups" drops them (each fragment walks its own
++	// cluster mask): same image, isolates subgroup ops as a GPU hang cause.
++	if (prodot_boot_flag("no_subgroups")) {
++		p_defines += "\n#define PRODOT_NO_SUBGROUPS\n";
++		print_line("Prodot: Forward+ scene shader subgroup operations OFF (boot flag)");
++	}
+ 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+ 
+ 	emulate_point_size = !RD::get_singleton()->has_feature(RD::SUPPORTS_POINT_SIZE);
+diff --git a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h
+index a9d7889..6865da3 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h
++++ b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h
+@@ -378,7 +378,8 @@ public:
+ 	SceneShaderForwardClustered();
+ 	~SceneShaderForwardClustered();
+ 
+-	void init(const String p_defines);
++	void init(const String p_defines_in);
++	static bool prodot_boot_flag(const String &p_key);
+ 	void set_default_specialization(const ShaderSpecialization &p_specialization);
+ 	void enable_multiview_shader_group();
+ 	void enable_advanced_shader_group(bool p_needs_multiview = false);
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+index 431f480..40fd017 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+@@ -1560,14 +1560,20 @@ void fragment_shader(in SceneData scene_data) {
+ 
+ 		cluster_get_item_range(cluster_decal_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
+ 
++#ifndef PRODOT_NO_SUBGROUPS
+ 		item_from = subgroupBroadcastFirst(subgroupMin(item_from));
+ 		item_to = subgroupBroadcastFirst(subgroupMax(item_to));
++#endif
+ 
+ 		for (uint i = item_from; i < item_to; i++) {
+ 			uint mask = cluster_buffer.data[cluster_decal_offset + i];
+ 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
+ 
++#ifdef PRODOT_NO_SUBGROUPS
++			uint merged_mask = mask;
++#else
+ 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
++#endif
+ 			while (merged_mask != 0) {
+ 				uint bit = findMSB(merged_mask);
+ 				merged_mask &= ~(1u << bit);
+@@ -2052,8 +2058,10 @@ void fragment_shader(in SceneData scene_data) {
+ 
+ 		cluster_get_item_range(cluster_reflection_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
+ 
++#ifndef PRODOT_NO_SUBGROUPS
+ 		item_from = subgroupBroadcastFirst(subgroupMin(item_from));
+ 		item_to = subgroupBroadcastFirst(subgroupMax(item_to));
++#endif
+ 
+ #ifdef LIGHT_ANISOTROPY_USED
+ 		// https://google.github.io/filament/Filament.html#lighting/imagebasedlights/anisotropy
+@@ -2072,7 +2080,11 @@ void fragment_shader(in SceneData scene_data) {
+ 			uint mask = cluster_buffer.data[cluster_reflection_offset + i];
+ 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
+ 
++#ifdef PRODOT_NO_SUBGROUPS
++			uint merged_mask = mask;
++#else
+ 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
++#endif
+ 			while (merged_mask != 0) {
+ 				uint bit = findMSB(merged_mask);
+ 				merged_mask &= ~(1u << bit);
+@@ -2706,14 +2718,20 @@ void fragment_shader(in SceneData scene_data) {
+ 
+ 		cluster_get_item_range(cluster_omni_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
+ 
++#ifndef PRODOT_NO_SUBGROUPS
+ 		item_from = subgroupBroadcastFirst(subgroupMin(item_from));
+ 		item_to = subgroupBroadcastFirst(subgroupMax(item_to));
++#endif
+ 
+ 		for (uint i = item_from; i < item_to; i++) {
+ 			uint mask = cluster_buffer.data[cluster_omni_offset + i];
+ 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
+ 
++#ifdef PRODOT_NO_SUBGROUPS
++			uint merged_mask = mask;
++#else
+ 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
++#endif
+ 			while (merged_mask != 0) {
+ 				uint bit = findMSB(merged_mask);
+ 				merged_mask &= ~(1u << bit);
+@@ -2767,14 +2785,20 @@ void fragment_shader(in SceneData scene_data) {
+ 
+ 		cluster_get_item_range(cluster_spot_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
+ 
++#ifndef PRODOT_NO_SUBGROUPS
+ 		item_from = subgroupBroadcastFirst(subgroupMin(item_from));
+ 		item_to = subgroupBroadcastFirst(subgroupMax(item_to));
++#endif
+ 
+ 		for (uint i = item_from; i < item_to; i++) {
+ 			uint mask = cluster_buffer.data[cluster_spot_offset + i];
+ 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
+ 
++#ifdef PRODOT_NO_SUBGROUPS
++			uint merged_mask = mask;
++#else
+ 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
++#endif
+ 			while (merged_mask != 0) {
+ 				uint bit = findMSB(merged_mask);
+ 				merged_mask &= ~(1u << bit);
+@@ -2828,14 +2852,20 @@ void fragment_shader(in SceneData scene_data) {
+ 
+ 		cluster_get_item_range(cluster_area_offset + implementation_data.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
+ 
++#ifndef PRODOT_NO_SUBGROUPS
+ 		item_from = subgroupBroadcastFirst(subgroupMin(item_from));
+ 		item_to = subgroupBroadcastFirst(subgroupMax(item_to));
++#endif
+ 
+ 		for (uint i = item_from; i < item_to; i++) {
+ 			uint mask = cluster_buffer.data[cluster_area_offset + i];
+ 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
+ 
++#ifdef PRODOT_NO_SUBGROUPS
++			uint merged_mask = mask;
++#else
+ 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
++#endif
+ 			while (merged_mask != 0) {
+ 				uint bit = findMSB(merged_mask);
+ 				merged_mask &= ~(1u << bit);

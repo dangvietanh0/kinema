@@ -1,0 +1,161 @@
+diff --git a/servers/rendering/rendering_server_default.cpp b/servers/rendering/rendering_server_default.cpp
+index 49b80b1..70d1a81 100644
+--- a/servers/rendering/rendering_server_default.cpp
++++ b/servers/rendering/rendering_server_default.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "rendering_server_default.h"
+ 
++#include "core/config/project_settings.h"
+ #include "core/object/callable_mp.h"
+ #include "core/os/os.h"
+ #include "core/profiling/profiling.h"
+@@ -164,6 +165,8 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+ 
+ 	frame_profile_frame = RSG::utilities->get_captured_timestamps_frame();
+ 
++	_prodot_gpu_timing();
++
+ 	if (print_gpu_profile) {
+ 		GodotProfileZoneGrouped(_profile_zone, "gpu_profile");
+ 		if (print_frame_profile_ticks_from == 0) {
+@@ -212,6 +215,115 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+ 	RSG::utilities->update_memory_info();
+ }
+ 
++// Prodot: "debug/prodot/gpu_pass_timing" (set by the app at run time) turns on
++// GPU timestamps for every render pass and logs them. The first three frames
++// and then slow frames (150 ms or more) are logged with their slowest passes,
++// and every 5 s a summary gives the average per pass. When frames slow down
++// before a GPU hang, the log shows which pass grew.
++void RenderingServerDefault::_prodot_gpu_timing() {
++	const bool want = bool(ProjectSettings::get_singleton()->get_setting("debug/prodot/gpu_pass_timing", false));
++	if (want != prodot_gpu_timing) {
++		prodot_gpu_timing = want;
++		if (!print_gpu_profile) {
++			RSG::utilities->capturing_timestamps = want;
++		}
++		prodot_gpu_window_from = OS::get_singleton()->get_ticks_usec();
++		prodot_gpu_window_frames = 0;
++		prodot_gpu_window_total = 0.0;
++		prodot_gpu_window_max = 0.0;
++		prodot_gpu_window_pass.clear();
++		prodot_gpu_frames_logged = 0;
++		print_line(String("Prodot: GPU pass timing ") + (want ? "on" : "off"));
++	}
++	if (!prodot_gpu_timing || frame_profile.size() < 2 || frame_profile_frame == prodot_gpu_timing_frame) {
++		return;
++	}
++	prodot_gpu_timing_frame = frame_profile_frame;
++
++	struct PassTime {
++		String name;
++		double msec = 0.0;
++	};
++	struct PassTimeSort {
++		_FORCE_INLINE_ bool operator()(const PassTime &a, const PassTime &b) const { return a.msec > b.msec; }
++	};
++	LocalVector<PassTime> passes;
++	// "> Render Viewport N" (begin) and "< Render Viewport N" (end) bracket
++	// each viewport's passes; prefix them with "vpN:" so the live-render
++	// viewport's passes are not merged with the editor's.
++	String viewport;
++	for (int i = 0; i < frame_profile.size() - 1; i++) {
++		const String &raw_name = frame_profile[i].name;
++		if (raw_name.is_empty()) {
++			continue;
++		}
++		if (raw_name.begins_with("> Render Viewport ")) {
++			viewport = "vp" + raw_name.substr(18) + ":";
++			continue;
++		}
++		if (raw_name.begins_with("< Render Viewport ")) {
++			viewport = String();
++			continue;
++		}
++		if (raw_name[0] == '<' || raw_name[0] == '>') {
++			continue;
++		}
++		const String name = viewport + raw_name;
++		PassTime pass;
++		pass.name = name;
++		pass.msec = frame_profile[i + 1].gpu_msec - frame_profile[i].gpu_msec;
++		passes.push_back(pass);
++		if (prodot_gpu_window_pass.has(name)) {
++			prodot_gpu_window_pass[name] += pass.msec;
++		} else {
++			prodot_gpu_window_pass[name] = pass.msec;
++		}
++	}
++	const double total = frame_profile[frame_profile.size() - 1].gpu_msec;
++	prodot_gpu_window_frames++;
++	prodot_gpu_window_total += total;
++	prodot_gpu_window_max = MAX(prodot_gpu_window_max, total);
++
++	// Slow frames are logged at most once a second, or 0.2 s apart when a frame
++	// takes twice as long as the last one logged; the frames just before a hang
++	// are the interesting ones, and a slow device must not flood the log.
++	const uint64_t now = OS::get_singleton()->get_ticks_usec();
++	const uint64_t since_logged = now - prodot_gpu_frame_logged_at;
++	const bool spike = total >= 2.0 * prodot_gpu_frame_logged_msec && since_logged >= 200000;
++	if (prodot_gpu_frames_logged < 3 || (total >= 150.0 && (since_logged >= 1000000 || spike))) {
++		prodot_gpu_frames_logged++;
++		prodot_gpu_frame_logged_at = now;
++		prodot_gpu_frame_logged_msec = total;
++		passes.sort_custom<PassTimeSort>();
++		String line = "Prodot GPU frame " + itos(frame_profile_frame) + ": " + String::num(total, 1) + " ms;";
++		for (uint32_t i = 0; i < passes.size() && i < 12; i++) {
++			line += " " + passes[i].name + "=" + String::num(passes[i].msec, 2);
++		}
++		print_line(line);
++	}
++
++	if (now - prodot_gpu_window_from >= 5000000 && prodot_gpu_window_frames > 0) {
++		LocalVector<PassTime> averages;
++		for (const KeyValue<String, double> &E : prodot_gpu_window_pass) {
++			PassTime pass;
++			pass.name = E.key;
++			pass.msec = E.value / double(prodot_gpu_window_frames);
++			averages.push_back(pass);
++		}
++		averages.sort_custom<PassTimeSort>();
++		String line = "Prodot GPU 5s: " + itos(prodot_gpu_window_frames) + " frames, avg " + String::num(prodot_gpu_window_total / prodot_gpu_window_frames, 1) + " ms, max " + String::num(prodot_gpu_window_max, 1) + " ms; top";
++		for (uint32_t i = 0; i < averages.size() && i < 8; i++) {
++			line += " " + averages[i].name + "=" + String::num(averages[i].msec, 2);
++		}
++		print_line(line);
++		prodot_gpu_window_from = now;
++		prodot_gpu_window_frames = 0;
++		prodot_gpu_window_total = 0.0;
++		prodot_gpu_window_max = 0.0;
++		prodot_gpu_window_pass.clear();
++	}
++}
++
+ void RenderingServerDefault::_run_post_draw_steps() {
+ 	while (frame_drawn_callbacks.front()) {
+ 		Callable c = frame_drawn_callbacks.front()->get();
+diff --git a/servers/rendering/rendering_server_default.h b/servers/rendering/rendering_server_default.h
+index 30d52d8..eba21b6 100644
+--- a/servers/rendering/rendering_server_default.h
++++ b/servers/rendering/rendering_server_default.h
+@@ -77,6 +77,19 @@ class RenderingServerDefault : public RenderingServer {
+ 	uint64_t print_frame_profile_ticks_from = 0;
+ 	uint32_t print_frame_profile_frame_count = 0;
+ 
++	// Prodot: per-pass GPU timing written to the log (patch 0009).
++	bool prodot_gpu_timing = false;
++	uint64_t prodot_gpu_timing_frame = 0;
++	uint64_t prodot_gpu_window_from = 0;
++	uint32_t prodot_gpu_window_frames = 0;
++	uint32_t prodot_gpu_frames_logged = 0;
++	uint64_t prodot_gpu_frame_logged_at = 0;
++	double prodot_gpu_frame_logged_msec = 0.0;
++	double prodot_gpu_window_total = 0.0;
++	double prodot_gpu_window_max = 0.0;
++	HashMap<String, double> prodot_gpu_window_pass;
++	void _prodot_gpu_timing();
++
+ 	mutable CommandQueueMT command_queue;
+ 
+ 	Thread::ID server_thread = Thread::MAIN_ID;

@@ -808,10 +808,10 @@ func set_render_mode(enabled: bool) -> void:
 		print(Gfx.describe_profile("live render", _viewport))
 		if doc != null:
 			print(doc.describe_lights())
-	if enabled:
+	if enabled and live_refresh_policy() == "settle":
 		_start_pipeline_settle()
 	if _viewport != null:
-		if enabled and doc != null and doc.is_playing:
+		if enabled and ((doc != null and doc.is_playing) or live_refresh_policy() == "continuous"):
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		elif not _interactive and not _playback_active:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -879,7 +879,7 @@ func _apply_viewport_size() -> void:
 	var h := maxi(2, int(round(target.y)))
 	if _viewport.size != Vector2i(w, h):
 		_viewport.size = Vector2i(w, h)
-		if _capture_probe_depth <= 0 and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		if _capture_probe_depth <= 0 and not external_pause and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 func _process(delta: float) -> void:
@@ -1035,6 +1035,12 @@ var _pipeline_seen := -1
 var _pipeline_quiet := 0.0
 var _pipeline_settle_age := 0.0
 var _pipeline_settling := false
+## True while the "continuous" isolation refresh policy holds the live render
+## viewport at UPDATE_ALWAYS (see _apply_refresh_policy()).
+var _iso_forced_always := false
+## True while the Forward+ isolation test scene owns the GPU; the editor's
+## viewport stays disabled so only the test scene renders.
+var external_pause := false
 var _reuse_probe_warmed := false
 
 
@@ -1057,20 +1063,59 @@ func _start_pipeline_settle() -> void:
 	_pipeline_settle_age = 0.0
 
 
-func _watch_pipeline_compiles(delta: float) -> void:
-	if _viewport == null or _capture_probe_depth > 0:
+## Live render refresh policy from the Forward+ isolation switches:
+## "settle" re-renders until pipeline compilations are quiet (default),
+## "once" draws a single frame per change, "continuous" renders every frame.
+func live_refresh_policy() -> String:
+	if Gfx == null:
+		return "settle"
+	var policy := str(Gfx.get("iso_refresh"))
+	return policy if policy in ["settle", "once", "continuous"] else "settle"
+
+
+func _apply_refresh_policy() -> void:
+	var want := render_mode and live_refresh_policy() == "continuous"
+	if want:
+		if _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_iso_forced_always = true
+	elif _iso_forced_always:
+		_iso_forced_always = false
+		if not (_interactive or _playback_active or (doc != null and doc.is_playing)):
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func set_external_pause(paused: bool) -> void:
+	if external_pause == paused:
 		return
+	external_pause = paused
+	if _viewport == null:
+		return
+	if paused:
+		_pipeline_settling = false
+		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		_iso_forced_always = false
+		_restore_main_viewport_after_capture()
+		_dirty_visual = true
+		_redraw_needed = true
+
+
+func _watch_pipeline_compiles(delta: float) -> void:
+	if _viewport == null or _capture_probe_depth > 0 or external_pause:
+		return
+	_apply_refresh_policy()
 	var total := pipeline_compilations_total()
 	if total != _pipeline_seen:
 		_pipeline_seen = total
-		if render_mode:
+		if render_mode and live_refresh_policy() == "settle":
 			_start_pipeline_settle()
 	elif _pipeline_settling:
 		_pipeline_quiet += delta
 	if not _pipeline_settling:
 		return
 	_pipeline_settle_age += delta
-	if not render_mode or _pipeline_quiet >= PIPELINE_SETTLE_SECONDS or _pipeline_settle_age >= PIPELINE_SETTLE_MAX_SECONDS:
+	if not render_mode or live_refresh_policy() != "settle" or _pipeline_quiet >= PIPELINE_SETTLE_SECONDS or _pipeline_settle_age >= PIPELINE_SETTLE_MAX_SECONDS:
 		_pipeline_settling = false
 		return
 	if _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
@@ -1103,7 +1148,7 @@ func request_preview_update() -> void:
 	if _viewport == null:
 		return
 	_dirty_visual = true
-	if _capture_probe_depth <= 0 and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+	if _capture_probe_depth <= 0 and not external_pause and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_redraw_needed = true
 
@@ -1247,7 +1292,7 @@ func _repaint() -> void:
 	_gizmo_dirty = true
 	_redraw_needed = true
 	_draw_gizmo()
-	if _capture_probe_depth <= 0 and _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+	if _capture_probe_depth <= 0 and not external_pause and _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 ## The navigation gizmo's only output is a canonical view request. Keeping the

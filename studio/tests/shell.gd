@@ -1247,16 +1247,16 @@ func _test_diagnostics_wiring() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.2.4", "settings reports 0.2.4")
+	_check(SettingsPanelScript.APP_VERSION == "0.2.7", "settings reports 0.2.7")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="11"'), "manifest versionCode is 11")
-	_check(manifest.contains('android:versionName="0.2.4"'), "manifest versionName is 0.2.4")
+	_check(manifest.contains('android:versionCode="14"'), "manifest versionCode is 14")
+	_check(manifest.contains('android:versionName="0.2.7"'), "manifest versionName is 0.2.7")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=11"), "CI exports versionCode 11")
-	_check(workflow.contains("-Pexport_version_name=0.2.4"), "CI exports versionName 0.2.4")
-	_check(workflow.contains("Prodot-Studio-0.2.4-arm64-debug"), "CI artifact uses 0.2.4")
+	_check(workflow.contains("-Pexport_version_code=14"), "CI exports versionCode 14")
+	_check(workflow.contains("-Pexport_version_name=0.2.7"), "CI exports versionName 0.2.7")
+	_check(workflow.contains("Prodot-Studio-0.2.7-arm64-debug"), "CI artifact uses 0.2.7")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1319,6 +1319,49 @@ func _test_version_strings() -> void:
 	_check(diag_patch.contains("debug/prodot/accurate_gpu_breadcrumbs")
 			and diag_patch.contains("Prodot: sent but not reached #"),
 		"accurate breadcrumbs can be turned on at run time and the log names unreached lists")
+	var timing_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0009-gpu-pass-timing.patch"))
+	_check(timing_patch.contains("servers/rendering/rendering_server_default.cpp")
+			and timing_patch.contains("debug/prodot/gpu_pass_timing")
+			and timing_patch.contains("Prodot GPU frame ")
+			and timing_patch.contains("Prodot GPU 5s: "),
+		"per-pass GPU timing can be turned on at run time and is written to the log (engine patch)")
+	var asap_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0010-err-print-asap-keep-utf8-alive.patch"))
+	_check(asap_patch.contains("core/error/error_macros.cpp")
+			and asap_patch.contains("-\tconst char *err_details = p_error.utf8().get_data();")
+			and asap_patch.contains("+\tconst CharString err_details_utf8 = p_error.utf8();"),
+		"device-lost breadcrumb lines no longer reach the log as freed memory (engine patch)")
+	var march_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0011-sdfgi-bounded-reflection-march.patch"))
+	_check(march_patch.contains("shaders/environment/gi.glsl")
+			and march_patch.contains("-\t\t\twhile (true) {")
+			and march_patch.contains("+\t\t\twhile (march_steps < 2048u) {")
+			and march_patch.contains("any(isnan(ray_pos))"),
+		"the SDFGI reflection march is bounded and stops on a NaN position (engine patch)")
+	_check(march_patch.contains("-\tif (normal.length() > 0.5) {")
+			and march_patch.contains("+\tif (length(normal) > 0.5) {"),
+		"GI skips invalid normals (length(), not the component count)")
+	_check(march_patch.contains("shaders/environment/sdfgi_integrate.glsl")
+			and march_patch.contains("march_steps < 1024u"),
+		"the SDFGI probe ray march is bounded (engine patch)")
+	var iso_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0012-forward-plus-isolation-switches.patch"))
+	_check(iso_patch.contains("debug/prodot/pipeline_mode") and iso_patch.contains("#ifndef PRODOT_NO_SUBGROUPS")
+			and iso_patch.contains("user://prodot_boot.cfg"),
+		"the Forward+ isolation switches ship as an engine patch (pipeline mode, subgroup flag)")
+	var cluster_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0013-light-cluster-bounds-and-pass-modes.patch"))
+	_check(cluster_patch.contains("shaders/cluster_render.glsl") and cluster_patch.contains("shaders/cluster_store.glsl")
+			and cluster_patch.contains("shaders/forward_clustered/scene_forward_clustered.glsl"),
+		"the light cluster bounds checks cover the cluster pass, the store pass and the scene shader")
+	_check(cluster_patch.contains("+\tif (cluster.x >= state.cluster_screen_width || cluster.y >= state.cluster_screen_height")
+			and cluster_patch.contains("+\tif (z_write_offset >= uint(cluster_render.data.length())) {")
+			and cluster_patch.contains("cluster_buffer.data.length()"),
+		"cluster writes and reads are bounded by the grid and the buffer length")
+	_check(cluster_patch.contains("\"cluster_pass\"") and cluster_patch.contains("\"no_cluster_guards\"")
+			and cluster_patch.contains("framebuffer_create(attachments)"),
+		"the light cluster pass mode and the bounds checks are boot switches")
 
 
 func _test_viewport_first_context_wiring() -> void:

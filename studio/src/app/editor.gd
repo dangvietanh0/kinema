@@ -5894,6 +5894,7 @@ func _open_settings(category: String = "general") -> void:
 	var panel = SettingsPanelScript.new()
 	panel.setup(self)
 	panel.renderer_restart_requested.connect(_on_settings_renderer_restart)
+	panel.isolation_restart_requested.connect(_on_isolation_restart)
 	panel.orientation_requested.connect(_on_settings_orientation)
 	panel.risk_change_requested.connect(_on_settings_risk_change)
 	panel.open_import_requested.connect(_open_import_sheet)
@@ -5933,6 +5934,21 @@ func _on_settings_renderer_restart(preference: String) -> void:
 		if _overlay != null:
 			_overlay.toast("The renderer request was stored and will apply on the next launch", "restart", Kit.WARNING)
 		return
+	if doc != null and doc.is_dirty():
+		_save_project(false, true)
+	OS.set_restart_on_exit(true, args)
+	get_tree().quit()
+
+
+## Relaunch on the renderer that is running now so boot-time isolation
+## switches (user://prodot_boot.cfg) take effect.
+func _on_isolation_restart() -> void:
+	var args := Gfx.build_restart_args(Gfx.actual_method())
+	if args.is_empty() or DisplayServer.get_name() == "headless":
+		if _overlay != null:
+			_overlay.toast("The switches are saved and apply on the next launch", "restart", Kit.WARNING)
+		return
+	Diag.event("gpu", "restart for isolation switches: " + Gfx.isolation_summary())
 	if doc != null and doc.is_dirty():
 		_save_project(false, true)
 	OS.set_restart_on_exit(true, args)

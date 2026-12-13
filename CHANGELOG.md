@@ -1,5 +1,183 @@
 # Changelog
 
+## 0.2.7 (versionCode 14)
+
+### Forward+ GPU hang: light clustering, and switches to isolate it
+
+The hang still happens with GI off and with every effect off. It never happens
+with the Mobile renderer. Two public Godot reports show the same pattern:
+
+- godotengine/godot#126079 (Mali-G52, Godot 4.7.2 and 4.8 rc1): Forward+
+  shows corrupted pixel blocks, including the 2D UI, when one OmniLight3D or
+  SpotLight3D is in view, even with shadows off. The light outside the view
+  renders correctly. Unshaded materials and a smaller cluster element limit do
+  not help. Mobile and Compatibility are fine.
+- godotengine/godot#124406 (Adreno 740, Forward+): the driver fails to build
+  some internal Forward+ pipelines.
+
+Unshaded materials do not run the light loop, so in #126079 the failure is in
+building the light clusters, not in shading. Forward+ builds them in two
+steps:
+
+1. `cluster_render`: each omni/spot/decal/probe volume is rasterized at a
+   quarter of the render size into a 4x MSAA pass with no attachments. The
+   fragment shader sets bits in a storage buffer with atomics. It has no
+   bounds checks.
+2. `cluster_store`: a compute pass packs those bits into the buffer the scene
+   shader reads.
+
+Mobile has no clustering, which matches "Mobile never hangs". The Prodot
+build already turns on `robustBufferAccess` on Android (patch 0003), which
+should drop writes outside a buffer. That makes stray writes a less likely
+cause, and makes the attachment-free 4x MSAA pass the main suspect.
+
+Engine patch `0013`:
+
+- Bounds checks in `cluster_render`, `cluster_store` and the scene shader's
+  cluster reads. They are on by default and can be turned off to prove
+  whether they matter.
+- A boot switch for the cluster pass: Godot's pass (4x MSAA, no
+  attachments), single sample with no attachments, or single sample with a
+  real colour target.
+- On desktop all modes give pixel-identical images with a spot and an omni
+  light, and the Vulkan validation layer reports no errors.
+
+Engine patch `0012` adds more switches:
+
+- The depth pre-pass.
+- The pipeline mode: wait for specialized pipelines, Godot's default, or the
+  ubershader only.
+- The subgroup operations in the scene shader's light loop.
+
+### Settings → Diagnostics → Forward+ isolation
+
+- **Depth pre-pass** (on / off), **Pipelines** (Wait / Godot / Uber) and
+  **Live render refresh** take effect at once.
+- **Live render refresh** has three modes. *Settle* re-renders until
+  pipelines are compiled; this is the default. *Once* draws one frame per
+  change. *Always* draws every frame.
+- **Subgroup light loop**, **Light cluster pass** (MSAA / 1x / Attach) and
+  **Cluster bounds checks** need a restart. A **Restart now** button appears
+  when one is pending.
+- **Run test scene (60 s)** opens a minimal Forward+ scene over the app:
+  - a floor, a box, a metal sphere, a sun with shadows and a spot light with
+    shadows, and an orbiting camera;
+  - the editor viewport is paused, so only this scene renders;
+  - *Effects* and *Spot shadow* can be flipped while it runs.
+- **Reset switches** restores the defaults. The defaults behave like 0.2.6
+  plus the bounds checks.
+- Every change is logged as a `gpu` event. The active switches are in the
+  report context, in every `Prodot render [...]` line (`iso[...]`) and in
+  the crash marker.
+
+### Test plan on the Pixel 9
+
+Use Forward+ and keep *GPU crash diagnostics* on. Export a report after each
+crash. Change one switch at a time.
+
+1. Defaults: live render with the spot light as before. This tests the bounds
+   checks alone.
+2. Run the test scene. A crash there means Forward+ itself is failing, not
+   the app's scene.
+3. **Light cluster pass = Attach**, then restart. If the hang stops, the
+   attachment-free MSAA pass is the cause.
+4. **Light cluster pass = 1x**, then restart.
+5. **Pipelines = Uber**, then **Godot**.
+6. **Depth pre-pass = off**.
+7. **Subgroup light loop = off**, then restart.
+8. **Live render refresh = Once**, then **Always**.
+
+## 0.2.6 (versionCode 13)
+
+### Fix for the Forward+ GPU hang: unbounded SDFGI reflection march
+
+A kernel-side capture on the rooted Pixel 9 (`scripts/device/prodot-gpu-hang.sh`,
+0.2.4, SDFGI + spot light, live render) showed how the GPU dies:
+
+- The Mali driver reported `CS_FAULT 0x69 RESOURCE_EVICTION_TIMEOUT` on all
+  five command streams of the app's queue group, then `CS_INHERIT_FAULT`. The
+  app saw `VK_EXT_device_fault` "GPU fault" and device lost.
+- The queue group state read during the hang had all 7 compute endpoints
+  taken (`C_EP 7/7`) and none for fragment work (`F_EP 0/7`). The fragment
+  stream was blocked on resources with jobs pending. A compute dispatch
+  held every shader core and could not be evicted.
+- Accurate breadcrumbs named the dispatch: the last list reached was
+  `GI Render [GiShaderRD:7]`, which is the SDFGI (+VRS) variant of `gi.glsl`.
+- The display's fences timed out about 4 s before the fault. This was a real
+  GPU hang, not CPU work.
+
+`gi.glsl` traces SDFGI specular reflections (surfaces with roughness below
+0.2) in a `while (true)` loop. The loop ends only when the ray leaves the
+cascades or becomes opaque. A NaN ray position satisfies neither test, so the
+loop never ends. Engine patch `0011`:
+
+- bounds the loop at 2048 iterations and leaves it on a NaN or Inf position;
+- fixes the normal check before GI, which tested `normal.length() > 0.5`. In
+  GLSL that is the component count (always 3), so invalid normals were never
+  skipped. It now uses `length(normal)`.
+- caps the SDFGI probe ray march (`sdfgi_integrate.glsl`) at 1024 steps.
+
+On desktop, images with a glossy floor are pixel-identical before and after.
+
+All three device reports so far had SDFGI on. In the first two, the last
+list reached was the swapchain blit and the depth pre-pass, not GI. Those two
+are not explained directly by this loop, so a new capture is needed to
+confirm the fix.
+
+### Logging
+
+- The `Prodot render [...]` line now records SSIL, SSR, TAA, volumetric fog,
+  the reflection probe and depth fog. With *High-end Forward+ effects* on,
+  these were running on the phone but did not appear in the log.
+
+## 0.2.5 (versionCode 12)
+
+### Per-pass GPU timing
+
+The second device report (0.2.4, Pixel 9, spot light + Forward+ live render)
+showed the following:
+
+- Accurate breadcrumbs: 11606 lists were sent and 11540 were reached.
+- The last list reached was `#11540 OPAQUE_PASS|5 @ Render Depth Pre-Pass`.
+  The shadow, light cluster, SDFGI, GI, volumetric fog and SSAO lists after
+  it were sent but never started.
+- The driver reported `VK_EXT_device_fault` "GPU fault", logcat showed the
+  same EGL/kcpu fence timeouts as before, and the process ended with
+  `CRASH_NATIVE`.
+
+In the first report the last list reached was the swapchain blit. Two
+different, simple raster passes at the point of failure point away from a
+single shader that loops forever.
+
+The 10-40 s freezes before the crash are the CPU waiting for pipeline
+compilation (engine patch `0005`), not the GPU.
+
+To see whether a GPU pass grows before the hang, this release adds engine
+patch `0009`:
+
+- *Settings → Graphics → GPU crash diagnostics* now also turns on Godot's
+  per-pass GPU timestamps.
+- The log records the first frames and then slow frames (150 ms or more, at
+  most about one a second), each with its twelve slowest passes, prefixed by
+  viewport.
+- Every 5 s it records a summary: frame count, average and maximum frame
+  time, and the passes with the highest average.
+- `report.txt` keeps the last 24 timing lines in the GPU / crash section.
+
+### Fixes
+
+- Breadcrumb lines #11549 and #11550 of the second report were missing from
+  `app.log`. Logcat had them, and two "Invalid UTF-8" errors appeared in
+  their place. The cause was a Godot bug: `_err_print_error_asap`, which
+  prints the device-lost report, kept a pointer into a temporary UTF-8
+  string. Logcat got the text before the memory was reused; the app's log
+  got freed memory. Engine patch `0010` keeps the string alive.
+- A session that ended in the background with GPU diagnostics on no longer
+  gets a GPU / crash section in `report.txt`. The section was triggered by
+  the "accurate GPU breadcrumbs on" line. It is now added only for a
+  device-lost report, a device fault, or driver fence and fatal-signal lines
+  in logcat.
+
 ## 0.2.4 (versionCode 11)
 
 ### Diagnostics follow-up from the first device report

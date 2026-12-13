@@ -8,6 +8,8 @@ extends VBoxContainer
 ## than pretending to work.
 
 signal renderer_restart_requested(preference: String)
+## Boot-time isolation switches changed: relaunch on the running renderer.
+signal isolation_restart_requested
 signal orientation_requested(value: String)
 signal risk_change_requested(enabled: bool)
 signal open_import_requested
@@ -41,8 +43,24 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.2.4"
+const APP_VERSION := "0.2.7"
 const DiagUi = preload("res://src/ui/diag_ui.gd")
+const IsolationTestScript = preload("res://src/ui/gpu_isolation_test.gd")
+const ISO_PIPELINE_OPTIONS := [
+	{"label": "Wait", "value": "wait"},
+	{"label": "Godot", "value": "godot"},
+	{"label": "Uber", "value": "uber"},
+]
+const ISO_CLUSTER_OPTIONS := [
+	{"label": "MSAA", "value": "msaa"},
+	{"label": "1x", "value": "single"},
+	{"label": "Attach", "value": "attachment"},
+]
+const ISO_REFRESH_OPTIONS := [
+	{"label": "Settle", "value": "settle"},
+	{"label": "Once", "value": "once"},
+	{"label": "Always", "value": "continuous"},
+]
 const LOG_FILTERS := [
 	{"label": "All", "value": "D"},
 	{"label": "Events", "value": "N"},
@@ -841,7 +859,7 @@ func _graphics(parent: Control) -> void:
 	_toggle_row(parent, "Half-resolution SSAO", "Halve SSAO pass cost on mobile Vulkan", Gfx.ssao_half_res, func(value: bool) -> void:
 		Gfx.set_option("ssao_half_res", value)
 	)
-	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs in crash logs: names the render pass and shader that hung (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
+	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs and per-pass GPU timing in the log: names the pass that hung or slowed down (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
 		Gfx.set_option("gpu_diagnostics", value)
 	)
 	_toggle_row(parent, "16-bit shadow atlas", "Cut directional shadow atlas bandwidth in half", Gfx.shadow_16bit, func(value: bool) -> void:
@@ -1268,9 +1286,12 @@ func _diagnostics(parent: Control) -> void:
 		)
 	)
 	actions.add_child(clear_button)
-	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs in crash logs: names the render pass and shader that hung (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
+	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs and per-pass GPU timing in the log: names the pass that hung or slowed down (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
 		Gfx.set_option("gpu_diagnostics", value)
 	)
+
+	parent.add_child(Kit.vsep())
+	_isolation_section(parent)
 
 	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("History"))
@@ -1392,6 +1413,74 @@ func _info_line(parent: Control, key: String, value: String) -> void:
 	value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	value_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(value_label)
+
+
+## Forward+ isolation switches (0.2.7): each one turns off or replaces one
+## Forward+ stage at runtime so a GPU hang can be pinned to a stage without a
+## new build. See CHANGELOG 0.2.7 for the test order.
+func _isolation_section(parent: Control) -> void:
+	parent.add_child(Kit.section_label("Forward+ isolation"))
+	_info_line(parent, "Active", Gfx.isolation_summary())
+	_toggle_row(parent, "Depth pre-pass", "Opaque depth drawn first (Godot default on). Off: one colour pass only", Gfx.iso_depth_prepass, func(value: bool) -> void:
+		Gfx.set_isolation("iso_depth_prepass", value)
+		_rebuild()
+	)
+	_choice_row(parent, "Pipelines", "Wait: draw only with specialized pipelines · Godot: stock behaviour · Uber: never specialize", ISO_PIPELINE_OPTIONS, Gfx.iso_pipeline_mode, func(value: Variant) -> void:
+		Gfx.set_isolation("iso_pipeline_mode", str(value))
+		_rebuild()
+	)
+	var subgroup_hint := "Subgroup operations in the clustered light loop. Takes effect after restart"
+	if Gfx.iso_subgroups != Gfx.iso_subgroups_active:
+		subgroup_hint += " (restart pending: now %s)" % ("on" if Gfx.iso_subgroups_active else "off")
+	_toggle_row(parent, "Subgroup light loop", subgroup_hint, Gfx.iso_subgroups, func(value: bool) -> void:
+		Gfx.set_isolation("iso_subgroups", value)
+		_rebuild()
+	)
+	_choice_row(parent, "Live render refresh", "Settle: re-render until pipelines are ready (default) · Once: one frame per change · Always: every frame", ISO_REFRESH_OPTIONS, Gfx.iso_refresh, func(value: Variant) -> void:
+		Gfx.set_isolation("iso_refresh", str(value))
+		_rebuild()
+	)
+	_choice_row(parent, "Light cluster pass", "How omni/spot lights are sorted into screen clusters. MSAA: Godot default (4x pass without attachments) · 1x: single sample · Attach: with a real colour target. Takes effect after restart", ISO_CLUSTER_OPTIONS, Gfx.iso_cluster_pass, func(value: Variant) -> void:
+		Gfx.set_isolation("iso_cluster_pass", str(value))
+		_rebuild()
+	)
+	_toggle_row(parent, "Cluster bounds checks", "Stops light clustering from writing or reading outside its GPU buffers (0.2.7 fix). Off only to confirm it matters. Takes effect after restart", Gfx.iso_cluster_guards, func(value: bool) -> void:
+		Gfx.set_isolation("iso_cluster_guards", value)
+		_rebuild()
+	)
+	if Gfx.restart_pending():
+		var pending := Kit.label("Restart needed: some switches are read only when the renderer starts.", Kit.TYPE_BODY, Kit.WARNING)
+		pending.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		parent.add_child(pending)
+		var restart := Kit.text_button("Restart now", "restart", true, true)
+		restart.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		restart.pressed.connect(func() -> void: isolation_restart_requested.emit())
+		parent.add_child(restart)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	parent.add_child(actions)
+	var run := Kit.text_button("Run test scene (60 s)", "play", true, true)
+	run.pressed.connect(run_isolation_test)
+	actions.add_child(run)
+	var reset := Kit.text_button("Reset switches", "restart", false, true)
+	reset.pressed.connect(func() -> void:
+		Gfx.reset_isolation()
+		_rebuild()
+	)
+	actions.add_child(reset)
+
+
+## Open the minimal Forward+ test scene over the whole app. The settings
+## sheet closes so nothing else draws while the test runs.
+func run_isolation_test() -> Node:
+	var test: CanvasLayer = IsolationTestScript.new()
+	test.editor_view = editor.get("_view") if editor != null else null
+	var host := get_tree().root if is_inside_tree() else null
+	if host == null:
+		return null
+	close()
+	host.add_child(test)
+	return test
 
 
 func _toggle_row(parent: Control, title: String, hint: String, value: bool, on_change: Callable, disabled: bool = false) -> void:

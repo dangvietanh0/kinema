@@ -87,6 +87,7 @@ func _ready() -> void:
 	_test_forward_plus_memory_settings()
 	_test_spot_gi_guard()
 	_test_gpu_diagnostics()
+	_test_isolation_switches()
 
 	_restore_preferences()
 	var status := "PASS" if _failures.is_empty() else "FAIL"
@@ -594,11 +595,18 @@ func _test_gpu_diagnostics() -> void:
 	Gfx.apply_globals()
 	_check(bool(ProjectSettings.get_setting(Gfx.GPU_DIAGNOSTICS_SETTING, false)),
 		"turning diagnostics on asks the engine for accurate breadcrumbs")
+	_check(bool(ProjectSettings.get_setting(Gfx.GPU_TIMING_SETTING, false)),
+		"turning diagnostics on asks the engine for per-pass GPU timing")
 	_check(Gfx.describe_profile("test").contains("gpu_diag=true"), "the render profile log line reports diagnostics")
+	_check(Gfx.describe_profile("test").contains(" ssil=") and Gfx.describe_profile("test").contains(" fog=")
+			and Gfx.describe_profile("test").contains(" taa=") and Gfx.describe_profile("test").contains("reflection_probe="),
+		"the render profile log line reports the high-end effects that are really on")
 	Gfx.gpu_diagnostics = false
 	Gfx.apply_globals()
 	_check(not bool(ProjectSettings.get_setting(Gfx.GPU_DIAGNOSTICS_SETTING, true)),
 		"turning diagnostics off releases accurate breadcrumbs")
+	_check(not bool(ProjectSettings.get_setting(Gfx.GPU_TIMING_SETTING, true)),
+		"turning diagnostics off stops per-pass GPU timing")
 	Gfx.gpu_diagnostics = prev
 	Gfx.apply_globals()
 	var doc = load("res://src/core/document.gd").new()
@@ -609,6 +617,116 @@ func _test_gpu_diagnostics() -> void:
 	_check(line.begins_with("Prodot lights [") and line.contains("spot(shadow=") and line.contains("angle="),
 		"live render logs every light with its spot settings (%s)" % line)
 	doc.queue_free()
+
+
+func _test_isolation_switches() -> void:
+	print("GRAPHICS STEP: Forward+ isolation switches")
+	var saved := {
+		"iso_depth_prepass": Gfx.iso_depth_prepass, "iso_pipeline_mode": Gfx.iso_pipeline_mode,
+		"iso_subgroups": Gfx.iso_subgroups, "iso_refresh": Gfx.iso_refresh,
+		"iso_subgroups_active": Gfx.iso_subgroups_active, "preset": Gfx.preset,
+		"iso_cluster_pass": Gfx.iso_cluster_pass, "iso_cluster_guards": Gfx.iso_cluster_guards,
+		"iso_cluster_pass_active": Gfx.iso_cluster_pass_active, "iso_cluster_guards_active": Gfx.iso_cluster_guards_active,
+	}
+	var boot_path := Gfx.ISO_BOOT_PATH
+	var had_boot := FileAccess.file_exists(boot_path)
+	var boot_text := FileAccess.get_file_as_string(boot_path) if had_boot else ""
+
+	var fresh = GfxScript.new()
+	_check(fresh.iso_depth_prepass and fresh.iso_pipeline_mode == "wait" and fresh.iso_subgroups and fresh.iso_refresh == "settle"
+			and fresh.iso_cluster_pass == "msaa" and fresh.iso_cluster_guards,
+		"isolation switches default to the shipped behaviour (pre-pass on, wait for pipelines, subgroups on, settle)")
+	fresh.free()
+	for key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_subgroups", "iso_refresh", "iso_cluster_pass", "iso_cluster_guards"]:
+		_check(Gfx.to_dict().has(key), "%s is a saved graphics preference" % key)
+
+	Gfx.reset_isolation()
+	_check(bool(ProjectSettings.get_setting(Gfx.ISO_DEPTH_PREPASS_SETTING, false)), "default: depth pre-pass enabled")
+	_check(int(ProjectSettings.get_setting(Gfx.ISO_PIPELINE_SETTING, -9)) == 0, "default: engine waits for specialized pipelines")
+	var preset_before: String = Gfx.preset
+	Gfx.set_isolation("iso_depth_prepass", false)
+	_check(not bool(ProjectSettings.get_setting(Gfx.ISO_DEPTH_PREPASS_SETTING, true)), "depth pre-pass off reaches the engine setting")
+	_check(Gfx.preset == preset_before, "an isolation switch does not move the graphics preset to Custom")
+	for mode in Gfx.ISO_PIPELINE_MODES.keys():
+		Gfx.set_isolation("iso_pipeline_mode", mode)
+		_check(int(ProjectSettings.get_setting(Gfx.ISO_PIPELINE_SETTING, -9)) == int(Gfx.ISO_PIPELINE_MODES[mode]),
+			"pipelines=%s reaches debug/prodot/pipeline_mode" % mode)
+	Gfx.set_isolation("iso_subgroups", false)
+	var cfg := ConfigFile.new()
+	_check(cfg.load(boot_path) == OK and bool(cfg.get_value("gpu", "no_subgroups", false)),
+		"subgroups off is written to the boot file the engine reads at startup")
+	_check(not Gfx.read_boot_subgroups(boot_path), "the boot file reads back as subgroups off")
+	Gfx.iso_subgroups_active = true
+	_check(Gfx.isolation_summary().contains("subgroups=on (off after restart)"),
+		"the summary says when a subgroup change waits for a restart (%s)" % Gfx.isolation_summary())
+	Gfx.set_isolation("iso_refresh", "continuous")
+	Gfx.iso_cluster_pass_active = "msaa"
+	Gfx.iso_cluster_guards_active = true
+	Gfx.set_isolation("iso_cluster_pass", "attachment")
+	Gfx.set_isolation("iso_cluster_guards", false)
+	cfg = ConfigFile.new()
+	_check(cfg.load(boot_path) == OK and int(cfg.get_value("gpu", "cluster_pass", -1)) == 2 and bool(cfg.get_value("gpu", "no_cluster_guards", false)),
+		"the cluster pass and its bounds checks are written to the boot file under the keys patch 0013 reads")
+	var boot := Gfx.read_boot_state(boot_path)
+	_check(str(boot["cluster_pass"]) == "attachment" and not bool(boot["cluster_guards"]), "the boot file reads back the cluster switches")
+	_check(Gfx.restart_pending(), "a changed boot switch asks for a restart")
+	_check(Gfx.isolation_summary().contains("cluster_pass=msaa (attachment after restart)") and Gfx.isolation_summary().contains("cluster_guards=on (off after restart)"),
+		"the summary shows the running cluster pass and the one after restart (%s)" % Gfx.isolation_summary())
+	Gfx.set_isolation("bogus_key", true)
+	_check(not Gfx.isolation_default(), "changed switches are not the default")
+	_check(Gfx.describe_profile("test").contains("iso[depth_prepass=off pipelines=uber"),
+		"the render profile log line carries the isolation switches")
+	var loaded = GfxScript.new()
+	loaded.iso_pipeline_mode = "nonsense"
+	loaded.iso_refresh = "nonsense"
+	loaded.load_preferences()
+	_check(loaded.iso_pipeline_mode == "uber" and loaded.iso_refresh == "continuous" and not loaded.iso_depth_prepass and not loaded.iso_subgroups
+			and loaded.iso_cluster_pass == "attachment" and not loaded.iso_cluster_guards,
+		"isolation switches persist across a reload")
+	loaded.free()
+	var panel_pending = SettingsPanelScript.new()
+	var pending_page := VBoxContainer.new()
+	add_child(pending_page)
+	panel_pending._isolation_section(pending_page)
+	var pending_texts := []
+	for node in pending_page.find_children("*", "Button", true, false):
+		pending_texts.append((node as Button).text)
+	_check("Restart now" in pending_texts, "the Diagnostics page offers a restart while a boot switch is pending")
+	pending_page.queue_free()
+	panel_pending.free()
+	Gfx.reset_isolation()
+	_check(Gfx.read_boot_subgroups(boot_path), "reset writes subgroups back on")
+	boot = Gfx.read_boot_state(boot_path)
+	_check(str(boot["cluster_pass"]) == "msaa" and bool(boot["cluster_guards"]), "reset writes the stock cluster pass with bounds checks on")
+	Gfx.iso_subgroups_active = true
+	Gfx.iso_cluster_pass_active = "msaa"
+	Gfx.iso_cluster_guards_active = true
+	_check(Gfx.isolation_default() and not Gfx.restart_pending(), "reset restores every switch")
+
+	var panel = SettingsPanelScript.new()
+	var page := VBoxContainer.new()
+	add_child(page)
+	panel._isolation_section(page)
+	var texts := []
+	for node in page.find_children("*", "Label", true, false):
+		texts.append((node as Label).text)
+	for node in page.find_children("*", "Button", true, false):
+		texts.append((node as Button).text)
+	var joined := " | ".join(texts)
+	for expected in ["FORWARD+ ISOLATION", "Depth pre-pass", "Pipelines", "Subgroup light loop", "Live render refresh", "Light cluster pass", "Cluster bounds checks", "Run test scene (60 s)", "Reset switches"]:
+		_check(joined.contains(expected), "the Diagnostics page shows '%s'" % expected)
+	page.queue_free()
+	panel.free()
+
+	for key in saved.keys():
+		Gfx.set(key, saved[key])
+	Gfx.apply_globals()
+	if had_boot:
+		var restore := FileAccess.open(boot_path, FileAccess.WRITE)
+		restore.store_string(boot_text)
+		restore.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(boot_path))
 
 
 func _test_forward_plus_memory_settings() -> void:
@@ -623,7 +741,7 @@ func _test_forward_plus_memory_settings() -> void:
 		"live render keeps re-rendering while pipelines compile (no single ubershader frame)")
 	_check(view_src.count("await _warm_capture_pipelines(") >= 3,
 		"stills, camera captures and sequence frames warm pipelines before the kept frame")
-	_check(view_src.contains("\tif enabled:\n\t\t_start_pipeline_settle()"),
-		"entering live render starts a pipeline settle window")
+	_check(view_src.contains("\tif enabled and live_refresh_policy() == \"settle\":\n\t\t_start_pipeline_settle()"),
+		"entering live render starts a pipeline settle window (default refresh policy)")
 	var EditorViewScript = load("res://src/viewport/editor_view.gd")
 	_check(int(EditorViewScript.pipeline_compilations_total()) >= 0, "pipeline compilation counters are readable")

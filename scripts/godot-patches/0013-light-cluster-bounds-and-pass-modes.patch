@@ -1,0 +1,335 @@
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.cpp b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+index 938e03c..d7e31d7 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.cpp
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+@@ -29,11 +29,30 @@
+ /**************************************************************************/
+ 
+ #include "cluster_builder_rd.h"
++#include "core/io/config_file.h"
+ 
+ #include "servers/rendering/rendering_device.h"
+ #include "servers/rendering/rendering_server_globals.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
+ 
++// Prodot: boot-time switches for the light cluster pass (see
++// cluster_builder_rd.h). Read once when the renderer starts.
++static Variant prodot_cluster_boot_value(const String &p_key, const Variant &p_default) {
++	Ref<ConfigFile> config;
++	config.instantiate();
++	if (config->load("user://prodot_boot.cfg") != OK) {
++		return p_default;
++	}
++	return config->get_value("gpu", p_key, p_default);
++}
++
+ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
++	prodot_cluster_pass = CLAMP(int(prodot_cluster_boot_value("cluster_pass", 0)), 0, 2);
++	prodot_cluster_guards = !bool(prodot_cluster_boot_value("no_cluster_guards", false));
++	if (prodot_cluster_pass != 0 || !prodot_cluster_guards) {
++		static const char *pass_names[3] = { "msaa", "single", "attachment" };
++		print_line(vformat("Prodot: light cluster pass=%s guards=%s (boot flag)", pass_names[prodot_cluster_pass], prodot_cluster_guards ? "on" : "off"));
++	}
++	const String prodot_defines = prodot_cluster_guards ? String() : String("\n#define PRODOT_NO_CLUSTER_GUARDS\n");
+ 	RD::VertexFormatID vertex_format;
+ 
+ 	{
+@@ -61,7 +80,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
+ 
+ 		ClusterRender::ShaderVariant shader_variant;
+ 		RenderingDevice *rd = RD::get_singleton();
+-		if (rd->has_feature(RD::SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS)) {
++		if (rd->has_feature(RD::SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS) && prodot_cluster_pass != 2) {
+ 			fb_format = rd->framebuffer_format_create_empty();
+ 			blend_state = RD::PipelineColorBlendState::create_disabled();
+ 			shader_variant = ClusterRender::SHADER_NORMAL;
+@@ -74,7 +93,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
+ 			shader_variant = ClusterRender::SHADER_USE_ATTACHMENT;
+ 		}
+ 
+-		cluster_render.cluster_render_shader.initialize(variants);
++		cluster_render.cluster_render_shader.initialize(variants, prodot_defines);
+ 		cluster_render.shader_version = cluster_render.cluster_render_shader.version_create();
+ 		cluster_render.shader = cluster_render.cluster_render_shader.version_get_shader(cluster_render.shader_version, shader_variant);
+ 		cluster_render.shader_pipelines[ClusterRender::PIPELINE_NORMAL] = RD::get_singleton()->render_pipeline_create(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+@@ -91,12 +110,17 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
+ 			specialization_constants.push_back(sc);
+ 		}
+ #endif
+-		cluster_render.shader_pipelines[ClusterRender::PIPELINE_MSAA] = RD::get_singleton()->render_pipeline_create(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, ms, RD::PipelineDepthStencilState(), blend_state, 0, 0, specialization_constants);
++		if (prodot_cluster_pass == 2) {
++			// The colour attachment is single sampled: a 4x pipeline would not match it.
++			cluster_render.shader_pipelines[ClusterRender::PIPELINE_MSAA] = cluster_render.shader_pipelines[ClusterRender::PIPELINE_NORMAL];
++		} else {
++			cluster_render.shader_pipelines[ClusterRender::PIPELINE_MSAA] = RD::get_singleton()->render_pipeline_create(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, ms, RD::PipelineDepthStencilState(), blend_state, 0, 0, specialization_constants);
++		}
+ 	}
+ 	{
+ 		Vector<String> versions;
+ 		versions.push_back("");
+-		cluster_store.cluster_store_shader.initialize(versions);
++		cluster_store.cluster_store_shader.initialize(versions, prodot_defines);
+ 		cluster_store.shader_version = cluster_store.cluster_store_shader.version_create();
+ 		cluster_store.shader = cluster_store.cluster_store_shader.version_get_shader(cluster_store.shader_version, 0);
+ 		cluster_store.shader_pipeline = RD::get_singleton()->compute_pipeline_create(cluster_store.shader);
+@@ -271,8 +295,14 @@ void ClusterBuilderRD::_clear() {
+ 	render_element_max = 0;
+ 	render_element_count = 0;
+ 
+-	RD::get_singleton()->free_rid(framebuffer);
++	if (framebuffer.is_valid() && RD::get_singleton()->framebuffer_is_valid(framebuffer)) {
++		RD::get_singleton()->free_rid(framebuffer);
++	}
+ 	framebuffer = RID();
++	if (prodot_attachment.is_valid()) {
++		RD::get_singleton()->free_rid(prodot_attachment);
++		prodot_attachment = RID();
++	}
+ 
+ 	cluster_render_uniform_set = RID();
+ 	cluster_store_uniform_set = RID();
+@@ -313,7 +343,18 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID
+ 	element_buffer = RD::get_singleton()->storage_buffer_create(sizeof(RenderElementData) * render_element_max);
+ 
+ 	uint32_t div_value = 1 << divisor;
+-	if (use_msaa) {
++	use_msaa = shared->prodot_cluster_pass == 0;
++	if (shared->prodot_cluster_pass == 2) {
++		RD::TextureFormat tf;
++		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
++		tf.width = MAX(1, p_screen_size.width / int(div_value));
++		tf.height = MAX(1, p_screen_size.height / int(div_value));
++		tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
++		prodot_attachment = RD::get_singleton()->texture_create(tf, RD::TextureView());
++		Vector<RID> attachments;
++		attachments.push_back(prodot_attachment);
++		framebuffer = RD::get_singleton()->framebuffer_create(attachments);
++	} else if (use_msaa) {
+ 		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value, RD::TEXTURE_SAMPLES_4);
+ 	} else {
+ 		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value);
+@@ -457,6 +498,7 @@ void ClusterBuilderRD::bake_cluster() {
+ 			state.screen_to_clusters_shift -= divisor; //screen is smaller, shift one less
+ 
+ 			state.cluster_screen_width = cluster_screen_size.x;
++			state.cluster_screen_height = cluster_screen_size.y;
+ 			state.cluster_depth_offset = (render_element_max / 32);
+ 			state.cluster_data_size = state.cluster_depth_offset + render_element_max;
+ 
+@@ -533,7 +575,7 @@ void ClusterBuilderRD::bake_cluster() {
+ 
+ 			push_constant.render_element_count_div_32 = Math::division_round_up(render_element_count, 32U);
+ 			push_constant.max_cluster_element_count_div_32 = max_elements_by_type / 32;
+-			push_constant.pad1 = 0;
++			push_constant.render_element_count = render_element_count;
+ 			push_constant.pad2 = 0;
+ 
+ 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterStore::PushConstant));
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.h b/servers/rendering/renderer_rd/cluster_builder_rd.h
+index 3a77f01..e9aa392 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.h
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.h
+@@ -87,6 +87,13 @@ class ClusterBuilderSharedDataRD {
+ 		RID shader_pipelines[PIPELINE_MAX];
+ 	} cluster_render;
+ 
++	// Prodot: light cluster pass variant, from user://prodot_boot.cfg [gpu]
++	// cluster_pass: 0 = stock (4x MSAA pass without attachments), 1 = single
++	// sample pass without attachments, 2 = single sample pass with a real
++	// colour attachment. cluster_guards = false drops the bounds checks.
++	int prodot_cluster_pass = 0;
++	bool prodot_cluster_guards = true;
++
+ 	struct ClusterStore {
+ 		struct PushConstant {
+ 			uint32_t cluster_render_data_size; // how much data for a single cluster takes
+@@ -95,7 +102,7 @@ class ClusterBuilderSharedDataRD {
+ 			uint32_t render_element_count_div_32; // divided by 32
+ 			uint32_t max_cluster_element_count_div_32; // divided by 32
+ 
+-			uint32_t pad1;
++			uint32_t render_element_count; // Prodot: was pad1.
+ 			uint32_t pad2;
+ 		};
+ 
+@@ -198,6 +205,7 @@ private:
+ 	Size2i cluster_screen_size;
+ 
+ 	RID framebuffer;
++	RID prodot_attachment; // Colour target for cluster_pass = 2.
+ 	RID cluster_render_buffer; // Used for creating.
+ 	RID cluster_buffer; // Used for rendering.
+ 	RID element_buffer; // Used for storing, to hint element touches far plane or near plane.
+@@ -219,7 +227,7 @@ private:
+ 		uint32_t cluster_data_size; // How much data is needed for a single cluster.
+ 		uint32_t cluster_depth_offset;
+ 
+-		uint32_t pad0;
++		uint32_t cluster_screen_height; // Prodot: was pad0.
+ 		uint32_t pad1;
+ 		uint32_t pad2;
+ 	};
+diff --git a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+index f96f5ad..e79312a 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+@@ -659,6 +659,12 @@ void SceneShaderForwardClustered::init(const String p_defines_in) {
+ 		p_defines += "\n#define PRODOT_NO_SUBGROUPS\n";
+ 		print_line("Prodot: Forward+ scene shader subgroup operations OFF (boot flag)");
+ 	}
++	// Prodot: bounds checks on light cluster reads (patch 0013); on unless
++	// "no_cluster_guards" asks to prove they matter.
++	if (prodot_boot_flag("no_cluster_guards")) {
++		p_defines += "\n#define PRODOT_NO_CLUSTER_GUARDS\n";
++		print_line("Prodot: Forward+ scene shader cluster bounds checks OFF (boot flag)");
++	}
+ 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+ 
+ 	emulate_point_size = !RD::get_singleton()->has_feature(RD::SUPPORTS_POINT_SIZE);
+diff --git a/servers/rendering/renderer_rd/shaders/cluster_render.glsl b/servers/rendering/renderer_rd/shaders/cluster_render.glsl
+index 5f8e1e8..78c8a22 100644
+--- a/servers/rendering/renderer_rd/shaders/cluster_render.glsl
++++ b/servers/rendering/renderer_rd/shaders/cluster_render.glsl
+@@ -26,7 +26,7 @@ layout(set = 0, binding = 1, std140) uniform State {
+ 	uint cluster_data_size; // how much data for a single cluster takes
+ 
+ 	uint cluster_depth_offset;
+-	uint pad0;
++	uint cluster_screen_height; // Prodot: was pad0, bounds the cluster grid.
+ 	uint pad1;
+ 	uint pad2;
+ }
+@@ -83,7 +83,7 @@ layout(set = 0, binding = 1, std140) uniform State {
+ 	uint cluster_screen_width; //
+ 	uint cluster_data_size; // how much data for a single cluster takes
+ 	uint cluster_depth_offset;
+-	uint pad0;
++	uint cluster_screen_height; // Prodot: was pad0, bounds the cluster grid.
+ 	uint pad1;
+ 	uint pad2;
+ }
+@@ -106,6 +106,19 @@ void main() {
+ 	//convert from screen to cluster
+ 	uvec2 cluster = uvec2(gl_FragCoord.xy) >> state.screen_to_clusters_shift;
+ 
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++	// Prodot: never write outside the cluster grid or the element range. The
++	// writes below are unchecked storage-buffer atomics; a fragment outside
++	// the framebuffer (a light volume clamped by depth clamp on a driver that
++	// does not bound attachment-less MSAA passes) or a stale element index
++	// would OR bits into whatever memory follows the buffer. That corrupts
++	// other GPU data and shows up later as page faults or hangs in unrelated
++	// passes (Mali, Forward+ with any omni or spot light in view).
++	if (cluster.x >= state.cluster_screen_width || cluster.y >= state.cluster_screen_height || element_index >= state.cluster_depth_offset * 32u) {
++		return;
++	}
++#endif
++
+ 	//get linear cluster offset from screen poss
+ 	uint cluster_offset = cluster.x + state.cluster_screen_width * cluster.y;
+ 	//multiply by data size to position at the beginning of the element list for this cluster
+@@ -137,6 +150,12 @@ void main() {
+ 	uint z_write_offset = cluster_offset + state.cluster_depth_offset + element_index;
+ 	uint z_write_bit = 1 << z_bit;
+ 
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++	if (z_write_offset >= uint(cluster_render.data.length())) {
++		return;
++	}
++#endif
++
+ 	if (!sc_use_helper_check || !gl_HelperInvocation) {
+ 		aux = atomicOr(cluster_render.data[z_write_offset], z_write_bit);
+ 	}
+diff --git a/servers/rendering/renderer_rd/shaders/cluster_store.glsl b/servers/rendering/renderer_rd/shaders/cluster_store.glsl
+index 64a145f..5962c4f 100644
+--- a/servers/rendering/renderer_rd/shaders/cluster_store.glsl
++++ b/servers/rendering/renderer_rd/shaders/cluster_store.glsl
+@@ -13,7 +13,7 @@ layout(push_constant, std430) uniform Params {
+ 	uint render_element_count_div_32; //divided by 32
+ 
+ 	uint max_cluster_element_count_div_32; //divided by 32
+-	uint pad1;
++	uint render_element_count; // Prodot: was pad1, bounds element reads.
+ 	uint pad2;
+ }
+ params;
+@@ -57,6 +57,19 @@ void main() {
+ 
+ 	uint render_element_offset = 0;
+ 
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++	// Prodot: every read and write below is bounds checked. An out-of-range
++	// write here lands in other GPU allocations and surfaces later as page
++	// faults or hangs in unrelated passes.
++	uint render_limit = uint(cluster_render.data.length());
++	uint store_limit = uint(cluster_store.data.length());
++	uint element_limit = min(params.render_element_count, uint(render_elements.data.length()));
++	uint orig_limit = params.max_cluster_element_count_div_32 * 32u;
++	if (src_offset + params.cluster_render_data_size > render_limit) {
++		return;
++	}
++#endif
++
+ 	//check all render_elements and see which one was written to
+ 	while (render_element_offset < params.render_element_count_div_32) {
+ 		uint bits = cluster_render.data[src_offset + render_element_offset];
+@@ -64,6 +77,12 @@ void main() {
+ 			//if bits exist, check the render_element
+ 			uint index_bit = findLSB(bits);
+ 			uint index = render_element_offset * 32 + index_bit;
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++			if (index >= element_limit) {
++				bits &= ~(1 << index_bit);
++				continue;
++			}
++#endif
+ 			uint type = render_elements.data[index].type;
+ 
+ 			uint z_range_offset = src_offset + params.max_render_element_count_div_32 + index;
+@@ -87,6 +106,12 @@ void main() {
+ 				uint dst_offset = (base_offset + type * (params.cluster_screen_size.x * params.cluster_screen_size.y)) * (params.max_cluster_element_count_div_32 + 32);
+ 
+ 				uint orig_index = render_elements.data[index].original_index;
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++				if (type > 4u || orig_index >= orig_limit || dst_offset + params.max_cluster_element_count_div_32 + 32u > store_limit) {
++					bits &= ~(1 << index_bit);
++					continue;
++				}
++#endif
+ 				//store this index in the Z slices by setting the relevant bit
+ 				for (uint i = from_z; i < to_z; i++) {
+ 					uint slice_ofs = dst_offset + params.max_cluster_element_count_div_32 + i;
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+index 40fd017..175239c 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+@@ -550,6 +550,14 @@ void vertex_shader(vec3 vertex_input,
+ 	uvec2 screen_pixel = clamp(uvec2(clip_pos * vec2(screen_size)), uvec2(0), screen_size - uvec2(1));
+ 	uvec2 cluster_pos = screen_pixel >> implementation_data.cluster_shift;
+ 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
++
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++	// Prodot: a cluster outside the buffer (render size and cluster grid out of
++	// step) reads unrelated memory on GPUs without robust buffer access.
++	if (cluster_offset + implementation_data.cluster_type_size * 4u + implementation_data.max_cluster_element_count_div_32 + 32u > uint(cluster_buffer.data.length())) {
++		cluster_offset = 0u;
++	}
++#endif
+ 	uint cluster_z = uint(clamp((-vertex_interp.z / scene_data.z_far) * 32.0, 0.0, 31.0));
+ 
+ 	{ //omni lights
+@@ -1543,6 +1551,14 @@ void fragment_shader(in SceneData scene_data) {
+ #endif
+ 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
+ 
++#ifndef PRODOT_NO_CLUSTER_GUARDS
++	// Prodot: a cluster outside the buffer (render size and cluster grid out of
++	// step) reads unrelated memory on GPUs without robust buffer access.
++	if (cluster_offset + implementation_data.cluster_type_size * 4u + implementation_data.max_cluster_element_count_div_32 + 32u > uint(cluster_buffer.data.length())) {
++		cluster_offset = 0u;
++	}
++#endif
++
+ 	uint cluster_z = uint(clamp((-vertex.z / scene_data.z_far) * 32.0, 0.0, 31.0));
+ 
+ 	//used for interpolating anything cluster related

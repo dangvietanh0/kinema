@@ -95,7 +95,31 @@ var gi_half_res := true
 ## hung. Costs some GPU speed; on by default while the spot light hang is
 ## being tracked down.
 const GPU_DIAGNOSTICS_SETTING := "debug/prodot/accurate_gpu_breadcrumbs"
+## Engine patch 0009: per-pass GPU timestamps logged as "Prodot GPU frame".
+const GPU_TIMING_SETTING := "debug/prodot/gpu_pass_timing"
 var gpu_diagnostics := true
+## Forward+ isolation switches (Settings > Diagnostics). Each one turns off or
+## swaps one core Forward+ stage that still runs with every effect off, so a
+## GPU hang on a phone can be pinned to a stage by flipping switches instead
+## of rebuilding. Engine patch 0012 reads the pipeline mode at run time and
+## the subgroup flag from user://prodot_boot.cfg when the renderer starts;
+## patch 0013 reads the light cluster pass and its bounds checks from there too.
+const ISO_PIPELINE_SETTING := "debug/prodot/pipeline_mode"
+const ISO_DEPTH_PREPASS_SETTING := "rendering/driver/depth_prepass/enable"
+const ISO_BOOT_PATH := "user://prodot_boot.cfg"
+const ISO_PIPELINE_MODES := {"wait": 0, "godot": 1, "uber": 2}
+const ISO_REFRESH_MODES := ["settle", "once", "continuous"]
+const ISO_CLUSTER_PASSES := {"msaa": 0, "single": 1, "attachment": 2}
+var iso_depth_prepass := true
+var iso_pipeline_mode := "wait"
+var iso_subgroups := true
+var iso_refresh := "settle"
+var iso_cluster_pass := "msaa"
+var iso_cluster_guards := true
+## What the running renderer was started with (the boot file is read once).
+var iso_subgroups_active := true
+var iso_cluster_pass_active := "msaa"
+var iso_cluster_guards_active := true
 var ssao_half_res := true
 var shadow_16bit := false
 var occlusion_culling := true
@@ -149,6 +173,15 @@ const TONEMAPS := [
 
 func _ready() -> void:
 	load_preferences()
+	# The renderer already started with the boot file of the previous launch.
+	var boot := read_boot_state()
+	iso_subgroups_active = bool(boot["subgroups"])
+	iso_cluster_pass_active = str(boot["cluster_pass"])
+	iso_cluster_guards_active = bool(boot["cluster_guards"])
+	write_boot_flags()
+	Diag.set_context("isolation", isolation_summary())
+	if not isolation_default():
+		print("Prodot isolation: " + isolation_summary())
 	# A preference written by an older build can name a renderer the platform
 	# cannot serve (a stale Forward+ on Android, for instance). Repair it before
 	# anything reads it so the process can never relaunch into a crashing
@@ -746,6 +779,9 @@ func apply_globals() -> void:
 	if gi_enabled:
 		RenderingServer.gi_set_use_half_resolution(gi_half_res)
 	ProjectSettings.set_setting(GPU_DIAGNOSTICS_SETTING, gpu_diagnostics)
+	ProjectSettings.set_setting(GPU_TIMING_SETTING, gpu_diagnostics)
+	ProjectSettings.set_setting(ISO_DEPTH_PREPASS_SETTING, iso_depth_prepass)
+	ProjectSettings.set_setting(ISO_PIPELINE_SETTING, int(ISO_PIPELINE_MODES.get(iso_pipeline_mode, 0)))
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas_for(quality), shadow_16bit)
@@ -961,10 +997,13 @@ func describe_profile(context: String, viewport: Viewport = null) -> String:
 		"risk=%s" % str(risk_enabled),
 		"shadow_q=%d" % int(profile["shadow_quality"]),
 		"ssao=%s" % str(bool(profile["ssao"])),
+		"ssil=%s ssr=%s taa=%s fog=%s" % [str(bool(profile["ssil"])), str(bool(profile["ssr"])), str(bool(profile["taa"])), str(bool(profile["volumetric_fog"]))],
+		"reflection_probe=%s depth_fog=%s" % [str(reflection_probe), str(depth_fog)],
 		"glow=%s" % str(bool(profile["glow"])),
 		"gi=%s voxel=%s sdfgi=%s" % [str(gi_enabled), str(uses_voxel_gi_for()), str(gi_enabled and uses_sdfgi_for())],
 		"clouds=%s" % str(clouds_enabled),
 		"gpu_diag=%s" % str(gpu_diagnostics),
+		"iso[%s]" % isolation_summary(),
 		"vram=%.0fMB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0),
 	])
 	if viewport != null:
@@ -1048,6 +1087,12 @@ func to_dict() -> Dictionary:
 		"max_fps": max_fps,
 		"gi_half_res": gi_half_res,
 		"gpu_diagnostics": gpu_diagnostics,
+		"iso_depth_prepass": iso_depth_prepass,
+		"iso_pipeline_mode": iso_pipeline_mode,
+		"iso_subgroups": iso_subgroups,
+		"iso_refresh": iso_refresh,
+		"iso_cluster_pass": iso_cluster_pass,
+		"iso_cluster_guards": iso_cluster_guards,
 		"ssao_half_res": ssao_half_res,
 		"shadow_16bit": shadow_16bit,
 		"occlusion_culling": occlusion_culling,
@@ -1093,6 +1138,12 @@ func load_preferences() -> void:
 		risk_boot = "idle"
 	risk_last_error = str(raw.get("risk_last_error", ""))
 	render_session = str(raw.get("render_session", ""))
+	if not ISO_PIPELINE_MODES.has(iso_pipeline_mode):
+		iso_pipeline_mode = "wait"
+	if not iso_refresh in ISO_REFRESH_MODES:
+		iso_refresh = "settle"
+	if not ISO_CLUSTER_PASSES.has(iso_cluster_pass):
+		iso_cluster_pass = "msaa"
 
 func save_preferences() -> void:
 	var file := FileAccess.open(PATH, FileAccess.WRITE)
@@ -1100,6 +1151,79 @@ func save_preferences() -> void:
 		return
 	file.store_string(JSON.stringify(to_dict(), "  "))
 	file.close()
+
+## Change one isolation switch. Unlike set_option() this never moves the
+## graphics preset to Custom: the switches are a test tool, not a look.
+func set_isolation(key: String, value: Variant) -> void:
+	if not key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_subgroups", "iso_refresh", "iso_cluster_pass", "iso_cluster_guards"]:
+		return
+	Diag.event("gpu", "isolation %s = %s" % [key, str(value)])
+	set(key, value)
+	save_preferences()
+	write_boot_flags()
+	apply_globals()
+	Diag.set_context("isolation", isolation_summary())
+	changed.emit()
+
+func reset_isolation() -> void:
+	iso_depth_prepass = true
+	iso_pipeline_mode = "wait"
+	iso_subgroups = true
+	iso_refresh = "settle"
+	iso_cluster_pass = "msaa"
+	iso_cluster_guards = true
+	Diag.event("gpu", "isolation switches reset")
+	save_preferences()
+	write_boot_flags()
+	apply_globals()
+	Diag.set_context("isolation", isolation_summary())
+	changed.emit()
+
+func isolation_default() -> bool:
+	return (iso_depth_prepass and iso_pipeline_mode == "wait" and iso_subgroups and iso_refresh == "settle"
+		and iso_cluster_pass == "msaa" and iso_cluster_guards
+		and iso_subgroups_active and iso_cluster_pass_active == "msaa" and iso_cluster_guards_active)
+
+## Switches read by the engine only when the renderer starts.
+func restart_pending() -> bool:
+	return (iso_subgroups != iso_subgroups_active or iso_cluster_pass != iso_cluster_pass_active
+		or iso_cluster_guards != iso_cluster_guards_active)
+
+## Boot-time flags for engine patch 0012, read when the renderer starts.
+func write_boot_flags(path: String = ISO_BOOT_PATH) -> void:
+	var config := ConfigFile.new()
+	config.set_value("gpu", "no_subgroups", not iso_subgroups)
+	config.set_value("gpu", "cluster_pass", int(ISO_CLUSTER_PASSES.get(iso_cluster_pass, 0)))
+	config.set_value("gpu", "no_cluster_guards", not iso_cluster_guards)
+	config.save(path)
+
+func read_boot_subgroups(path: String = ISO_BOOT_PATH) -> bool:
+	return bool(read_boot_state(path)["subgroups"])
+
+## The boot switches as the engine will read them at the next renderer start.
+func read_boot_state(path: String = ISO_BOOT_PATH) -> Dictionary:
+	var state := {"subgroups": true, "cluster_pass": "msaa", "cluster_guards": true}
+	var config := ConfigFile.new()
+	if config.load(path) != OK:
+		return state
+	state["subgroups"] = not bool(config.get_value("gpu", "no_subgroups", false))
+	var pass_index := int(config.get_value("gpu", "cluster_pass", 0))
+	for name in ISO_CLUSTER_PASSES.keys():
+		if int(ISO_CLUSTER_PASSES[name]) == pass_index:
+			state["cluster_pass"] = name
+	state["cluster_guards"] = not bool(config.get_value("gpu", "no_cluster_guards", false))
+	return state
+
+func isolation_summary() -> String:
+	return "depth_prepass=%s pipelines=%s subgroups=%s refresh=%s cluster_pass=%s cluster_guards=%s" % [
+		"on" if iso_depth_prepass else "off", iso_pipeline_mode,
+		_boot_text("on" if iso_subgroups_active else "off", "on" if iso_subgroups else "off"),
+		iso_refresh,
+		_boot_text(iso_cluster_pass_active, iso_cluster_pass),
+		_boot_text("on" if iso_cluster_guards_active else "off", "on" if iso_cluster_guards else "off")]
+
+func _boot_text(active: String, wanted: String) -> String:
+	return active if active == wanted else "%s (%s after restart)" % [active, wanted]
 
 func set_option(key: String, value: Variant, save: bool = true) -> void:
 	Diag.event("gfx", "%s = %s" % [key, str(value)])

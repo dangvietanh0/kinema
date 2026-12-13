@@ -23,7 +23,7 @@ extends Node
 ## become the reason the app breaks.
 
 const SCHEMA := 1
-const APP_VERSION := "0.2.4"
+const APP_VERSION := "0.2.7"
 const ROOT := "user://diagnostics"
 const SESSION_ROOT := "user://diagnostics/sessions"
 const REPORT_ROOT := "user://diagnostics/reports"
@@ -949,14 +949,30 @@ func export_report(session_count: int = 5) -> Dictionary:
 ## app.log (render profile, lights, watchdog, Vulkan device-lost breadcrumbs,
 ## device fault report) and of its post-mortem logcat (driver fences, fatal
 ## signal). Empty when the session has none.
-func gpu_crash_lines(path: String, pid: int = 0, limit: int = 120) -> PackedStringArray:
+const GPU_TIMING_LINES := 24
+
+
+func gpu_crash_lines(path: String, pid: int = 0, limit: int = 160) -> PackedStringArray:
 	var out := PackedStringArray()
 	var markers := ["breadcrumb", "Prodot: sent but not reached", "VK_EXT_device_fault", "device was lost",
-		"Prodot render [", "Prodot lights [", "| main loop", "first frame after"]
+		"Prodot render [", "Prodot lights [", "| main loop", "first frame after", "Prodot GPU "]
 	var log_text := FileAccess.get_file_as_string(path.path_join("app.log")) if FileAccess.file_exists(path.path_join("app.log")) else ""
 	var keep_continuation := 0
 	var has_crash_marker := false
-	for line in log_text.split("\n", false):
+	var lines := log_text.split("\n", false)
+	# Per-pass GPU timing (engine patch 0009) writes a line every few seconds:
+	# only the last GPU_TIMING_LINES of them, the ones before the crash, matter.
+	var timing_total := 0
+	for line in lines:
+		if line.contains("Prodot GPU "):
+			timing_total += 1
+	var timing_seen := 0
+	for line in lines:
+		if line.contains("Prodot GPU "):
+			timing_seen += 1
+			if timing_seen <= timing_total - GPU_TIMING_LINES:
+				keep_continuation = 0
+				continue
 		if line.begins_with(" "):
 			if keep_continuation > 0:
 				keep_continuation -= 1
@@ -968,7 +984,7 @@ func gpu_crash_lines(path: String, pid: int = 0, limit: int = 120) -> PackedStri
 				out.append(line.replace("ERROR: ERROR: ", "").replace("ERROR: ", ""))
 				if line.contains("VK_EXT_device_fault"):
 					keep_continuation = 3
-				if marker in ["breadcrumb", "VK_EXT_device_fault", "device was lost"]:
+				if line.contains("Last known breadcrumb") or line.contains("VK_EXT_device_fault") or line.contains("device was lost"):
 					has_crash_marker = true
 				break
 	var logcat := path.path_join("postmortem").path_join("logcat.txt")

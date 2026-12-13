@@ -65,6 +65,8 @@ func _ready() -> void:
 	await _test_look_through()
 	await _test_joystick()
 	await _test_capture()
+	await _test_refresh_policy()
+	await _test_isolation_scene()
 	_finish()
 
 
@@ -75,6 +77,89 @@ func _finish() -> void:
 		for failure in _failures:
 			printerr("  - " + failure)
 	get_tree().quit(0 if _failures.is_empty() else 1)
+
+
+# -------------------------------------------------------------------------
+# Forward+ isolation (0.2.7)
+# -------------------------------------------------------------------------
+
+func _test_refresh_policy() -> void:
+	print("OBJECT VISUALS STEP: live render refresh policy")
+	var previous: String = Gfx.iso_refresh
+	_view.set_render_mode(false)
+	await get_tree().process_frame
+
+	Gfx.iso_refresh = "once"
+	_check(_view.live_refresh_policy() == "once", "the editor reads the refresh policy from Gfx")
+	_view._pipeline_settling = false
+	_view.set_render_mode(true)
+	_check(not _view._pipeline_settling, "refresh=once: entering live render does not start a settle window")
+	_view._pipeline_seen = -1
+	_view._watch_pipeline_compiles(0.016)
+	_check(not _view._pipeline_settling, "refresh=once: new pipeline compilations do not restart the settle")
+	_check(_view._viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS,
+		"refresh=once: live render is not redrawn every frame")
+	_view.set_render_mode(false)
+
+	Gfx.iso_refresh = "continuous"
+	_view.set_render_mode(true)
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+		"refresh=continuous: live render redraws every frame")
+	_view._viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_view._watch_pipeline_compiles(0.016)
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+		"refresh=continuous: the per-frame watcher puts back continuous redraw")
+	Gfx.iso_refresh = "settle"
+	_view._watch_pipeline_compiles(0.016)
+	_check(_view._viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS,
+		"leaving refresh=continuous hands the viewport back to on-demand redraw")
+	_view.set_render_mode(false)
+
+	_view._pipeline_settling = false
+	_view.set_render_mode(true)
+	_check(_view._pipeline_settling, "refresh=settle (default): entering live render starts the settle window")
+	_view.set_render_mode(false)
+	Gfx.iso_refresh = previous
+	await get_tree().process_frame
+
+
+func _test_isolation_scene() -> void:
+	print("OBJECT VISUALS STEP: Forward+ isolation test scene")
+	var script = load("res://src/ui/gpu_isolation_test.gd")
+	var test: CanvasLayer = script.new()
+	test.duration = 0.4
+	test.editor_view = _view
+	var results := []
+	test.finished.connect(func(reason: String) -> void: results.append(reason))
+	get_tree().root.add_child(test)
+	await get_tree().process_frame
+	_check(_view.external_pause, "the editor view is paused while the test scene owns the GPU")
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"the editor's own viewport stops rendering during the test")
+	_view._repaint()
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"an editor repaint does not wake the paused viewport")
+	_check(Gfx.render_session == "isolation test", "the test scene is recorded as the GPU work in progress")
+	_check(test._viewport != null and test._viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+		"the test scene renders every frame")
+	_check(test._spot != null and test._spot.shadow_enabled, "the test scene has a shadowed spot light")
+	test.set_spot_shadow(false)
+	_check(not test._spot.shadow_enabled, "the spot shadow can be turned off while the test runs")
+	test.set_effects(false)
+	_check(not test._env.ssao_enabled and not test._env.sdfgi_enabled and not test._env.ssr_enabled,
+		"effects off leaves a plain Forward+ environment")
+	test.set_effects(true)
+	var waited := 0
+	while results.is_empty() and waited < 240:
+		await get_tree().process_frame
+		waited += 1
+	_check(results == ["completed"], "the test scene stops by itself after its duration (%s)" % str(results))
+	_check(not is_instance_valid(test) or test.is_queued_for_deletion(), "the test scene frees itself")
+	await get_tree().process_frame
+	_check(not _view.external_pause, "the editor view resumes after the test")
+	_check(_view._viewport.render_target_update_mode != SubViewport.UPDATE_DISABLED,
+		"the editor's viewport renders again after the test")
+	_check(Gfx.render_session != "isolation test", "the GPU work marker is cleared after the test")
 
 
 # -------------------------------------------------------------------------

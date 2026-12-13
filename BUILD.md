@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.2.4` (code `11`) |
+| Version | `0.2.7` (code `14`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.2.4-arm64-debug`.
+Artifact name: `Prodot-Studio-0.2.7-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.2.4-arm64-debug.apk
-Prodot-Studio-0.2.4-arm64-debug.apk.sha256
+Prodot-Studio-0.2.7-arm64-debug.apk
+Prodot-Studio-0.2.7-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -180,6 +180,54 @@ validation layer (including GPU-assisted validation):
     frame, turns on accurate breadcrumbs (a full barrier before each list).
     The app sets it from *Settings → Graphics → GPU crash diagnostics*.
   - Only debug builds (the APK is a debug build) record breadcrumbs.
+- `0009`: per-pass GPU timing in the log.
+  - The project setting `debug/prodot/gpu_pass_timing`, read every frame,
+    turns on Godot's GPU timestamps. The app sets it from the same *GPU
+    crash diagnostics* toggle.
+  - The first three frames, then slow frames (150 ms or more, at most about
+    one a second), are logged as `Prodot GPU frame N: T ms;` with the twelve
+    slowest passes. Pass names are prefixed with their viewport (`vp0:`).
+  - Every 5 s, `Prodot GPU 5s:` gives the frame count, the average and
+    maximum frame time, and the eight passes with the highest average.
+  - `report.txt` keeps the last 24 of these lines in the GPU / crash
+    section.
+- `0010`: fixes a use-after-free in Godot's `_err_print_error_asap`, which
+  prints the device-lost breadcrumbs. The function kept a pointer into a
+  temporary UTF-8 copy of the message. After the first logger had run, later
+  loggers (the app's diagnostics log) and error handlers could read freed
+  memory, which showed up as garbled or missing breadcrumb lines.
+- `0011`: bounds the SDFGI ray marches.
+  - The specular reflection march in `gi.glsl` (surfaces with roughness
+    below 0.2) was a `while (true)` loop that ended only on distance or
+    opacity. A NaN ray position never ends it; on the Pixel 9 the GI compute
+    dispatch then held every shader core until the Mali driver killed the
+    context (`RESOURCE_EVICTION_TIMEOUT`, then device lost). It now stops
+    after 2048 iterations or on a NaN/Inf position.
+  - `process_gi` tested `normal.length() > 0.5`, which in GLSL is the
+    component count (always 3); it now uses `length(normal)`, so a NaN normal
+    is skipped.
+  - The probe ray march in `sdfgi_integrate.glsl` is capped at 1024 steps.
+  - A desktop check with a glossy floor gave pixel-identical images before
+    and after (apart from the GPU particles, which differ between any two
+    runs).
+- `0012`: Forward+ isolation switches (diagnostic, default = stock).
+  - `debug/prodot/pipeline_mode`, read every frame: `-1` follows Godot's own
+    setting, `0` waits for specialized pipelines, `1` uses Godot's default,
+    `2` draws with the ubershader only.
+  - `user://prodot_boot.cfg` `[gpu] no_subgroups=true`, read when the
+    renderer starts, compiles the Forward+ scene shader without the subgroup
+    operations in its clustered light, decal and probe loops.
+  - The app sets both from *Settings → Diagnostics → Forward+ isolation*.
+- `0013`: light cluster bounds checks and cluster pass modes.
+  - `cluster_render.glsl`, `cluster_store.glsl` and the Forward+ scene shader
+    check every cluster-buffer index against the grid and the buffer length.
+    Writes and reads outside the buffers are skipped.
+  - `user://prodot_boot.cfg` `[gpu] cluster_pass`, read when the renderer
+    starts: `0` = Godot's pass (4x MSAA, no attachments), `1` = single
+    sample, no attachments, `2` = single sample with a real colour target.
+    `no_cluster_guards=true` removes the bounds checks.
+  - On desktop (lavapipe), all modes give pixel-identical images with a spot
+    and an omni light, and the Vulkan validation layer reports no errors.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -223,8 +271,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=11 \
-  -Pexport_version_name=0.2.4 \
+  -Pexport_version_code=14 \
+  -Pexport_version_name=0.2.7 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -269,7 +317,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='11' versionName='0.2.4'
+package: name='studio.prodot.app' versionCode='14' versionName='0.2.7'
 ```
 
 Install on a connected arm64 device:

@@ -1,0 +1,17 @@
+diff --git a/core/error/error_macros.cpp b/core/error/error_macros.cpp
+index 9862851..dbe8265 100644
+--- a/core/error/error_macros.cpp
++++ b/core/error/error_macros.cpp
+@@ -147,7 +147,11 @@ void _err_print_error(const char *p_function, const char *p_file, int p_line, co
+ // but we don't want to make it noisy by printing lots of file & line info (because it's already
+ // been printing by a preceding _err_print_error).
+ void _err_print_error_asap(const String &p_error, ErrorHandlerType p_type) {
+-	const char *err_details = p_error.utf8().get_data();
++	// Prodot: keep the UTF-8 copy alive. A pointer into the temporary
++	// p_error.utf8() dangled, so the device-lost breadcrumb lines reached the
++	// loggers and error handlers as freed memory.
++	const CharString err_details_utf8 = p_error.utf8();
++	const char *err_details = err_details_utf8.get_data();
+ 
+ 	if (!CoreGlobals::print_ready) {
+ 		_err_print_fallback(nullptr, nullptr, 0, err_details, p_type, false);

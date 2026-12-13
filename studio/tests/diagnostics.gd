@@ -216,6 +216,21 @@ func _test_classification() -> void:
 	_check(not gpu_joined.contains("unrelated line"), "GPU crash lines leave ordinary output out")
 	_check(Diag.gpu_crash_lines(Diag.SESSION_ROOT.path_join(FAKE_PREFIX + "02-p1"), 999999).is_empty(), "a crash without GPU markers has no GPU section")
 	_check(Diag.report_text().contains("== GPU / crash details of %s (crash) ==" % (FAKE_PREFIX + "06-p1")), "report.txt has a GPU crash section for the crashed session")
+	var quiet_log := "10:00:01.000 +1.000 [main] I stdout  | Prodot: accurate GPU breadcrumbs on\n" \
+		+ "10:00:02.000 +2.000 [main] I stdout  | Prodot: GPU pass timing on\n" \
+		+ "10:00:03.000 +3.000 [main] I stdout  | Prodot GPU frame 2: 9.9 ms; vp0:Render CanvasItems=9.47\n"
+	var quiet_path := _fake_session(FAKE_PREFIX + "07-p1", {"session.json": base_session, "state.json": running.merged({"app": "background"}, true), "app.log": quiet_log})
+	_check(Diag.gpu_crash_lines(quiet_path, 999999).is_empty(), "GPU diagnostics being on is not a GPU crash")
+	var timing_log := ""
+	for i in Diag.GPU_TIMING_LINES + 10:
+		timing_log += "10:01:%02d.000 +%d.000 [main] I stdout  | Prodot GPU frame %d: 180.0 ms; vp0:Render Opaque Pass=90.00\n" % [i % 60, i, 1000 + i]
+	timing_log += gpu_log
+	var timing_path := _fake_session(FAKE_PREFIX + "08-p1", {"session.json": base_session, "state.json": running, "app.log": timing_log})
+	var timing_joined := "\n".join(Diag.gpu_crash_lines(timing_path, 999999))
+	_check(timing_joined.contains("Prodot GPU frame %d:" % (1000 + Diag.GPU_TIMING_LINES + 9)), "GPU crash lines keep the last GPU timing line")
+	_check(timing_joined.contains("Prodot GPU frame 1010:") and not timing_joined.contains("Prodot GPU frame 1009:"),
+		"GPU crash lines keep only the last %d GPU timing lines" % Diag.GPU_TIMING_LINES)
+	_check(timing_joined.contains("Last known breadcrumb: #42"), "GPU timing lines do not push the breadcrumbs out")
 	var listed := Diag.list_sessions()
 	_check(not listed.is_empty() and bool(listed[0].get("current", false)), "the running session is listed first")
 	_check(str(listed[0].get("outcome", "")) == "running", "the running session is reported as running")
