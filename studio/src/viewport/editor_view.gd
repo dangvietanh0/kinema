@@ -806,6 +806,8 @@ func set_render_mode(enabled: bool) -> void:
 	_apply_viewport_size()
 	if enabled and Gfx != null:
 		print(Gfx.describe_profile("live render", _viewport))
+		if doc != null:
+			print(doc.describe_lights())
 	if enabled:
 		_start_pipeline_settle()
 	if _viewport != null:

@@ -12,7 +12,7 @@ signal orientation_requested(value: String)
 signal risk_change_requested(enabled: bool)
 signal open_import_requested
 
-const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "about"]
+const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "diagnostics", "about"]
 const RenderExport = preload("res://src/core/render_export.gd")
 const LABELS := {
 	"general": "General",
@@ -24,6 +24,7 @@ const LABELS := {
 	"import": "Import",
 	"media": "Media",
 	"rig": "Rig",
+	"diagnostics": "Diagnostics",
 	"about": "About",
 }
 const ICONS := {
@@ -36,10 +37,18 @@ const ICONS := {
 	"import": "upload",
 	"media": "video",
 	"rig": "bone",
+	"diagnostics": "scan",
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.2.1"
+const APP_VERSION := "0.2.3"
+const DiagUi = preload("res://src/ui/diag_ui.gd")
+const LOG_FILTERS := [
+	{"label": "All", "value": "D"},
+	{"label": "Events", "value": "N"},
+	{"label": "Warnings", "value": "W"},
+	{"label": "Errors", "value": "E"},
+]
 const ScaleSliderScript = preload("res://src/ui/components/scale_slider.gd")
 
 # Graphics risk copy. The panel emits the request; the editor owns the
@@ -298,6 +307,7 @@ func _build_category(parent: Control, category: String) -> void:
 		"import": _import(parent)
 		"media": _media(parent)
 		"rig": _rig(parent)
+		"diagnostics": _diagnostics(parent)
 		"about": _about(parent)
 
 
@@ -312,6 +322,7 @@ func _subtitle_for(category: String) -> String:
 		"import": return "glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ."
 		"media": return "Video reference proxies. MP4 needs the Android encoder."
 		"rig": return "Skeleton overlay, bone handles and rig display."
+		"diagnostics": return "Crash-safe logs, session history and shareable reports."
 		"about": return "Build information and open-source licenses."
 	return ""
 
@@ -830,6 +841,9 @@ func _graphics(parent: Control) -> void:
 	_toggle_row(parent, "Half-resolution SSAO", "Halve SSAO pass cost on mobile Vulkan", Gfx.ssao_half_res, func(value: bool) -> void:
 		Gfx.set_option("ssao_half_res", value)
 	)
+	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs in crash logs: names the render pass and shader that hung (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
+		Gfx.set_option("gpu_diagnostics", value)
+	)
 	_toggle_row(parent, "16-bit shadow atlas", "Cut directional shadow atlas bandwidth in half", Gfx.shadow_16bit, func(value: bool) -> void:
 		Gfx.set_option("shadow_16bit", value)
 	)
@@ -1195,6 +1209,112 @@ func _rig(parent: Control) -> void:
 	var note := Kit.label("The rig tab always stays available. With no rig in the project it shows an empty state instead of placeholder bones.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(note)
+
+
+# -------------------------------------------------------------------------
+# Diagnostics
+# -------------------------------------------------------------------------
+
+var _log_filter := "N"
+var _log_view: Label = null
+
+
+func _diagnostics(parent: Control) -> void:
+	var stats: Dictionary = Diag.stats()
+	var counts: Dictionary = stats.get("counts", {})
+	parent.add_child(Kit.section_label("This session"))
+	_info_line(parent, "Session", Diag.session_id if Diag.enabled else "not recording")
+	var errors := int(counts.get("E", 0)) + int(counts.get("F", 0))
+	var warnings := int(counts.get("W", 0))
+	var stalls := int(counts.get("S", 0))
+	_info_line(parent, "Problems", "%d error%s · %d warning%s · %d stall%s" % [errors, "" if errors == 1 else "s", warnings, "" if warnings == 1 else "s", stalls, "" if stalls == 1 else "s"])
+	_info_line(parent, "Log", "%.1f KB%s" % [int(stats.get("bytes", 0)) / 1024.0, (" · %d info lines skipped (size cap)" % int(stats.get("dropped", 0))) if int(stats.get("dropped", 0)) > 0 else ""])
+	_info_line(parent, "Watchdog", "logs a stall after %.0f s without a frame" % (Diag.stall_msec / 1000.0))
+	_info_line(parent, "System records", "exit reasons, tombstones and logcat" if Diag.android_available() else "Android only")
+	_info_line(parent, "Folder", ProjectSettings.globalize_path(Diag.session_path) if Diag.session_path != "" else "-")
+
+	parent.add_child(Kit.vsep())
+	parent.add_child(Kit.section_label("Previous session"))
+	var previous_text := Kit.label(Diag.previous_summary().substr(0, 1).to_upper() + Diag.previous_summary().substr(1) + ".", Kit.TYPE_BODY, Kit.DANGER if Diag.previous_unclean() else Kit.TEXT)
+	previous_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(previous_text)
+	if Diag.previous_unclean():
+		parent.add_child(DiagUi.crash_notice_body(Diag.previous))
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	parent.add_child(actions)
+	var export_button := Kit.text_button("Export report", "download", true, true)
+	export_button.pressed.connect(func() -> void:
+		DiagUi.export_with_feedback(editor.get("_overlay") if editor != null else null)
+	)
+	actions.add_child(export_button)
+	var copy_button := Kit.text_button("Copy summary", "copy", false, true)
+	copy_button.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(Diag.report_text())
+		if editor != null and editor.get("_overlay") != null:
+			editor.get("_overlay").toast("Diagnostics summary copied", "check", Kit.SUCCESS)
+	)
+	actions.add_child(copy_button)
+	var clear_button := Kit.text_button("Clear history", "trash-2", false, true)
+	clear_button.pressed.connect(func() -> void:
+		var overlay: Variant = editor.get("_overlay") if editor != null else null
+		if overlay == null:
+			return
+		overlay.confirm("Clear diagnostics history?", "Logs of earlier sessions and saved reports are deleted. This session keeps recording.", "Clear", func() -> void:
+			var removed := Diag.clear_sessions()
+			overlay.call_deferred("toast", "Removed %d sessions" % removed, "check", Kit.SUCCESS)
+			_rebuild()
+		)
+	)
+	actions.add_child(clear_button)
+	_toggle_row(parent, "GPU crash diagnostics", "Exact GPU breadcrumbs in crash logs: names the render pass and shader that hung (slower)", Gfx.gpu_diagnostics, func(value: bool) -> void:
+		Gfx.set_option("gpu_diagnostics", value)
+	)
+
+	parent.add_child(Kit.vsep())
+	parent.add_child(Kit.section_label("History"))
+	var sessions := Diag.list_sessions()
+	for info in sessions.slice(0, 12):
+		var outcome := str(info.get("outcome", ""))
+		var line := "%s  %-10s v%s  %4.0f s" % [str(info.get("id", "")).substr(0, 15), outcome, str(info.get("version", "")), float(info.get("uptime_sec", 0.0))]
+		var tone := Kit.TEXT
+		if outcome in ["crash", "hang", "startup"]:
+			tone = Kit.DANGER
+		elif outcome in ["background", "running"]:
+			tone = Kit.TEXT_MUTED
+		parent.add_child(Kit.mono_label(line, Kit.TYPE_MONO, tone))
+
+	parent.add_child(Kit.vsep())
+	parent.add_child(Kit.section_label("Live log"))
+	_choice_row(parent, "Show", "minimum level", LOG_FILTERS, _log_filter, func(value: Variant) -> void:
+		_log_filter = str(value)
+		_refresh_log_view()
+	)
+	var refresh := Kit.text_button("Refresh", "restart", false, true)
+	refresh.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	refresh.pressed.connect(_refresh_log_view)
+	parent.add_child(refresh)
+	_log_view = Kit.mono_label("", Kit.TYPE_MONO, Kit.TEXT_MUTED)
+	_log_view.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	_log_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(_log_view)
+	_refresh_log_view()
+
+
+func _refresh_log_view() -> void:
+	if _log_view == null or not is_instance_valid(_log_view):
+		return
+	var lines: PackedStringArray = []
+	for entry in Diag.recent_lines(_log_filter, 150):
+		lines.append(str(entry.get("line", "")).substr(0, 600))
+	lines.reverse()
+	_log_view.text = "\n".join(lines) if not lines.is_empty() else "Nothing at this level yet."
+
+
+## Text of the live log as shown (newest first), for tests.
+func log_view_text() -> String:
+	return _log_view.text if _log_view != null and is_instance_valid(_log_view) else ""
 
 
 # -------------------------------------------------------------------------

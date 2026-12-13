@@ -213,6 +213,7 @@ func delete_project(id: String) -> bool:
 # -------------------------------------------------------------------------
 
 func import_model(uri: String, project_dir: String, fallback_name: String = "Model") -> Dictionary:
+	Diag.event("import", "model", {"uri": uri.get_file().substr(0, 80)})
 	if uri == "" or project_dir == "":
 		return {"ok": false, "error": "No destination project is open."}
 	var source := FileAccess.open(uri, FileAccess.READ)

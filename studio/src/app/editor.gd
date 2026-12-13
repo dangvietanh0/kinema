@@ -4747,6 +4747,9 @@ func _run_media_export(options: Dictionary) -> void:
 		return
 	_media_busy = true
 	_media_cancel = false
+	var export_started := Time.get_ticks_msec()
+	Diag.event("export", "start", {"format": str(options.get("format", "")), "width": options.get("width", 0), "height": options.get("height", 0), "fps": options.get("fps", 0)})
+	Diag.set_context("action", "export " + str(options.get("format", "")))
 	match str(options.get("format", "png")):
 		"png", "png_sequence":
 			await _export_png_sequence(options)
@@ -4759,11 +4762,14 @@ func _run_media_export(options: Dictionary) -> void:
 		_:
 			_export_failed("Unsupported export format: %s" % str(options.get("format", "")))
 	_media_busy = false
+	Diag.set_context("action", "")
+	Diag.event("export", "finished in %.1f s%s" % [(Time.get_ticks_msec() - export_started) / 1000.0, " (cancelled)" if _media_cancel else ""])
 
 func _export_failed(message: String) -> void:
 	var reason := message.strip_edges()
 	if reason == "":
 		reason = "Export failed due to an unexpected error."
+	Diag.warn("export", "failed: " + reason)
 	if _media_export != null:
 		_media_export.set_progress("error")
 		# Errors are a status, not a result row: a result renders as

@@ -299,6 +299,7 @@ func show_sheet(title: String, subtitle: String = "", body: Control = null,
 	# new surface and look like part of it.
 	clear_toast()
 	close_modal(true)
+	Diag.note("ui", "sheet: " + title)
 	_modal_serial += 1
 	var serial := _modal_serial
 	_options = options.duplicate(true)

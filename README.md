@@ -4,7 +4,7 @@
 
 The 3D viewport stays front and center while workspaces, tools, and drawers adapt across phone, tablet, and desktop layouts (`compact`, `studio`, `desktop`). All projects stay local on-device, and exports publish directly into shared Android storage (`Prodot Studio/rendered`) via `MediaStore`.
 
-> **Status: 0.2.1** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
+> **Status: 0.2.3** (`studio.prodot.app`, `arm64-v8a` debug APK built via GitHub Actions).
 > See **[CHANGELOG.md](CHANGELOG.md)** for the Forward+ work on Mali (0.1.6–0.2.0): Godot 4.7.2 engine patches applied in CI (VoxelGI sampler, SSAO storage format, bounds-checked buffer access on Android, Forward+ GPU breadcrumbs, no single-frame ubershader renders), a leaner Android Forward+ profile, a guard that turns high-end effects off after a render that crashed, and imports that recognise files by content (Android picker addresses carry no extension).
 
 ---
@@ -26,6 +26,24 @@ The 3D viewport stays front and center while workspaces, tools, and drawers adap
 - **Rendering & export** — PNG stills, PNG frame sequence ZIPs (`zip_directory_ex`), GIFs (`gif_encoder.gd`), Camera track JSON (`camera_export.gd`), 3D export (`GLB`, `glTF`, `TSCN` via `glb_export.gd` with `ProdotScene` root), and **Android H.264 + AAC MP4** (`ProdotVideoEncoder.java` with `SemiPlanar`/`Planar`/`YUV420Flexible` codec support and multi-stage fallback) with multi-track audio decoding/mixing (`WAV`/`MP3`/`OGG`) and render optimization presets (`Fast`, `Balanced`, `Full`, persistent `SubViewport` probe reuse).
 
 ---
+
+### Diagnostics
+
+- Every launch records a crash-safe session in `user://diagnostics/sessions/`:
+  - `app.log` holds every print, warning and error from any thread, flushed
+    line by line;
+  - `state.json` is a heartbeat with the context, frame and memory data and
+    the recent events;
+  - `exit.json` marks a clean exit.
+- A watchdog thread logs a `STALL` when the main loop stops for 4 s, which
+  is what a GPU hang does on Android.
+- On the next launch, a session that did not exit cleanly is classified as
+  crash, hang, startup or background. On Android its post-mortem is
+  attached from `ProdotDiagnostics.java`: the system exit reason, the decoded
+  tombstone or ANR traces, and the app's logcat.
+- **Settings → Diagnostics** shows the history and a live log, and exports
+  a report ZIP to `Documents/Prodot Studio/diagnostics`. A notice offers the
+  export after a crash.
 
 ## Interface & Controls
 
@@ -96,7 +114,7 @@ See **[BUILD.md](BUILD.md)** for full Android APK build instructions (GitHub Act
 Quick reference:
 - **Launcher label:** `ProdotST`
 - **Package:** `studio.prodot.app`
-- **Version:** `0.2.1` (versionCode `8`)
+- **Version:** `0.2.3` (versionCode `10`)
 - **ABI:** `arm64-v8a`
 - **Android SDK:** min `24` / target & compile `36`
 - **Renderer:** Forward+ / Vulkan (Mobile renderer default on Android, OpenGL 3 fallback)

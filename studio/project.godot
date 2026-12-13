@@ -20,11 +20,18 @@ config/quit_on_go_back=false
 
 [autoload]
 
+Diag="*res://src/core/diag.gd"
 Kit="*res://src/ui/kit.gd"
 Store="*res://src/core/project_store.gd"
 Prefs="*res://src/core/prefs.gd"
 Gfx="*res://src/core/gfx.gd"
 Perf="*res://src/core/perf.gd"
+
+[debug]
+
+file_logging/enable_file_logging=true
+file_logging/max_log_files=6
+settings/gdscript/always_track_call_stacks=true
 
 [display]
 

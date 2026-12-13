@@ -1,5 +1,127 @@
 # Changelog
 
+## 0.2.3 (versionCode 10)
+
+### Crash-safe diagnostics
+
+A logging and debugging system that keeps working when the app dies without
+warning (native abort, GPU device lost, GPU hang, OS kill). It needs no PC,
+adb or root.
+
+- **Per-launch session folder**, `user://diagnostics/sessions/<time>-p<pid>/`:
+  - `app.log` gets every engine print, `printerr`, warning, error and shader
+    error, from any thread. Each line is flushed at once, so the last lines
+    before an abort are on disk. Errors carry the GDScript backtrace;
+    call-stack tracking is now on in release builds too.
+  - `session.json`: app and engine version, device, renderer and adapter,
+    and the effective graphics profile.
+  - `state.json`: a heartbeat every 2 s, written atomically. It holds the
+    context (screen, project, GPU work such as live render or export,
+    running action), FPS and frame time, draw calls, VRAM, RSS, the last 40
+    events and the latest errors.
+  - `exit.json`: written only on a clean exit.
+- **Event trail**: project new/open/close, every undoable edit, every
+  sheet/modal opened, Graphics option changes, preference changes, GPU work
+  begin/end, export start/finish/failure, model imports, renderer restarts,
+  app background/foreground and memory warnings.
+- **Stall watchdog**: a separate thread logs `STALL` with the context and
+  the last events when the main loop stops for 4 s, and again at 15 s. On
+  Android a GPU hang blocks the render thread, which is the main loop, so a
+  hang now leaves a timestamped line saying what was running. Recovery is
+  logged with the stall length; frames longer than 1.5 s are logged as
+  hitches.
+- **Next-launch post-mortem**: a session without `exit.json` is classified
+  as `crash`, `hang` (the last heartbeat was a stall), `startup` (it died
+  before the first heartbeat) or `background` (most likely closed by the OS
+  or the user). On Android the new `ProdotDiagnostics.java` bridge adds:
+  - `ApplicationExitInfo` for the dead pid (reason such as `CRASH_NATIVE`,
+    `SIGNALED`, `LOW_MEMORY` or `ANR`, plus status, PSS and RSS);
+  - the native-crash tombstone, saved raw and decoded to text (signal,
+    abort message, crashing-thread backtrace with BuildIds, other threads,
+    the process's last log lines);
+  - ANR traces;
+  - the app's own logcat (main, system and crash buffers), dumped off the
+    main thread;
+  - device info: SoC, RAM, Vulkan feature levels, thermal status and
+    headroom, battery temperature. The thermal and memory state is also
+    sampled every 10 s in the heartbeat.
+- **Crash notice**: after a foreground crash or hang, the home screen says
+  that the last session stopped unexpectedly and what was running. It
+  offers **Export report**.
+- **Settings → Diagnostics**: the running session, error, warning and stall
+  counts, the previous session's outcome, a 12-session history, a live log
+  with a level filter (All, Events, Warnings, Errors), and Export report /
+  Copy summary / Clear history. The GPU crash diagnostics toggle is here
+  too.
+- **Report ZIP**: `report.txt` (build, profile, session history with
+  outcomes, Android exit reasons, last lines, problems and events), the 5
+  newest sessions with their post-mortems, the engine logs, a fresh logcat
+  and device snapshot, and `graphics.json` / `settings.json`. On Android it
+  is copied to `Documents/Prodot Studio/diagnostics`; on desktop the path is
+  copied to the clipboard.
+- **Safeguards**:
+  - Consecutive identical lines collapse into a repeat count.
+  - A warning or error repeated more than 200 times is counted, not
+    written.
+  - Info lines stop at 6 MB per session, warnings and errors at 12 MB.
+  - Errors keep their own trail, so a warning flood cannot push them out of
+    the report.
+  - 12 sessions are kept. Diagnostics never throws, and re-entrant logging
+    is dropped instead of recursing.
+- Engine file logging (`user://logs/godot.log`) is now on for every
+  platform as a second channel, and it also covers the lines printed before
+  any script runs.
+
+### Fixes
+
+- The outliner's "no drop target" constant contained a NUL character, so
+  every launch printed three `Unicode parsing error` lines.
+
+## 0.2.2 (versionCode 9)
+
+### Investigation: spot light crash in Forward+ live render (diagnostic build)
+
+0.2.1 did not fix the crash. The new log (SDFGI, 0.2.1) shows what really
+happens and why the earlier fixes missed:
+
+- The Mali kernel driver reports `Iterator PROGRESS_TIMER timeout ...
+  forward progress timeout (2621440000 cycles)`. A GPU job ran for about
+  2.6 billion cycles without finishing: a shader that never ends or runs
+  extremely long. Then Vulkan reports the device lost. It is not a memory
+  fault and not a lack of RAM.
+- GI is ruled out. In 0.2.0/0.2.1 the spot light is `BAKE_DISABLED`, and the
+  engine only feeds `BAKE_DYNAMIC` lights to SDFGI. The SDFGI crash happened
+  with the spot light already outside GI.
+- The breadcrumbs that 0.2.0 and 0.2.1 relied on cannot name the hung pass.
+  - Godot only writes them at the start of draw lists, never for compute.
+  - Mali runs compute and graphics side by side, so later breadcrumbs are
+    written while an earlier job is still running.
+  - The 0.2.1 log never even shows the new light-cluster breadcrumb.
+  - "Hung before the first shadow pass" was therefore a misreading.
+
+This build adds exact GPU crash diagnostics instead of another guess.
+
+- Engine patch `0008`:
+  - Every compute list and every draw list now leaves a breadcrumb that
+    reads like
+    `COMPUTE @ SDFGI Update Dynamic Light [SdfgiDirectLightShaderRD:1]` or
+    `OPAQUE_PASS|1 @ Render Opaque Pass [SceneForwardClusteredShaderRD:18]`:
+    the original marker, the render pass label and the shaders bound in the
+    list.
+  - The device-lost log prints the last 24 lists the GPU reached and the
+    lists that were sent but never reached.
+  - Accurate breadcrumbs (a full GPU barrier before each list) can be turned
+    on at run time, without a command-line flag. With them on, the last
+    reached list is the one that hung.
+- **Settings → Graphics → GPU crash diagnostics** (on by default) turns
+  accurate breadcrumbs on. It costs some GPU speed; turn it off for normal
+  use.
+- When live render starts, the log now lists every scene light: type, shadow,
+  GI bake mode, energy, size, range and spot angle/attenuation.
+- If the crash no longer happens with diagnostics on, that is a result too.
+  The barriers stop compute and graphics from overlapping, so the hang would
+  depend on two jobs running at the same time.
+
 ## 0.2.1 (versionCode 8)
 
 ### Fixed (second attempt): crash with a spot light in a live Forward+ render

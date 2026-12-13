@@ -1,0 +1,392 @@
+diff --git a/core/config/engine.h b/core/config/engine.h
+--- a/core/config/engine.h
++++ b/core/config/engine.h
+@@ -214,6 +214,8 @@
+ 	bool is_extra_gpu_memory_tracking_enabled() const;
+ #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+ 	bool is_accurate_breadcrumbs_enabled() const;
++	// Prodot: lets the renderer turn accurate breadcrumbs on at run time.
++	void set_accurate_breadcrumbs(bool p_enabled) { accurate_breadcrumbs = p_enabled; }
+ #endif
+ 	int32_t get_gpu_index() const;
+ 
+diff --git a/servers/rendering/rendering_device_commons.h b/servers/rendering/rendering_device_commons.h
+--- a/servers/rendering/rendering_device_commons.h
++++ b/servers/rendering/rendering_device_commons.h
+@@ -74,6 +74,14 @@
+ public:
+ 	static const bool command_pool_reset_enabled = true;
+ 
++	// Prodot GPU crash diagnostics: a breadcrumb with this phase carries, in
++	// its low 16 bits, an index into a table of readable texts (pass label,
++	// original breadcrumb and the shaders the list bound).
++	static constexpr uint32_t PRODOT_LABEL_PHASE = 13u << 16u;
++	static uint32_t prodot_breadcrumb_label(const String &p_text);
++	static String prodot_breadcrumb_text(uint32_t p_breadcrumb);
++	static String prodot_breadcrumb_phase_name(uint32_t p_breadcrumb);
++
+ 	/*****************/
+ 	/**** GENERIC ****/
+ 	/*****************/
+diff --git a/servers/rendering/rendering_device_commons.cpp b/servers/rendering/rendering_device_commons.cpp
+--- a/servers/rendering/rendering_device_commons.cpp
++++ b/servers/rendering/rendering_device_commons.cpp
+@@ -30,6 +30,68 @@
+ 
+ #include "rendering_device_commons.h"
+ 
++#include "core/os/mutex.h"
++#include "core/templates/hash_map.h"
++
++static Mutex prodot_breadcrumb_mutex;
++static LocalVector<String> prodot_breadcrumb_texts;
++static HashMap<String, uint32_t> prodot_breadcrumb_ids;
++
++uint32_t RenderingDeviceCommons::prodot_breadcrumb_label(const String &p_text) {
++	MutexLock lock(prodot_breadcrumb_mutex);
++	HashMap<String, uint32_t>::Iterator it = prodot_breadcrumb_ids.find(p_text);
++	if (it) {
++		return PRODOT_LABEL_PHASE | it->value;
++	}
++	if (prodot_breadcrumb_texts.size() >= 0xFFFFu) {
++		return PRODOT_LABEL_PHASE | 0xFFFFu;
++	}
++	uint32_t id = prodot_breadcrumb_texts.size();
++	prodot_breadcrumb_texts.push_back(p_text);
++	prodot_breadcrumb_ids.insert(p_text, id);
++	return PRODOT_LABEL_PHASE | id;
++}
++
++String RenderingDeviceCommons::prodot_breadcrumb_text(uint32_t p_breadcrumb) {
++	if ((p_breadcrumb & 0xFFFF0000u) != PRODOT_LABEL_PHASE) {
++		return prodot_breadcrumb_phase_name(p_breadcrumb);
++	}
++	uint32_t id = p_breadcrumb & 0xFFFFu;
++	MutexLock lock(prodot_breadcrumb_mutex);
++	if (id >= prodot_breadcrumb_texts.size()) {
++		return "LABEL#" + itos(id) + " (table full)";
++	}
++	return prodot_breadcrumb_texts[id];
++}
++
++String RenderingDeviceCommons::prodot_breadcrumb_phase_name(uint32_t p_breadcrumb) {
++	if (p_breadcrumb == 0u) {
++		return String();
++	}
++	const uint32_t phase = p_breadcrumb & 0xFFFF0000u;
++	const uint32_t user_data = p_breadcrumb & 0xFFFFu;
++	String name;
++	switch (phase) {
++		case 1u << 16u: name = "REFLECTION_PROBES"; break;
++		case 2u << 16u: name = "SKY_PASS"; break;
++		case 3u << 16u: name = "LIGHTMAPPER_PASS"; break;
++		case 4u << 16u: name = "SHADOW_PASS_DIRECTIONAL"; break;
++		case 5u << 16u: name = "SHADOW_PASS_CUBE"; break;
++		case 6u << 16u: name = "OPAQUE_PASS"; break;
++		case 7u << 16u: name = "ALPHA_PASS"; break;
++		case 8u << 16u: name = "TRANSPARENT_PASS"; break;
++		case 9u << 16u: name = "POST_PROCESSING_PASS"; break;
++		case 10u << 16u: name = "BLIT_PASS"; break;
++		case 11u << 16u: name = "UI_PASS"; break;
++		case 12u << 16u: name = "DEBUG_PASS"; break;
++		default: name = "PHASE_" + itos(phase >> 16u); break;
++	}
++	if (user_data != 0u) {
++		name += "|" + itos(user_data);
++	}
++	return name;
++}
++
+ /*****************/
+ /**** GENERIC ****/
+ /*****************/
+diff --git a/servers/rendering/rendering_device_graph.h b/servers/rendering/rendering_device_graph.h
+--- a/servers/rendering/rendering_device_graph.h
++++ b/servers/rendering/rendering_device_graph.h
+@@ -907,6 +907,10 @@
+ 	void add_raytracing_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages);
+ 	void add_raytracing_list_end();
+ 	void add_compute_list_begin(RDD::BreadcrumbMarker p_phase = RDD::BreadcrumbMarker::NONE, uint32_t p_breadcrumb_data = 0);
++	// Prodot: replace the breadcrumb of the list being recorded.
++	void set_compute_list_breadcrumb(uint32_t p_breadcrumb);
++	uint32_t get_draw_list_breadcrumb() const;
++	void set_draw_list_breadcrumb(uint32_t p_breadcrumb);
+ 	void add_compute_list_bind_pipeline(RDD::PipelineID p_pipeline);
+ 	void add_compute_list_bind_uniform_set(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);
+ 	void add_compute_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_set, uint32_t p_first_set_index, uint32_t p_set_count);
+diff --git a/servers/rendering/rendering_device_graph.cpp b/servers/rendering/rendering_device_graph.cpp
+--- a/servers/rendering/rendering_device_graph.cpp
++++ b/servers/rendering/rendering_device_graph.cpp
+@@ -1138,6 +1138,11 @@
+ 				}
+ 
+ 				const RecordedComputeListCommand *compute_list_command = reinterpret_cast<const RecordedComputeListCommand *>(command);
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++				// Prodot: compute lists carry breadcrumbs too, so a GPU hang in
++				// a compute shader is no longer invisible in the device-lost log.
++				driver->command_insert_breadcrumb(r_command_buffer, compute_list_command->breadcrumb);
++#endif
+ 				_run_compute_list_command(r_command_buffer, compute_list_command->instruction_data(), compute_list_command->instruction_data_size);
+ 			} break;
+ 			case RecordedCommand::TYPE_DRAW_LIST: {
+@@ -2111,6 +2116,26 @@
+ 	}
+ }
+ 
++void RenderingDeviceGraph::set_compute_list_breadcrumb(uint32_t p_breadcrumb) {
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	compute_instruction_list.breadcrumb = p_breadcrumb;
++#endif
++}
++
++uint32_t RenderingDeviceGraph::get_draw_list_breadcrumb() const {
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	return draw_instruction_list.breadcrumb;
++#else
++	return 0;
++#endif
++}
++
++void RenderingDeviceGraph::set_draw_list_breadcrumb(uint32_t p_breadcrumb) {
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	draw_instruction_list.breadcrumb = p_breadcrumb;
++#endif
++}
++
+ void RenderingDeviceGraph::add_compute_list_end() {
+ 	int32_t command_index;
+ 	uint32_t instruction_data_size = compute_instruction_list.data.size();
+@@ -2119,6 +2144,9 @@
+ 	command->type = RecordedCommand::TYPE_COMPUTE_LIST;
+ 	command->self_stages = compute_instruction_list.stages;
+ 	command->instruction_data_size = instruction_data_size;
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	command->breadcrumb = compute_instruction_list.breadcrumb;
++#endif
+ 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
+ 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
+ }
+diff --git a/servers/rendering/rendering_device.h b/servers/rendering/rendering_device.h
+--- a/servers/rendering/rendering_device.h
++++ b/servers/rendering/rendering_device.h
+@@ -1668,6 +1668,16 @@
+ 	};
+ 
+ 	ComputeList compute_list;
++
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	// Prodot GPU crash diagnostics: readable breadcrumbs per list.
++	LocalVector<String> prodot_label_stack;
++	String prodot_list_shaders;
++	uint32_t prodot_list_shader_count = 0;
++	bool prodot_accurate_from_setting = false;
++	void _prodot_note_shader(RID p_shader);
++	uint32_t _prodot_list_breadcrumb(uint32_t p_original);
++#endif
+ 	ComputeList::State compute_list_barrier_state;
+ 
+ public:
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -5696,6 +5696,9 @@
+ #ifdef DEBUG_ENABLED
+ 	ERR_FAIL_COND(pipeline->validation.framebuffer_format != draw_list_framebuffer_format && pipeline->validation.render_pass != draw_list_current_subpass);
+ #endif
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	_prodot_note_shader(pipeline->shader);
++#endif
+ 
+ 	if (p_render_pipeline == draw_list.state.pipeline) {
+ 		return; // Redundant state, return.
+@@ -6349,6 +6352,9 @@
+ 
+ 	ERR_FAIL_COND_MSG(!draw_list.active, "Immediate draw list is already inactive.");
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	draw_graph.set_draw_list_breadcrumb(_prodot_list_breadcrumb(draw_graph.get_draw_list_breadcrumb()));
++#endif
+ 	draw_graph.add_draw_list_end();
+ 
+ 	_draw_list_end();
+@@ -6673,6 +6679,10 @@
+ 	const ComputePipeline *pipeline = compute_pipeline_owner.get_or_null(p_compute_pipeline);
+ 	ERR_FAIL_NULL(pipeline);
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	_prodot_note_shader(pipeline->shader);
++#endif
++
+ 	if (p_compute_pipeline == compute_list.state.pipeline) {
+ 		return; // Redundant state, return.
+ 	}
+@@ -7092,6 +7102,9 @@
+ 
+ 	ERR_FAIL_COND(!compute_list.active);
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	draw_graph.set_compute_list_breadcrumb(_prodot_list_breadcrumb(0));
++#endif
+ 	draw_graph.add_compute_list_end();
+ 
+ 	compute_list = ComputeList();
+@@ -7814,6 +7827,10 @@
+ void RenderingDevice::draw_command_begin_label(const Span<char> p_label_name, const Color &p_color) {
+ 	ERR_RENDER_THREAD_GUARD();
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	prodot_label_stack.push_back(String::utf8(p_label_name.ptr(), p_label_name.size()));
++#endif
++
+ 	if (!context->is_debug_utils_enabled()) {
+ 		return;
+ 	}
+@@ -7830,6 +7847,12 @@
+ void RenderingDevice::draw_command_end_label() {
+ 	ERR_RENDER_THREAD_GUARD();
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	if (!prodot_label_stack.is_empty()) {
++		prodot_label_stack.resize(prodot_label_stack.size() - 1);
++	}
++#endif
++
+ 	draw_graph.end_label();
+ }
+ 
+@@ -8045,7 +8068,50 @@
+ 	}
+ }
+ 
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++void RenderingDevice::_prodot_note_shader(RID p_shader) {
++	if (prodot_list_shader_count >= 4) {
++		return;
++	}
++	const Shader *shader = shader_owner.get_or_null(p_shader);
++	String name = (shader != nullptr && !shader->name.is_empty()) ? shader->name : String("shader");
++	if (prodot_list_shaders.contains(name)) {
++		return;
++	}
++	if (!prodot_list_shaders.is_empty()) {
++		prodot_list_shaders += ", ";
++	}
++	prodot_list_shaders += name;
++	prodot_list_shader_count++;
++}
++
++uint32_t RenderingDevice::_prodot_list_breadcrumb(uint32_t p_original) {
++	String text = p_original != 0 ? prodot_breadcrumb_phase_name(p_original) : String(p_original == 0 && compute_list.active ? "COMPUTE" : "DRAW");
++	uint32_t from = prodot_label_stack.size() > 2 ? prodot_label_stack.size() - 2 : 0;
++	for (uint32_t i = from; i < prodot_label_stack.size(); i++) {
++		text += (i == from ? String(" @ ") : String(" > ")) + prodot_label_stack[i];
++	}
++	text += " [" + (prodot_list_shaders.is_empty() ? String("no pipeline") : prodot_list_shaders) + "]";
++	prodot_list_shaders = String();
++	prodot_list_shader_count = 0;
++	return prodot_breadcrumb_label(text);
++}
++#endif
++
+ void RenderingDevice::_begin_frame(bool p_presented) {
++#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
++	{
++		// Prodot: "debug/prodot/accurate_gpu_breadcrumbs" (set by the app at run
++		// time) turns on accurate breadcrumbs: a full barrier before each list,
++		// so the last breadcrumb the GPU wrote names the list that hung.
++		const bool want = bool(ProjectSettings::get_singleton()->get_setting("debug/prodot/accurate_gpu_breadcrumbs", false));
++		if (want != prodot_accurate_from_setting) {
++			prodot_accurate_from_setting = want;
++			Engine::get_singleton()->set_accurate_breadcrumbs(want);
++			print_line(String("Prodot: accurate GPU breadcrumbs ") + (want ? "on" : "off"));
++		}
++	}
++#endif
+ 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
+ 	// Before writing to this frame, wait for it to be finished.
+ 	_stall_for_frame(frame);
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -229,6 +229,10 @@
+ 	BufferID breadcrumb_buffer;
+ 	uint32_t breadcrumb_offset = 0u;
+ 	uint32_t breadcrumb_id = 0u;
++	// Prodot: what each ring slot was last asked to hold (CPU side), so the
++	// device-lost log can name the lists that were sent but never reached.
++	LocalVector<uint32_t> prodot_sent_ids;
++	LocalVector<uint32_t> prodot_sent_data;
+ #endif
+ 
+ public:
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -1878,6 +1878,12 @@
+ 
+ #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+ 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
++	prodot_sent_ids.resize(BREADCRUMB_BUFFER_ENTRIES);
++	prodot_sent_data.resize(BREADCRUMB_BUFFER_ENTRIES);
++	for (uint32_t i = 0; i < BREADCRUMB_BUFFER_ENTRIES; i++) {
++		prodot_sent_ids[i] = UINT32_MAX;
++		prodot_sent_data[i] = 0;
++	}
+ #endif
+ 
+ #if defined(SWAPPY_FRAME_PACING_ENABLED)
+@@ -3194,6 +3200,7 @@
+ }
+ 
+ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) {
++
+ 	DEV_ASSERT(p_cmd_queue.id != 0);
+ 
+ 	VkResult err;
+@@ -6926,6 +6933,11 @@
+ 
+ 	// We write to a circular buffer. If you're getting barrier sync errors here,
+ 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
++	if (prodot_sent_ids.size() == BREADCRUMB_BUFFER_ENTRIES) {
++		const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
++		prodot_sent_ids[slot] = breadcrumb_id;
++		prodot_sent_data[slot] = p_data;
++	}
+ 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset, sizeof(uint32_t), breadcrumb_id++);
+ 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset + sizeof(uint32_t), sizeof(uint32_t), p_data);
+ 	breadcrumb_offset += sizeof(uint32_t) * 2u;
+@@ -7062,7 +7074,23 @@
+ 			last_breadcrumb_offset = biggest_id * sizeof(uint32_t) * 2u;
+ 		}
+ 
+-		const size_t entries_to_print = 8u; // Note: The value is arbitrary.
++		{
++			// Prodot: the lists recorded after the last one the GPU reached. With
++			// accurate breadcrumbs the hung list is the last one reached (above);
++			// without them it may be any of the most recent ones.
++			const uint32_t last_slot = last_breadcrumb_offset / (sizeof(uint32_t) * 2u);
++			const uint32_t last_id = reinterpret_cast<const uint32_t *>(breadcrumb_ptr)[last_slot * 2u];
++			_err_print_error_asap(String("Prodot: accurate breadcrumbs were ") + (Engine::get_singleton()->is_accurate_breadcrumbs_enabled() ? "ON (the last reached list is the one that hung)" : "OFF (the hang may be in any recent list)"));
++			for (uint32_t k = 1u; k <= 12u && prodot_sent_ids.size() == BREADCRUMB_BUFFER_ENTRIES; k++) {
++				const uint32_t slot = (last_slot + k) % BREADCRUMB_BUFFER_ENTRIES;
++				if (prodot_sent_ids[slot] != last_id + k) {
++					break;
++				}
++				_err_print_error_asap("Prodot: sent but not reached #" + itos(last_id + k) + ": " + prodot_breadcrumb_text(prodot_sent_data[slot]));
++			}
++		}
++
++		const size_t entries_to_print = 24u; // Prodot: more context (was 8).
+ 		for (size_t i = 0u; i < entries_to_print; ++i) {
+ 			const uint32_t last_breadcrumb = *reinterpret_cast<uint32_t *>(breadcrumb_ptr + last_breadcrumb_offset + sizeof(uint32_t));
+ 			const uint32_t phase = last_breadcrumb & uint32_t(~((1 << 16) - 1));
+@@ -7114,6 +7142,9 @@
+ 			if (user_data != 0) {
+ 				error_msg += " | User data: " + itos(user_data);
+ 			}
++			if (phase == PRODOT_LABEL_PHASE) {
++				error_msg = "Last known breadcrumb: #" + itos(*reinterpret_cast<uint32_t *>(breadcrumb_ptr + last_breadcrumb_offset)) + " " + prodot_breadcrumb_text(last_breadcrumb);
++			}
+ 
+ 			_err_print_error_asap(error_msg);
+ 

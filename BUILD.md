@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.2.1` (code `8`) |
+| Version | `0.2.3` (code `10`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.2.1-arm64-debug`.
+Artifact name: `Prodot-Studio-0.2.3-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.2.1-arm64-debug.apk
-Prodot-Studio-0.2.1-arm64-debug.apk.sha256
+Prodot-Studio-0.2.3-arm64-debug.apk
+Prodot-Studio-0.2.3-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -170,6 +170,16 @@ validation layer (including GPU-assisted validation):
   - The clustering draw list carries a breadcrumb (`DEBUG_PASS | User data:
     193`).
   - A desktop check gave pixel-identical images with VoxelGI and SDFGI.
+- `0008`: GPU crash diagnostics.
+  - Compute lists get breadcrumbs, which Godot only had for draw lists.
+  - Every list's breadcrumb is replaced with an index into a table of
+    readable texts: original marker, render pass label, shaders bound.
+  - The device-lost log prints 24 reached lists plus the sent but unreached
+    ones.
+  - The project setting `debug/prodot/accurate_gpu_breadcrumbs`, read every
+    frame, turns on accurate breadcrumbs (a full barrier before each list).
+    The app sets it from *Settings → Graphics → GPU crash diagnostics*.
+  - Only debug builds (the APK is a debug build) record breadcrumbs.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -213,8 +223,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=8 \
-  -Pexport_version_name=0.2.1 \
+  -Pexport_version_code=10 \
+  -Pexport_version_name=0.2.3 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -259,7 +269,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='8' versionName='0.2.1'
+package: name='studio.prodot.app' versionCode='10' versionName='0.2.3'
 ```
 
 Install on a connected arm64 device:
@@ -324,6 +334,7 @@ Notes:
 | `res/mipmap-*` | legacy and adaptive launcher icons |
 | `res/mipmap-anydpi-v33/icon.xml` | Android 13 monochrome icon |
 | `res/drawable-nodpi/prodot_splash.png` | 1152×1152 splash artwork |
+| `java/studio/prodot/media/*.java` | JavaClassWrapper helpers: storage publishing, MediaCodec video, frame reading, and `ProdotDiagnostics` (exit reasons, tombstone decoding, logcat, device state) |
 
 Godot's template app supplies the `GodotApp` activity in `com.godot.game`; the
 application ID remains `studio.prodot.app`. The manifest uses a launcher
@@ -354,6 +365,16 @@ by the Gradle command above.
 ---
 
 ## Troubleshooting
+
+**Investigating a crash on a device** — open the app again after the crash.
+It shows "Prodot Studio closed unexpectedly"; choose **Export report**, or
+use **Settings → Diagnostics → Export report** at any time. The ZIP is saved
+to `Documents/Prodot Studio/diagnostics`. Start with `report.txt`, then read
+`sessions/<id>/app.log`, `state.json` (what was running when the heartbeat
+stopped), and `postmortem/` (Android exit reason, decoded `tombstone_*.txt`,
+`logcat.txt`). With adb, the raw folder is
+`/data/data/studio.prodot.app/files/diagnostics/` (`run-as` works on the
+debug APK).
 
 **`scons` not found** — install SCons 4.8.1 and ensure `scons` resolves on
 `PATH`; Gradle invokes it directly. Restart the shell after changing `PATH`.

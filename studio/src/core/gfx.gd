@@ -90,6 +90,12 @@ var gi_cascades := 4
 var scale_3d := 1.0
 var max_fps := 60
 var gi_half_res := true
+## Exact GPU crash breadcrumbs (engine patch 0008): a full GPU barrier before
+## every command list, so a device-lost log names the list and shader that
+## hung. Costs some GPU speed; on by default while the spot light hang is
+## being tracked down.
+const GPU_DIAGNOSTICS_SETTING := "debug/prodot/accurate_gpu_breadcrumbs"
+var gpu_diagnostics := true
 var ssao_half_res := true
 var shadow_16bit := false
 var occlusion_culling := true
@@ -337,6 +343,8 @@ func resolve_render_session_boot(platform: String, method: String, session: Stri
 func set_render_session(kind: String) -> void:
 	if render_session == kind:
 		return
+	Diag.event("gpu", ("begin " + kind) if kind != "" else ("end " + render_session))
+	Diag.set_context("gpu_work", kind)
 	render_session = kind
 	save_preferences()
 
@@ -737,6 +745,7 @@ func apply_globals() -> void:
 	Engine.max_fps = int(profile["max_fps"])
 	if gi_enabled:
 		RenderingServer.gi_set_use_half_resolution(gi_half_res)
+	ProjectSettings.set_setting(GPU_DIAGNOSTICS_SETTING, gpu_diagnostics)
 	RenderingServer.directional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.positional_soft_shadow_filter_set_quality(quality)
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas_for(quality), shadow_16bit)
@@ -955,6 +964,7 @@ func describe_profile(context: String, viewport: Viewport = null) -> String:
 		"glow=%s" % str(bool(profile["glow"])),
 		"gi=%s voxel=%s sdfgi=%s" % [str(gi_enabled), str(uses_voxel_gi_for()), str(gi_enabled and uses_sdfgi_for())],
 		"clouds=%s" % str(clouds_enabled),
+		"gpu_diag=%s" % str(gpu_diagnostics),
 		"vram=%.0fMB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0),
 	])
 	if viewport != null:
@@ -1037,6 +1047,7 @@ func to_dict() -> Dictionary:
 		"scale_3d": scale_3d,
 		"max_fps": max_fps,
 		"gi_half_res": gi_half_res,
+		"gpu_diagnostics": gpu_diagnostics,
 		"ssao_half_res": ssao_half_res,
 		"shadow_16bit": shadow_16bit,
 		"occlusion_culling": occlusion_culling,
@@ -1091,6 +1102,7 @@ func save_preferences() -> void:
 	file.close()
 
 func set_option(key: String, value: Variant, save: bool = true) -> void:
+	Diag.event("gfx", "%s = %s" % [key, str(value)])
 	set(key, value)
 	mark_custom()
 	if save:

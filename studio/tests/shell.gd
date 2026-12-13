@@ -52,6 +52,7 @@ func _ready() -> void:
 	await _test_desktop_shell()
 	await _test_right_column_hide()
 	await _test_version_strings()
+	_test_diagnostics_wiring()
 	await _test_viewport_first_context_wiring()
 	_finish()
 
@@ -1229,17 +1230,33 @@ func _test_desktop_shell() -> void:
 	editor._project_menu.close()
 
 
+## The Android diagnostics bridge is staged with the other Java helpers and
+## Diag is the first autoload, so it records while the others load.
+func _test_diagnostics_wiring() -> void:
+	var java := FileAccess.get_file_as_string("res://android/app/java/studio/prodot/media/ProdotDiagnostics.java")
+	_check(java.contains("public static String exitReasons(String saveDir, int maxCount)"), "the diagnostics bridge reads exit reasons")
+	_check(java.contains("getTraceInputStream") and java.contains("decodeTombstone"), "the diagnostics bridge saves and decodes tombstones")
+	_check(java.contains("public static boolean dumpLogcatAsync(final String outPath, final int maxBytes, final String doneMarker)"), "the diagnostics bridge dumps logcat off the main thread")
+	_check(java.contains("public static String deviceInfo()") and java.contains("public static String quickState()"), "the diagnostics bridge reports device state")
+	var project := FileAccess.get_file_as_string("res://project.godot")
+	var autoload := project.find("[autoload]")
+	_check(autoload >= 0 and project.find("Diag=\"*res://src/core/diag.gd\"", autoload) == project.find("\n", autoload + 11) + 1, "Diag is the first autoload")
+	_check(project.contains("file_logging/enable_file_logging=true"), "engine file logging is enabled on every platform")
+	var main := FileAccess.get_file_as_string("res://src/app/main.gd")
+	_check(main.find("Diag.mark_clean_exit(\"quit\")") >= 0 and main.find("Diag.mark_clean_exit(\"quit\")") < main.find("get_tree().quit()", main.find("func _quit_app")), "quitting marks a clean exit before the tree quits")
+
+
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.2.1", "settings reports 0.2.1")
+	_check(SettingsPanelScript.APP_VERSION == "0.2.3", "settings reports 0.2.3")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="8"'), "manifest versionCode is 8")
-	_check(manifest.contains('android:versionName="0.2.1"'), "manifest versionName is 0.2.1")
+	_check(manifest.contains('android:versionCode="10"'), "manifest versionCode is 10")
+	_check(manifest.contains('android:versionName="0.2.3"'), "manifest versionName is 0.2.3")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=8"), "CI exports versionCode 8")
-	_check(workflow.contains("-Pexport_version_name=0.2.1"), "CI exports versionName 0.2.1")
-	_check(workflow.contains("Prodot-Studio-0.2.1-arm64-debug"), "CI artifact uses 0.2.1")
+	_check(workflow.contains("-Pexport_version_code=10"), "CI exports versionCode 10")
+	_check(workflow.contains("-Pexport_version_name=0.2.3"), "CI exports versionName 0.2.3")
+	_check(workflow.contains("Prodot-Studio-0.2.3-arm64-debug"), "CI artifact uses 0.2.3")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1294,6 +1311,14 @@ func _test_version_strings() -> void:
 	_check(loops_patch.contains("cluster_builder_rd.cpp")
 			and loops_patch.contains("RDD::BreadcrumbMarker::DEBUG_PASS | 0xC1u"),
 		"light clustering carries a GPU breadcrumb")
+	var diag_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0008-gpu-crash-diagnostics-breadcrumbs.patch"))
+	_check(diag_patch.contains("servers/rendering/rendering_device_graph.cpp")
+			and diag_patch.contains("+\t\t\t\tdriver->command_insert_breadcrumb(r_command_buffer, compute_list_command->breadcrumb);"),
+		"compute lists carry GPU breadcrumbs (engine patch)")
+	_check(diag_patch.contains("debug/prodot/accurate_gpu_breadcrumbs")
+			and diag_patch.contains("Prodot: sent but not reached #"),
+		"accurate breadcrumbs can be turned on at run time and the log names unreached lists")
 
 
 func _test_viewport_first_context_wiring() -> void:

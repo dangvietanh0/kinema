@@ -1071,6 +1071,28 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 		var feeds_gi := bool(effective.get("spot_gi", Gfx.spot_lights_feed_gi()))
 		spot.light_bake_mode = Light3D.BAKE_DYNAMIC if feeds_gi else Light3D.BAKE_DISABLED
 
+## One device-log line per scene light (type, shadow, GI bake mode, range,
+## angle, size), written when live render starts so a crash log shows the
+## exact lights the GPU was drawing.
+func describe_lights() -> String:
+	var parts := PackedStringArray()
+	for id in nodes.keys():
+		var node: Node3D = nodes[id]
+		if node == null:
+			continue
+		var light := node.get_node_or_null("Light") as Light3D
+		if light == null:
+			continue
+		var kind := "sun" if light is DirectionalLight3D else ("omni" if light is OmniLight3D else "spot")
+		var line := "%s(shadow=%s bake=%d energy=%.2f size=%.2f visible=%s" % [kind, str(light.shadow_enabled), int(light.light_bake_mode), light.light_energy, light.light_size, str(light.is_visible_in_tree())]
+		if light is SpotLight3D:
+			var spot := light as SpotLight3D
+			line += " range=%.2f angle=%.1f angle_att=%.2f att=%.2f" % [spot.spot_range, spot.spot_angle, spot.spot_angle_attenuation, spot.spot_attenuation]
+		elif light is OmniLight3D:
+			line += " range=%.2f" % (light as OmniLight3D).omni_range
+		parts.append(line + ")")
+	return "Prodot lights [%d]: %s" % [parts.size(), ", ".join(parts)]
+
 func apply_graphics(platform: String = "", actual_method: String = "") -> void:
 	var profile: Dictionary = Gfx.safe_forward_plus_profile()
 	if platform != "":
@@ -4237,6 +4259,7 @@ func begin_edit(label_text: String) -> void:
 	if _loading:
 		return
 	if _edit_snapshot.is_empty():
+		Diag.note("edit", label_text)
 		_edit_snapshot = to_data()
 		_edit_label = label_text
 

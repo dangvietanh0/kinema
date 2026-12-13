@@ -86,6 +86,7 @@ func _ready() -> void:
 	_test_render_session_guard()
 	_test_forward_plus_memory_settings()
 	_test_spot_gi_guard()
+	_test_gpu_diagnostics()
 
 	_restore_preferences()
 	var status := "PASS" if _failures.is_empty() else "FAIL"
@@ -581,6 +582,33 @@ func _test_spot_gi_guard() -> void:
 	Gfx.gi_enabled = prev_gi
 	Gfx.gi_mode = prev_mode
 	Gfx.risk_enabled = prev_risk
+
+
+## Exact GPU breadcrumbs (engine patch 0008) are driven by a project setting
+## the app writes; the crash log also gets the profile and the scene lights.
+func _test_gpu_diagnostics() -> void:
+	print("GRAPHICS STEP: GPU crash diagnostics")
+	var prev := Gfx.gpu_diagnostics
+	_check(Gfx.to_dict().has("gpu_diagnostics"), "GPU diagnostics is a saved graphics preference")
+	Gfx.gpu_diagnostics = true
+	Gfx.apply_globals()
+	_check(bool(ProjectSettings.get_setting(Gfx.GPU_DIAGNOSTICS_SETTING, false)),
+		"turning diagnostics on asks the engine for accurate breadcrumbs")
+	_check(Gfx.describe_profile("test").contains("gpu_diag=true"), "the render profile log line reports diagnostics")
+	Gfx.gpu_diagnostics = false
+	Gfx.apply_globals()
+	_check(not bool(ProjectSettings.get_setting(Gfx.GPU_DIAGNOSTICS_SETTING, true)),
+		"turning diagnostics off releases accurate breadcrumbs")
+	Gfx.gpu_diagnostics = prev
+	Gfx.apply_globals()
+	var doc = load("res://src/core/document.gd").new()
+	add_child(doc)
+	doc.new_project("Light log", "blank")
+	doc.add_light("spot", Vector3(0.0, 3.0, 0.0))
+	var line: String = doc.describe_lights()
+	_check(line.begins_with("Prodot lights [") and line.contains("spot(shadow=") and line.contains("angle="),
+		"live render logs every light with its spot settings (%s)" % line)
+	doc.queue_free()
 
 
 func _test_forward_plus_memory_settings() -> void:

@@ -10,6 +10,7 @@ const HomeScript = preload("res://src/app/home.gd")
 const EditorScene = preload("res://src/app/editor.tscn")
 const LayoutMath = preload("res://src/app/layout_math.gd")
 const DocumentScript = preload("res://src/core/document.gd")
+const DiagUi = preload("res://src/ui/diag_ui.gd")
 
 var _safe_margin: MarginContainer
 var _host: Control
@@ -64,6 +65,9 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_update_safe_area)
 	call_deferred("_apply_startup_display")
 	call_deferred("_ensure_startup_renderer")
+	Diag.set_context("screen", "home")
+	if Diag.should_notify_previous() and DisplayServer.get_name() != "headless":
+		get_tree().create_timer(1.2).timeout.connect(_show_crash_notice)
 
 func _apply_startup_display() -> void:
 	var orientation := str(Prefs.get_value("display.orientation", "auto"))
@@ -84,6 +88,8 @@ func _ensure_startup_renderer() -> void:
 	var args := Gfx.consume_restart_request()
 	if args.is_empty() or DisplayServer.get_name() == "headless":
 		return
+	Diag.event("renderer", "restarting to apply renderer", {"args": args})
+	Diag.mark_clean_exit("renderer restart")
 	OS.set_restart_on_exit(true, args)
 	get_tree().quit()
 
@@ -193,6 +199,7 @@ func _on_new_project_requested(title: String, template: String) -> void:
 	if _opening or _editor != null:
 		return
 	_opening = true
+	Diag.event("project", "new project", {"template": template})
 	var record: Dictionary = Store.create_record(title)
 	if record.is_empty():
 		_opening = false
@@ -205,6 +212,7 @@ func _on_open_project_requested(id: String) -> void:
 	if _opening or _editor != null:
 		return
 	_opening = true
+	Diag.event("project", "open project", {"id": id})
 	var loaded: Dictionary = Store.load_project(id)
 	if loaded.is_empty():
 		_opening = false
@@ -233,6 +241,10 @@ func _open_editor(record: Dictionary, template: String, loaded: bool) -> void:
 	else:
 		editor.open_new(record, template)
 	_editor = editor
+	Diag.set_context("screen", "editor")
+	var meta: Dictionary = record.get("meta", record) if record.get("meta", record) is Dictionary else {}
+	Diag.set_context("project", str(meta.get("id", "")))
+	Diag.event("project", "editor opened", {"loaded": loaded, "objects": editor.doc.objects.size() if editor.doc != null else -1})
 	if _home != null:
 		_home.visible = false
 	refresh_layout_scale()
@@ -260,6 +272,9 @@ func _on_editor_exit() -> void:
 		return
 	var closing := _editor
 	_editor = null
+	Diag.event("project", "editor closed")
+	Diag.set_context("screen", "home")
+	Diag.set_context("project", "")
 	closing.visible = false
 	closing.queue_free()
 	if _home != null:
@@ -267,6 +282,13 @@ func _on_editor_exit() -> void:
 		if _home.has_method("refresh"):
 			_home.refresh()
 	call_deferred("_update_safe_area")
+
+## Tell the user the previous launch died and offer the diagnostics report.
+## Shown over the home screen only, never over an editor opened meanwhile.
+func _show_crash_notice() -> void:
+	if _editor != null or _home == null or not _home.visible:
+		return
+	DiagUi.show_crash_notice(_home.get("_overlay"))
 
 func _show_home_error(message: String, detail: String) -> void:
 	if _home != null and _home.visible and _home.has_method("notify_error"):
@@ -289,6 +311,7 @@ func _quit_app() -> void:
 		_editor.save_now()
 	if Gfx != null:
 		Gfx.set_render_session("")
+	Diag.mark_clean_exit("quit")
 	get_tree().quit()
 
 func _notification(what: int) -> void:
