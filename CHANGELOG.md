@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.4 (versionCode 11)
+
+### Diagnostics follow-up from the first device report
+
+- `report.txt` now has a **GPU / crash details** section for every session
+  that did not end cleanly. It collects:
+  - the render profile and light list;
+  - the watchdog lines;
+  - the Vulkan device-lost breadcrumbs (the 0.2.2 GPU diagnostics) and the
+    `VK_EXT_device_fault` description;
+  - the dead process's driver-fence and fatal-signal lines from logcat;
+  - the path of the decoded tombstone.
+
+  In 0.2.3 the breadcrumbs were only in `sessions/<id>/app.log`.
+- The watchdog no longer reports engine boot as a stall. The first frame
+  routinely takes 10-20 s on Mali (pipeline compilation). Until three
+  frames have run, the threshold is 60 s, and the time to the first frame
+  is logged instead.
+- A hang is now summarised as "froze ... and never recovered" instead of
+  "was killed". The Android exit reason says how the process actually
+  ended (for example `CRASH_NATIVE` after a device lost).
+- The post-mortem saves only the tombstone of the session it belongs to;
+  a tombstone was copied into the next session's folder too.
+
 ## 0.2.3 (versionCode 10)
 
 ### Crash-safe diagnostics

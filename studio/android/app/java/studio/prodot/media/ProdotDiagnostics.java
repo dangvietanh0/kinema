@@ -63,6 +63,14 @@ public final class ProdotDiagnostics {
      * traces) is written there once, raw and decoded.
      */
     public static String exitReasons(String saveDir, int maxCount) {
+        return exitReasons(saveDir, maxCount, 0);
+    }
+
+    /**
+     * Like {@link #exitReasons(String, int)}, but saves traces only for the
+     * process {@code tracePid} (0 saves every exit's trace).
+     */
+    public static String exitReasons(String saveDir, int maxCount, int tracePid) {
         JSONObject out = new JSONObject();
         try {
             if (Build.VERSION.SDK_INT < 30) {
@@ -71,7 +79,7 @@ public final class ProdotDiagnostics {
                 return out.toString();
             }
             out.put("supported", true);
-            out.put("exits", collectExits(saveDir, maxCount <= 0 ? 16 : maxCount));
+            out.put("exits", collectExits(saveDir, maxCount <= 0 ? 16 : maxCount, tracePid));
         } catch (Throwable t) {
             putQuiet(out, "error", String.valueOf(t));
         }
@@ -79,7 +87,7 @@ public final class ProdotDiagnostics {
     }
 
     @TargetApi(30)
-    private static JSONArray collectExits(String saveDir, int maxCount) throws Exception {
+    private static JSONArray collectExits(String saveDir, int maxCount, int tracePid) throws Exception {
         JSONArray exits = new JSONArray();
         Context context = resolveApplicationContext();
         if (context == null) {
@@ -103,7 +111,7 @@ public final class ProdotDiagnostics {
             e.put("rss_kb", info.getRss());
             e.put("timestamp", info.getTimestamp());
             e.put("description", String.valueOf(info.getDescription()));
-            if (dir != null) {
+            if (dir != null && (tracePid <= 0 || tracePid == info.getPid())) {
                 saveTrace(info, dir, e);
             }
             exits.put(e);

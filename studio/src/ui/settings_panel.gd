@@ -41,7 +41,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.2.3"
+const APP_VERSION := "0.2.4"
 const DiagUi = preload("res://src/ui/diag_ui.gd")
 const LOG_FILTERS := [
 	{"label": "All", "value": "D"},

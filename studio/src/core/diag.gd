@@ -23,7 +23,7 @@ extends Node
 ## become the reason the app breaks.
 
 const SCHEMA := 1
-const APP_VERSION := "0.2.3"
+const APP_VERSION := "0.2.4"
 const ROOT := "user://diagnostics"
 const SESSION_ROOT := "user://diagnostics/sessions"
 const REPORT_ROOT := "user://diagnostics/reports"
@@ -46,6 +46,10 @@ const LEVEL_NAMES := {
 
 ## Milliseconds without a main-loop tick before the watchdog logs a stall.
 var stall_msec := 4000
+## Threshold until the first frames are out. Engine boot (pipeline
+## compilation) routinely blocks the first frame for 10-20 s on Mali; only a
+## boot that never finishes is worth a STALL line.
+var startup_stall_msec := 60000
 ## Session folder of this launch ("" when diagnostics could not start).
 var session_id := ""
 var session_path := ""
@@ -80,6 +84,8 @@ var _wd_paused := false
 var _wd_stalled := false
 var _wd_stall_start := 0
 var _wd_long_reported := false
+var _wd_armed := false
+var _frames := 0
 
 
 # -------------------------------------------------------------------------
@@ -365,8 +371,13 @@ func _process(delta: float) -> void:
 	if not enabled:
 		return
 	var now := Time.get_ticks_msec()
+	_frames += 1
+	if _frames == 1:
+		_log.write("I", "startup", "first frame after %.1f s" % (now / 1000.0))
 	_wd_mutex.lock()
 	_wd_tick = now
+	if _frames >= 3:
+		_wd_armed = true
 	var was_stalled := _wd_stalled
 	var stall_start := _wd_stall_start
 	_wd_stalled = false
@@ -558,7 +569,7 @@ func previous_summary() -> String:
 		"crash":
 			text = "stopped unexpectedly"
 		"hang":
-			text = "froze (main loop stalled %.0f s) and was killed" % float(previous.get("stall_sec", 0.0))
+			text = "froze (main loop stalled for %.0f s or more) and never recovered" % float(previous.get("stall_sec", 0.0))
 		"startup":
 			text = "stopped while starting"
 		"background":
@@ -628,13 +639,14 @@ func _watchdog_loop() -> void:
 		var paused := _wd_paused
 		var stalled := _wd_stalled
 		var long_done := _wd_long_reported
+		var threshold := stall_msec if _wd_armed else maxi(stall_msec, startup_stall_msec)
 		_wd_mutex.unlock()
 		if stop:
 			return
 		if paused or tick == 0:
 			continue
 		var gap := Time.get_ticks_msec() - tick
-		if gap >= stall_msec and not stalled:
+		if gap >= threshold and not stalled:
 			_wd_mutex.lock()
 			_wd_stalled = true
 			_wd_stall_start = tick
@@ -643,7 +655,7 @@ func _watchdog_loop() -> void:
 				_log.write("S", "watchdog", "main loop has not advanced for %.1f s · context %s · last events %s" % [
 					gap / 1000.0, JSON.stringify(get_context_snapshot()), JSON.stringify(_last_events(6))])
 			_write_json_atomic(session_path.path_join("state.json"), _state_snapshot(true, gap))
-		elif stalled and not long_done and gap >= maxi(stall_msec * 4, 15000):
+		elif stalled and not long_done and gap >= maxi(threshold * 4, 15000):
 			_wd_mutex.lock()
 			_wd_long_reported = true
 			_wd_mutex.unlock()
@@ -797,7 +809,7 @@ func _collect_previous_postmortem() -> void:
 		return
 	DirAccess.make_dir_recursive_absolute(dir)
 	var abs_dir := ProjectSettings.globalize_path(dir)
-	var reasons := _java_json("exitReasons", [abs_dir, 16])
+	var reasons := _java_json("exitReasons", [abs_dir, 16, int(previous.get("pid", 0))])
 	_write_json_atomic(dir.path_join("exit_reasons.json"), reasons)
 	var pid := int(previous.get("pid", 0))
 	for entry in reasons.get("exits", []):
@@ -864,6 +876,15 @@ func report_text() -> String:
 				lines.append("    problem: " + _flat(str(p)).substr(0, 300))
 			for e in (info.get("events", []) as Array).slice(-10):
 				lines.append("    event: " + str(e))
+	for info in list_sessions():
+		if str(info["outcome"]) in ["clean", "running"]:
+			continue
+		var gpu := gpu_crash_lines(str(info["path"]), int(info.get("pid", 0)))
+		if gpu.is_empty():
+			continue
+		lines.append("")
+		lines.append("== GPU / crash details of %s (%s) ==" % [str(info["id"]), str(info["outcome"])])
+		lines.append_array(gpu)
 	lines.append("")
 	lines.append("== Recent warnings and errors (this session) ==")
 	for p in s["problems"]:
@@ -922,6 +943,49 @@ func export_report(session_count: int = 5) -> Dictionary:
 			result["error"] = str(published.get("error", "Could not copy the report to shared storage."))
 	note("diag", "report written: %s (%d files)%s" % [str(result["abs_path"]), count, (" · shared " + str(result["shared_path"])) if str(result["shared_path"]) != "" else ""])
 	return result
+
+
+## The lines that explain a GPU or native crash, pulled out of a session's
+## app.log (render profile, lights, watchdog, Vulkan device-lost breadcrumbs,
+## device fault report) and of its post-mortem logcat (driver fences, fatal
+## signal). Empty when the session has none.
+func gpu_crash_lines(path: String, pid: int = 0, limit: int = 120) -> PackedStringArray:
+	var out := PackedStringArray()
+	var markers := ["breadcrumb", "Prodot: sent but not reached", "VK_EXT_device_fault", "device was lost",
+		"Prodot render [", "Prodot lights [", "| main loop", "first frame after"]
+	var log_text := FileAccess.get_file_as_string(path.path_join("app.log")) if FileAccess.file_exists(path.path_join("app.log")) else ""
+	var keep_continuation := 0
+	var has_crash_marker := false
+	for line in log_text.split("\n", false):
+		if line.begins_with(" "):
+			if keep_continuation > 0:
+				keep_continuation -= 1
+				out.append("    " + line.strip_edges())
+			continue
+		keep_continuation = 0
+		for marker in markers:
+			if line.contains(marker):
+				out.append(line.replace("ERROR: ERROR: ", "").replace("ERROR: ", ""))
+				if line.contains("VK_EXT_device_fault"):
+					keep_continuation = 3
+				if marker in ["breadcrumb", "VK_EXT_device_fault", "device was lost"]:
+					has_crash_marker = true
+				break
+	var logcat := path.path_join("postmortem").path_join("logcat.txt")
+	if pid > 0 and FileAccess.file_exists(logcat):
+		var tag := " %d " % pid
+		for line in FileAccess.get_file_as_string(logcat).split("\n", false):
+			if line.contains(tag) and (line.contains(" Fence ") or line.contains(" F libc ") or line.to_lower().contains("mali") or line.contains(" F DEBUG ")):
+				out.append("logcat: " + line)
+				has_crash_marker = true
+	for file in _files_under(path.path_join("postmortem")):
+		if file.begins_with("tombstone_%d_" % pid) and file.ends_with(".txt"):
+			out.append("tombstone: postmortem/" + file)
+	if not has_crash_marker:
+		return PackedStringArray()
+	if out.size() > limit:
+		out = out.slice(out.size() - limit)
+	return out
 
 
 func _publish_android(abs_path: String, name: String) -> Dictionary:

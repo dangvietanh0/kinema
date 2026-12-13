@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.2.3` (code `10`) |
+| Version | `0.2.4` (code `11`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.2.3-arm64-debug`.
+Artifact name: `Prodot-Studio-0.2.4-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.2.3-arm64-debug.apk
-Prodot-Studio-0.2.3-arm64-debug.apk.sha256
+Prodot-Studio-0.2.4-arm64-debug.apk
+Prodot-Studio-0.2.4-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -223,8 +223,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=10 \
-  -Pexport_version_name=0.2.3 \
+  -Pexport_version_code=11 \
+  -Pexport_version_name=0.2.4 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -269,7 +269,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='10' versionName='0.2.3'
+package: name='studio.prodot.app' versionCode='11' versionName='0.2.4'
 ```
 
 Install on a connected arm64 device:

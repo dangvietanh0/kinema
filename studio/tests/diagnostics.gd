@@ -154,6 +154,10 @@ func _test_repeat_and_flood() -> void:
 
 func _test_watchdog() -> void:
 	print("DIAG STEP: watchdog")
+	for i in range(4):
+		await get_tree().process_frame
+	_check(Diag._wd_armed, "the watchdog switches to the short threshold once frames are flowing")
+	_check(_lines_containing("first frame after").size() == 1, "the time to the first frame is logged")
 	var saved := Diag.stall_msec
 	Diag.stall_msec = 500
 	await get_tree().process_frame
@@ -199,6 +203,19 @@ func _test_classification() -> void:
 	var crash: Dictionary = Diag._classify_session(Diag.SESSION_ROOT.path_join(FAKE_PREFIX + "02-p1"), FAKE_PREFIX + "02-p1")
 	_check(str(crash.get("context", {}).get("gpu_work", "")) == "live render", "a crashed session keeps the context it died in")
 	_check(Diag._tail_lines(Diag.SESSION_ROOT.path_join(FAKE_PREFIX + "02-p1").path_join("app.log"), 1) == PackedStringArray(["line two"]), "the log tail is read from the end")
+	var gpu_log := "10:02:13.576 +112.208 [main] E error   | Printing last known breadcrumbs in reverse order (last executed first).\n" \
+		+ "10:02:13.580 +112.212 [main] E stderr  | ERROR: ERROR: Last known breadcrumb: #42 OPAQUE_PASS|1 @ Render Opaque Pass [SceneForwardClusteredShaderRD:34]\n" \
+		+ "10:02:13.607 +112.238 [main] E error   | ** Report from VK_EXT_device_fault **\n" \
+		+ "                                         Description: Exception type 0x10001: GPU fault.\n" \
+		+ "10:02:13.700 +112.300 [main] I stdout  | unrelated line\n"
+	var gpu_path := _fake_session(FAKE_PREFIX + "06-p1", {"session.json": base_session, "state.json": running, "app.log": gpu_log})
+	var gpu_lines := Diag.gpu_crash_lines(gpu_path, 999999)
+	var gpu_joined := "\n".join(gpu_lines)
+	_check(gpu_joined.contains("Last known breadcrumb: #42 OPAQUE_PASS"), "GPU crash lines keep the breadcrumbs")
+	_check(gpu_joined.contains("Description: Exception type 0x10001"), "GPU crash lines keep the device fault description")
+	_check(not gpu_joined.contains("unrelated line"), "GPU crash lines leave ordinary output out")
+	_check(Diag.gpu_crash_lines(Diag.SESSION_ROOT.path_join(FAKE_PREFIX + "02-p1"), 999999).is_empty(), "a crash without GPU markers has no GPU section")
+	_check(Diag.report_text().contains("== GPU / crash details of %s (crash) ==" % (FAKE_PREFIX + "06-p1")), "report.txt has a GPU crash section for the crashed session")
 	var listed := Diag.list_sessions()
 	_check(not listed.is_empty() and bool(listed[0].get("current", false)), "the running session is listed first")
 	_check(str(listed[0].get("outcome", "")) == "running", "the running session is reported as running")
