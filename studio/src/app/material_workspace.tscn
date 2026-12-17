@@ -1,0 +1,57 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://src/app/material_workspace.gd" id="1_material_workspace"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/shading_panel.tscn" id="2_shading_panel"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/workspace_panel.tscn" id="3_workspace_overlay"]
+
+[node name="MaterialWorkspace" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_material_workspace")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 1)
+
+[node name="Layout" type="VBoxContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 1
+
+[node name="NarrowBar" type="HBoxContainer" parent="Layout"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="MaterialsButton" type="Button" parent="Layout/NarrowBar"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Materials"
+
+[node name="ShadingPanel" parent="Layout" instance=ExtResource("2_shading_panel")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="WorkspaceOverlay" parent="." instance=ExtResource("3_workspace_overlay")]
+unique_name_in_owner = true
+layout_mode = 1

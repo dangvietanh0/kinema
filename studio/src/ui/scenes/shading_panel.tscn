@@ -1,0 +1,37 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://src/ui/shading_panel.gd" id="1_shading_panel"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/material_library_panel.tscn" id="2_library_panel"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/material_editor_panel.tscn" id="3_editor_panel"]
+[ext_resource type="PackedScene" path="res://src/ui/scenes/material_assign_bar.tscn" id="4_assign_bar"]
+
+[node name="ShadingPanel" type="VBoxContainer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 1
+script = ExtResource("1_shading_panel")
+
+[node name="Body" type="HBoxContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 1
+
+[node name="LibraryPanel" parent="Body" instance=ExtResource("2_library_panel")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="EditorPanel" parent="Body" instance=ExtResource("3_editor_panel")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AssignBar" parent="." instance=ExtResource("4_assign_bar")]
+unique_name_in_owner = true
+layout_mode = 2

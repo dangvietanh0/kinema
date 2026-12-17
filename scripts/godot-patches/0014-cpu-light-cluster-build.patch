@@ -1,0 +1,352 @@
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.cpp b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+index d7e31d7..f207879 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.cpp
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+@@ -46,11 +46,19 @@ static Variant prodot_cluster_boot_value(const String &p_key, const Variant &p_d
+ }
+ 
+ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
+-	prodot_cluster_pass = CLAMP(int(prodot_cluster_boot_value("cluster_pass", 0)), 0, 2);
++	// Prodot: patch 0014 reads "cluster_mode" and ignores the older
++	// "cluster_pass" key, so a boot file written by 0.2.7-0.2.9 (which always
++	// stored cluster_pass = 0) does not keep Android on the GPU light pass.
++#ifdef ANDROID_ENABLED
++	const int default_cluster_mode = PRODOT_CLUSTER_CPU;
++#else
++	const int default_cluster_mode = PRODOT_CLUSTER_MSAA;
++#endif
++	prodot_cluster_pass = CLAMP(int(prodot_cluster_boot_value("cluster_mode", default_cluster_mode)), 0, 3);
+ 	prodot_cluster_guards = !bool(prodot_cluster_boot_value("no_cluster_guards", false));
+-	if (prodot_cluster_pass != 0 || !prodot_cluster_guards) {
+-		static const char *pass_names[3] = { "msaa", "single", "attachment" };
+-		print_line(vformat("Prodot: light cluster pass=%s guards=%s (boot flag)", pass_names[prodot_cluster_pass], prodot_cluster_guards ? "on" : "off"));
++	{
++		static const char *pass_names[4] = { "msaa", "single", "attachment", "cpu" };
++		print_line(vformat("Prodot: light cluster mode=%s guards=%s", pass_names[prodot_cluster_pass], prodot_cluster_guards ? "on" : "off"));
+ 	}
+ 	const String prodot_defines = prodot_cluster_guards ? String() : String("\n#define PRODOT_NO_CLUSTER_GUARDS\n");
+ 	RD::VertexFormatID vertex_format;
+@@ -283,8 +291,14 @@ void ClusterBuilderRD::_clear() {
+ 	}
+ 
+ 	RD::get_singleton()->free_rid(cluster_buffer);
+-	RD::get_singleton()->free_rid(cluster_render_buffer);
+-	RD::get_singleton()->free_rid(element_buffer);
++	if (cluster_render_buffer.is_valid()) {
++		RD::get_singleton()->free_rid(cluster_render_buffer);
++	}
++	if (element_buffer.is_valid()) {
++		RD::get_singleton()->free_rid(element_buffer);
++	}
++	prodot_cpu_words.clear();
++	prodot_uploaded_words = 0;
+ 	cluster_buffer = RID();
+ 	cluster_render_buffer = RID();
+ 	element_buffer = RID();
+@@ -334,17 +348,27 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID
+ 
+ 	cluster_render_buffer_size = cluster_screen_size.x * cluster_screen_size.y * (element_tag_bits_size + element_tag_depth_bits_size) * 4; // Tag bits (element was used) and tag depth (depth range in which it was used).
+ 
+-	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
+ 	cluster_buffer = RD::get_singleton()->storage_buffer_create(cluster_buffer_size);
+ 
+ 	render_elements = static_cast<RenderElementData *>(memalloc(sizeof(RenderElementData) * render_element_max));
+ 	render_element_count = 0;
+ 
+-	element_buffer = RD::get_singleton()->storage_buffer_create(sizeof(RenderElementData) * render_element_max);
++	if (_prodot_cpu_mode()) {
++		// Prodot: the CPU build needs neither the light volume render target
++		// and its scratch buffer nor the element buffer the GPU passes read.
++		prodot_cpu_words.resize(cluster_buffer_size / 4);
++		prodot_uploaded_words = cluster_buffer_size / 4; // Contents unknown: the first bake clears it all.
++		cluster_render_buffer_size = 0;
++	} else {
++		cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
++		element_buffer = RD::get_singleton()->storage_buffer_create(sizeof(RenderElementData) * render_element_max);
++	}
+ 
+ 	uint32_t div_value = 1 << divisor;
+ 	use_msaa = shared->prodot_cluster_pass == 0;
+-	if (shared->prodot_cluster_pass == 2) {
++	if (_prodot_cpu_mode()) {
++		// No framebuffer and no render/store uniform sets (see above).
++	} else if (shared->prodot_cluster_pass == 2) {
+ 		RD::TextureFormat tf;
+ 		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+ 		tf.width = MAX(1, p_screen_size.width / int(div_value));
+@@ -360,7 +384,7 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID
+ 		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value);
+ 	}
+ 
+-	{
++	if (!_prodot_cpu_mode()) {
+ 		Vector<RD::Uniform> uniforms;
+ 		{
+ 			RD::Uniform u;
+@@ -387,7 +411,7 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID
+ 		cluster_render_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shared->cluster_render.shader, 0);
+ 	}
+ 
+-	{
++	if (!_prodot_cpu_mode()) {
+ 		Vector<RD::Uniform> uniforms;
+ 		{
+ 			RD::Uniform u;
+@@ -481,6 +505,13 @@ void ClusterBuilderRD::bake_cluster() {
+ 
+ 	RD::get_singleton()->draw_command_begin_label("Bake Light Cluster");
+ 
++	if (_prodot_cpu_mode()) {
++		_prodot_bake_cpu();
++		RENDER_TIMESTAMP("< Bake 3D Cluster");
++		RD::get_singleton()->draw_command_end_label();
++		return;
++	}
++
+ 	// Clear cluster buffer.
+ 	RD::get_singleton()->buffer_clear(cluster_buffer, 0, cluster_buffer_size);
+ 
+@@ -589,6 +620,196 @@ void ClusterBuilderRD::bake_cluster() {
+ 	RD::get_singleton()->draw_command_end_label();
+ }
+ 
++// Prodot: light clustering on the CPU (cluster_mode = 3).
++//
++// The stock builder rasterizes every omni/spot/area light, decal and
++// reflection probe volume into a 4x MSAA render pass that has no attachments
++// and writes storage-buffer atomics from the fragment shader, then packs the
++// result with the cluster_store compute shader. That raster + compute pair is
++// the only Forward+ work that exists only while a positional light is in view,
++// and it is exactly where Mali GPUs stop: Forward+ with one omni or spot light
++// corrupts the screen on Mali-G52 (godot#126079: fine once the light leaves
++// the frustum) and hangs Mali-G715 with every compute endpoint held by the
++// group (RESOURCE_EVICTION_TIMEOUT, fragment endpoints idle).
++//
++// Here every element is bounded on the CPU instead: the 8 corners of its
++// light volume mesh (the same mesh and overfit the raster pass draws) are
++// moved to view space, clipped against the near plane and projected; every
++// cluster tile under that rectangle gets the element's bit and the depth
++// slices between the volume's nearest and farthest point. The result uses the
++// layout cluster_store writes, so the scene shader is unchanged. It is never
++// tighter than the raster pass (a superset of its bits), which only costs a
++// few extra light tests in the shader: attenuation and the cone test still
++// decide what each pixel receives. The GPU only sees a buffer upload.
++bool ClusterBuilderRD::_prodot_cpu_mode() const {
++	return shared != nullptr && shared->prodot_cluster_pass == ClusterBuilderSharedDataRD::PRODOT_CLUSTER_CPU;
++}
++
++uint32_t ClusterBuilderRD::_prodot_fill_cpu() {
++	const uint32_t total_words = prodot_cpu_words.size();
++	if (total_words == 0) {
++		return 0;
++	}
++	const uint32_t width = cluster_screen_size.x;
++	const uint32_t height = cluster_screen_size.y;
++	const uint32_t tiles = width * height;
++	const uint32_t div32 = max_elements_by_type / 32;
++	const uint32_t stride = div32 + 32;
++	const uint32_t type_words = tiles * stride;
++
++	// Only the type sections in use are rewritten and uploaded.
++	uint32_t used_types = 0;
++	for (uint32_t i = 0; i < render_element_count; i++) {
++		if (render_elements[i].type < ELEMENT_TYPE_MAX) {
++			used_types = MAX(used_types, render_elements[i].type + 1);
++		}
++	}
++	const uint32_t words = MIN(used_types * type_words, total_words);
++	uint32_t *data = prodot_cpu_words.ptr();
++	if (words > 0) {
++		memset(data, 0, sizeof(uint32_t) * words);
++	}
++
++	const float inv_z_far = z_far > 0.0f ? 1.0f / z_far : 0.0f;
++	const float near_depth = camera_orthogonal ? -1e30f : MAX(z_near, 1e-4f);
++	const float pixel_w = float(screen_size.width);
++	const float pixel_h = float(screen_size.height);
++	const float tile_size = float(cluster_size);
++
++	for (uint32_t i = 0; i < render_element_count; i++) {
++		const RenderElementData &e = render_elements[i];
++		if (e.type >= ELEMENT_TYPE_MAX || e.original_index >= max_elements_by_type) {
++			continue;
++		}
++
++		// Local bounds of the mesh the raster pass would draw: icosphere and
++		// box span [-1, 1], the cone runs from its apex at z = 0 to z = -1.
++		Vector3 lo(-1, -1, -1);
++		Vector3 hi(1, 1, 1);
++		if (e.type == ELEMENT_TYPE_SPOT_LIGHT && !e.has_wide_spot_angle) {
++			hi.z = 0;
++		}
++		const float *m = e.transform_inv;
++		Vector3 corners[8];
++		float depth_min = 1e30f;
++		float depth_max = -1e30f;
++		bool finite = true;
++		for (uint32_t c = 0; c < 8; c++) {
++			const float lx = ((c & 1) ? hi.x : lo.x) * e.scale[0];
++			const float ly = ((c & 2) ? hi.y : lo.y) * e.scale[1];
++			const float lz = ((c & 4) ? hi.z : lo.z) * e.scale[2];
++			Vector3 v(m[0] * lx + m[1] * ly + m[2] * lz + m[3],
++					m[4] * lx + m[5] * ly + m[6] * lz + m[7],
++					m[8] * lx + m[9] * ly + m[10] * lz + m[11]);
++			if (!v.is_finite()) {
++				finite = false;
++				break;
++			}
++			corners[c] = v;
++			depth_min = MIN(depth_min, -v.z);
++			depth_max = MAX(depth_max, -v.z);
++		}
++		if (!finite || depth_max < near_depth) {
++			continue; // Broken transform, or entirely behind the camera.
++		}
++
++		// Screen rectangle of the volume clipped to the visible side of the
++		// near plane: corners in front of it plus edge crossings.
++		float px_min = 1e30f;
++		float py_min = 1e30f;
++		float px_max = -1e30f;
++		float py_max = -1e30f;
++		bool any_point = false;
++		auto add_point = [&](const Vector3 &p_point) {
++			const Vector3 ndc = projection.xform(p_point);
++			if (!ndc.is_finite()) {
++				return;
++			}
++			const float px = (ndc.x * 0.5f + 0.5f) * pixel_w;
++			const float py = (ndc.y * 0.5f + 0.5f) * pixel_h;
++			px_min = MIN(px_min, px);
++			px_max = MAX(px_max, px);
++			py_min = MIN(py_min, py);
++			py_max = MAX(py_max, py);
++			any_point = true;
++		};
++		for (uint32_t c = 0; c < 8; c++) {
++			const float d = -corners[c].z;
++			if (d >= near_depth) {
++				add_point(corners[c]);
++			}
++			for (uint32_t bit = 1; bit < 8; bit <<= 1) {
++				if (c & bit) {
++					continue;
++				}
++				const uint32_t o = c | bit;
++				const float od = -corners[o].z;
++				if ((d < near_depth) != (od < near_depth)) {
++					const float t = (near_depth - d) / (od - d);
++					add_point(corners[c] + (corners[o] - corners[c]) * t);
++				}
++			}
++		}
++		if (!any_point || px_max < 0.0f || py_max < 0.0f || px_min > pixel_w || py_min > pixel_h) {
++			continue; // Off screen.
++		}
++		// One pixel of margin absorbs rounding against the rasterizer.
++		const uint32_t tx0 = uint32_t(CLAMP(Math::floor((px_min - 1.0f) / tile_size), 0.0f, float(width - 1)));
++		const uint32_t tx1 = uint32_t(CLAMP(Math::floor((px_max + 1.0f) / tile_size), 0.0f, float(width - 1)));
++		const uint32_t ty0 = uint32_t(CLAMP(Math::floor((py_min - 1.0f) / tile_size), 0.0f, float(height - 1)));
++		const uint32_t ty1 = uint32_t(CLAMP(Math::floor((py_max + 1.0f) / tile_size), 0.0f, float(height - 1)));
++
++		// Depth slices, same mapping as the scene shader: -z / z_far * 32.
++		uint32_t z0 = uint32_t(CLAMP(Math::floor(depth_min * inv_z_far * 32.0f), 0.0f, 31.0f));
++		uint32_t z1 = uint32_t(CLAMP(Math::floor(depth_max * inv_z_far * 32.0f), 0.0f, 31.0f));
++		if (e.touches_near) {
++			z0 = 0;
++		}
++		if (e.touches_far) {
++			z1 = 31;
++		}
++
++		const uint32_t index = e.original_index;
++		const uint32_t store_word = index >> 5;
++		const uint32_t store_bit = 1u << (index & 0x1F);
++		uint32_t *type_base = data + e.type * type_words;
++		for (uint32_t ty = ty0; ty <= ty1; ty++) {
++			for (uint32_t tx = tx0; tx <= tx1; tx++) {
++				uint32_t *cluster = type_base + (ty * width + tx) * stride;
++				cluster[store_word] |= store_bit;
++				for (uint32_t z = z0; z <= z1; z++) {
++					uint32_t minmax = cluster[div32 + z];
++					if (minmax == 0) {
++						minmax = 0xFFFF; // Min 0xFFFF, max 0: empty.
++					}
++					const uint32_t elem_min = MIN(index, minmax & 0xFFFF);
++					const uint32_t elem_max = MAX(index + 1, minmax >> 16); // Stored plus one, zero means empty.
++					cluster[div32 + z] = elem_min | (elem_max << 16);
++				}
++			}
++		}
++	}
++
++	return words;
++}
++
++void ClusterBuilderRD::_prodot_bake_cpu() {
++	if (cluster_buffer.is_null()) {
++		return;
++	}
++	const uint32_t words = _prodot_fill_cpu();
++	uint32_t *data = prodot_cpu_words.ptr();
++	RENDER_TIMESTAMP("Upload 3D Cluster (CPU)");
++	if (words > 0) {
++		RD::get_singleton()->buffer_update(cluster_buffer, 0, sizeof(uint32_t) * words, data);
++	}
++	if (prodot_uploaded_words > words) {
++		// Sections used last frame but not now must read as empty.
++		RD::get_singleton()->buffer_clear(cluster_buffer, sizeof(uint32_t) * words, sizeof(uint32_t) * (prodot_uploaded_words - words));
++	}
++	prodot_uploaded_words = words;
++}
++
+ void ClusterBuilderRD::debug(ElementType p_element) {
+ 	ERR_FAIL_COND(debug_uniform_set.is_null());
+ 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.h b/servers/rendering/renderer_rd/cluster_builder_rd.h
+index e9aa392..47a7702 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.h
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.h
+@@ -33,6 +33,7 @@
+ #include "servers/rendering/renderer_rd/shaders/cluster_debug.glsl.gen.h"
+ #include "servers/rendering/renderer_rd/shaders/cluster_render.glsl.gen.h"
+ #include "servers/rendering/renderer_rd/shaders/cluster_store.glsl.gen.h"
++#include "core/templates/local_vector.h"
+ #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+ 
+ class ClusterBuilderSharedDataRD {
+@@ -88,9 +89,17 @@ class ClusterBuilderSharedDataRD {
+ 	} cluster_render;
+ 
+ 	// Prodot: light cluster pass variant, from user://prodot_boot.cfg [gpu]
+-	// cluster_pass: 0 = stock (4x MSAA pass without attachments), 1 = single
++	// cluster_mode: 0 = stock (4x MSAA pass without attachments), 1 = single
+ 	// sample pass without attachments, 2 = single sample pass with a real
+-	// colour attachment. cluster_guards = false drops the bounds checks.
++	// colour attachment, 3 = built on the CPU and uploaded with a buffer copy
++	// (no light volume draw, no cluster_store dispatch; default on Android).
++	// cluster_guards = false drops the bounds checks.
++	enum {
++		PRODOT_CLUSTER_MSAA = 0,
++		PRODOT_CLUSTER_SINGLE = 1,
++		PRODOT_CLUSTER_ATTACHMENT = 2,
++		PRODOT_CLUSTER_CPU = 3,
++	};
+ 	int prodot_cluster_pass = 0;
+ 	bool prodot_cluster_guards = true;
+ 
+@@ -215,6 +224,14 @@ private:
+ 	RID cluster_render_uniform_set;
+ 	RID cluster_store_uniform_set;
+ 
++	// Prodot: CPU cluster build (cluster_mode = 3). Same buffer layout the
++	// cluster_store shader writes, filled here and uploaded each frame.
++	LocalVector<uint32_t> prodot_cpu_words;
++	uint32_t prodot_uploaded_words = 0; // Words that may hold data from the last upload.
++	bool _prodot_cpu_mode() const;
++	uint32_t _prodot_fill_cpu(); // Returns the words written (used type sections).
++	void _prodot_bake_cpu();
++
+ 	// Persistent data.
+ 
+ 	void _clear();

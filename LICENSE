@@ -1,0 +1,21 @@
+Proprietary License (Temporary Closed-Source)
+
+Copyright (c) 2026 dangvietanh0 / Prodot Studio.
+All rights reserved.
+
+Prodot Studio's original source code, custom shaders, Java media/storage bridges,
+UI layouts, artwork, and assets in this repository are temporarily closed-source
+and proprietary. Without prior written permission from the copyright holder, you
+may not copy, redistribute, publish, sublicense, sell, or use the original
+Prodot Studio source code or derived builds outside authorized development and
+testing.
+
+---
+
+Third-Party Components:
+
+Prodot Studio is built on Godot Engine 4.7.2-stable (licensed under the MIT
+License) and bundles third-party fonts (IBM Plex Sans / IBM Plex Mono under
+SIL OFL 1.1) and icons (Lucide under the ISC License). Those third-party
+components remain governed by their respective licenses. See THIRD_PARTY.md and
+studio/assets/licenses/ for full notices.

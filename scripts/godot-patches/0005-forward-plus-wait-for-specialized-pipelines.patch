@@ -1,0 +1,40 @@
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h
+@@ -447,6 +447,11 @@
+ 
+ 	static RenderForwardClustered *singleton;
+ 
++	// Prodot patch 0005: when true, draws wait for the specialized pipeline
++	// instead of drawing with the ubershader while it compiles in the
++	// background. See rendering/shading/wait_for_specialized_pipelines.
++	bool wait_for_specialized_pipelines = false;
++
+ 	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false);
+ 	void _setup_voxelgis(const PagedArray<RID> &p_voxelgis);
+ 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -520,7 +520,14 @@
+ 
+ 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
+ 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+-				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader, pipeline_source);
++				// Prodot patch 0005: optionally stall for the specialized pipeline so a
++				// frame is never drawn with the ubershader. Single-frame renders (a
++				// paused live render, every exported frame) otherwise keep the
++				// ubershader result, and on Mali GPUs that result loses the
++				// directional light. If the specialized pipeline fails to compile,
++				// the loop still falls back to the ubershader.
++				const bool wait_for_pipeline = pipeline_key.ubershader || wait_for_specialized_pipelines;
++				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, wait_for_pipeline, pipeline_source);
+ 
+ 				if (pipeline_rd.is_valid()) {
+ 					pipeline_valid = true;
+@@ -5127,6 +5134,7 @@
+ 
+ RenderForwardClustered::RenderForwardClustered() {
+ 	singleton = this;
++	wait_for_specialized_pipelines = GLOBAL_DEF_RST("rendering/shading/wait_for_specialized_pipelines", false);
+ 
+ 	/* SCENE SHADER */
+ 

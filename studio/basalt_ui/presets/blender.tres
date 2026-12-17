@@ -1,0 +1,33 @@
+[gd_resource type="Resource" script_class="BSPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://basalt_ui/bs_preset.gd" id="1_bsp"]
+
+[resource]
+script = ExtResource("1_bsp")
+display_name = "Blender-like"
+density = -1
+ui_scale = 1.0
+toggle_shape = 1
+accent = Color(0.27843, 0.44706, 0.70196, 1.0)
+success = Color(0.30196, 0.61961, 0.35294, 1.0)
+warning = Color(0.90980, 0.49020, 0.05098, 1.0)
+danger = Color(0.80000, 0.29020, 0.24706, 1.0)
+info = Color(0.35294, 0.56078, 0.81569, 1.0)
+screen = Color(0.10196, 0.10196, 0.10196, 1.0)
+field = Color(0.11373, 0.11373, 0.11373, 1.0)
+base = Color(0.14118, 0.14118, 0.14118, 1.0)
+panel = Color(0.18824, 0.18824, 0.18824, 1.0)
+control_lo = Color(0.16863, 0.16863, 0.16863, 1.0)
+control = Color(0.29020, 0.29020, 0.29020, 1.0)
+control_hi = Color(0.35294, 0.35294, 0.35294, 1.0)
+line = Color(0.12157, 0.12157, 0.12157, 1.0)
+line_strong = Color(0.10196, 0.10196, 0.10196, 1.0)
+line_hover = Color(0.54118, 0.54118, 0.54118, 1.0)
+text = Color(0.90196, 0.90196, 0.90196, 1.0)
+text_hi = Color(1.00000, 1.00000, 1.00000, 1.0)
+text_dim = Color(0.70588, 0.70588, 0.70588, 1.0)
+text_faint = Color(0.52549, 0.52549, 0.52549, 1.0)
+text_off = Color(0.37255, 0.37255, 0.37255, 1.0)
+hover_tint = Color(1, 1, 1, 0.06)
+font_size_offset = 0
+tabular_numbers = true

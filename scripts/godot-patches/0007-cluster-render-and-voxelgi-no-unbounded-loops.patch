@@ -1,0 +1,136 @@
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.cpp b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+index 1df4b60..938e03c 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.cpp
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.cpp
+@@ -471,7 +471,9 @@ void ClusterBuilderRD::bake_cluster() {
+ 
+ 		// Render elements.
+ 		{
+-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
++			// Prodot: breadcrumb so a GPU hang in light clustering shows up in
++			// the device-lost log as "DEBUG_PASS | User data: 193".
++			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0u, Rect2(), RDD::BreadcrumbMarker::DEBUG_PASS | 0xC1u);
+ 			ClusterBuilderSharedDataRD::ClusterRender::PushConstant push_constant = {};
+ 
+ 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);
+diff --git a/servers/rendering/renderer_rd/cluster_builder_rd.h b/servers/rendering/renderer_rd/cluster_builder_rd.h
+index 49b039a..3a77f01 100644
+--- a/servers/rendering/renderer_rd/cluster_builder_rd.h
++++ b/servers/rendering/renderer_rd/cluster_builder_rd.h
+@@ -259,7 +259,18 @@ public:
+ 		// If the spot angle is above the threshold, we need a sphere instead of a cone for building the clusters
+ 		// since the cone gets too flat/large (spot angle close to 90 degrees) or
+ 		// can't even cover the affected area of the light (spot angle above 90 degrees).
+-		if (p_type == LIGHT_TYPE_OMNI || (p_type == LIGHT_TYPE_SPOT && p_spot_aperture > WIDE_SPOT_ANGLE_THRESHOLD_DEG)) {
++		// Prodot: on Android/iOS every spot light is clustered with the omni
++		// light sphere instead of the cone mesh. A spot light in a Forward+
++		// frame hung Mali GPUs before the frame's first shadow pass while omni
++		// lights never did; the sphere bounds the cone, and the scene shader
++		// still applies the exact cone test, so only cluster culling gets a
++		// little looser.
++#if defined(ANDROID_ENABLED) || defined(APPLE_EMBEDDED_ENABLED) || defined(PRODOT_SPOT_CLUSTER_SPHERE)
++		const bool spot_as_sphere = true;
++#else
++		const bool spot_as_sphere = false;
++#endif
++		if (p_type == LIGHT_TYPE_OMNI || (p_type == LIGHT_TYPE_SPOT && (spot_as_sphere || p_spot_aperture > WIDE_SPOT_ANGLE_THRESHOLD_DEG))) {
+ 			radius *= shared->sphere_overfit; // Overfit icosphere.
+ 
+ 			float depth = -xform.origin.z;
+diff --git a/servers/rendering/renderer_rd/shaders/cluster_render.glsl b/servers/rendering/renderer_rd/shaders/cluster_render.glsl
+index 126bd75..5f8e1e8 100644
+--- a/servers/rendering/renderer_rd/shaders/cluster_render.glsl
++++ b/servers/rendering/renderer_rd/shaders/cluster_render.glsl
+@@ -117,30 +117,16 @@ void main() {
+ 
+ 	uint aux = 0;
+ 
+-	uint cluster_thread_group_index;
++	// Prodot: every fragment ORs its own bits. Upstream first groups lanes of
++	// the same cluster with an unbounded `while (true)` loop around
++	// subgroupBroadcastFirst()/subgroupBallot() inside a branch that skips
++	// helper invocations. Drivers that still count helper lanes as active
++	// there broadcast an offset that no remaining lane matches, so the loop
++	// never exits and the GPU hangs (device lost) as soon as a light volume,
++	// such as a spot light cone, is rasterized. The result is the same bit
++	// set, just without the atomic-merging optimization.
+ 	if (!sc_use_helper_check || !gl_HelperInvocation) {
+-		//https://advances.realtimerendering.com/s2017/2017_Sig_Improved_Culling_final.pdf
+-
+-		uvec4 mask;
+-
+-		while (true) {
+-			// find the cluster offset of the first active thread
+-			// threads that did break; go inactive and no longer count
+-			uint first = subgroupBroadcastFirst(cluster_offset);
+-			// update the mask for thread that match this cluster
+-			mask = subgroupBallot(first == cluster_offset);
+-			if (first == cluster_offset) {
+-				// This thread belongs to the group of threads that match this offset,
+-				// so exit the loop.
+-				break;
+-			}
+-		}
+-
+-		cluster_thread_group_index = subgroupBallotExclusiveBitCount(mask);
+-
+-		if (cluster_thread_group_index == 0) {
+-			aux = atomicOr(cluster_render.data[usage_write_offset], usage_write_bit);
+-		}
++		aux = atomicOr(cluster_render.data[usage_write_offset], usage_write_bit);
+ 	}
+ 
+ 	//find the current element in the depth usage list and mark the current depth as used
+@@ -152,10 +138,7 @@ void main() {
+ 	uint z_write_bit = 1 << z_bit;
+ 
+ 	if (!sc_use_helper_check || !gl_HelperInvocation) {
+-		z_write_bit = subgroupOr(z_write_bit); //merge all Zs
+-		if (cluster_thread_group_index == 0) {
+-			aux = atomicOr(cluster_render.data[z_write_offset], z_write_bit);
+-		}
++		aux = atomicOr(cluster_render.data[z_write_offset], z_write_bit);
+ 	}
+ 
+ #ifdef USE_ATTACHMENT
+diff --git a/servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl b/servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl
+index 8fb1c9d..5e7c31f 100644
+--- a/servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl
++++ b/servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl
+@@ -180,7 +180,15 @@ layout(rgba8, set = 0, binding = 11) uniform restrict image3D color_texture;
+ float raymarch(float distance, float distance_adv, vec3 from, vec3 direction) {
+ 	vec3 cell_size = 1.0 / vec3(params.limits);
+ 	float occlusion = 1.0;
+-	while (distance > 0.5) { //use this to avoid precision errors
++	// Prodot: bounded march. A non-finite distance or step (light exactly on a
++	// cell centre, or fast-math folding a NaN compare to true on mobile shader
++	// compilers) otherwise never leaves the loop and the GPU hangs.
++	if (!(distance < 4096.0) || !(distance_adv >= 0.5)) {
++		return occlusion;
++	}
++	uint march_steps = 0u;
++	while (distance > 0.5 && march_steps < 2048u) { //use this to avoid precision errors
++		march_steps++;
+ 		float advance = texture(sampler3D(texture_sdf, texture_sampler), from * cell_size).r * 255.0 - 1.0;
+ 		if (advance < 0.0) {
+ 			occlusion = 0.0;
+@@ -225,6 +233,9 @@ bool compute_light_vector(uint light, vec3 pos, out float attenuation, out vec3
+ 				lights.data[light].attenuation);
+ 
+ 		if (lights.data[light].type == LIGHT_TYPE_SPOT) {
++			if (!(distance > 0.0001)) {
++				return false; // Prodot: cell at the light origin, no cone direction.
++			}
+ 			vec3 rel = normalize(pos - light_pos);
+ 			float cos_spot_angle = lights.data[light].cos_spot_angle;
+ 			float cos_angle = dot(rel, lights.data[light].direction);
+@@ -288,6 +299,9 @@ bool compute_light_at_pos(uint index, vec3 pos, vec3 normal, inout vec3 light, i
+ 		return false;
+ 	}
+ 
++	if (!(length(pos - light_pos) > 0.0001)) {
++		return false; // Prodot: no direction (would normalize a zero vector).
++	}
+ 	light_dir = normalize(pos - light_pos);
+ 
+ 	if (attenuation < 0.01 || (length(normal) > 0.2 && dot(normal, light_dir) >= 0)) {

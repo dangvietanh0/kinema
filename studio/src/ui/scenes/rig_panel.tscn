@@ -1,0 +1,346 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/ui/rig_panel.gd" id="1_rig_panel"]
+
+[node name="RigPanel" type="VBoxContainer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 0
+script = ExtResource("1_rig_panel")
+
+[node name="ModeMargin" type="MarginContainer" parent="."]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 4
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 4
+
+[node name="ModeBox" type="VBoxContainer" parent="ModeMargin"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RigModeLabel" type="Label" parent="ModeMargin/ModeBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Pose"
+
+[node name="RigModeHint" type="Label" parent="ModeMargin/ModeBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Pose · drag a bone to rotate, or use the gizmo."
+
+[node name="RigScroll" type="ScrollContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="ContentMargin" type="MarginContainer" parent="RigScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 10
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 16
+
+[node name="Content" type="VBoxContainer" parent="RigScroll/ContentMargin"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="RigEmptyState" type="VBoxContainer" parent="RigScroll/ContentMargin/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RigEmpty" type="Label" parent="RigScroll/ContentMargin/Content/RigEmptyState"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "No rig on the selected object."
+autowrap_mode = 3
+
+[node name="EmptyActions" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/RigEmptyState"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="AddRigButton" type="Button" parent="RigScroll/ContentMargin/Content/RigEmptyState/EmptyActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+theme_type_variation = &"PrimaryButton"
+text = "Add rig"
+
+[node name="ImportModelButton" type="Button" parent="RigScroll/ContentMargin/Content/RigEmptyState/EmptyActions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"QuietButton"
+text = "Import model"
+
+[node name="Sections" type="VBoxContainer" parent="RigScroll/ContentMargin/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RigRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="RigPicker" type="OptionButton" parent="RigScroll/ContentMargin/Content/Sections/RigRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+
+[node name="BoneTreeHost" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="BoneInspector" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="InspectorHead" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector"]
+layout_mode = 2
+
+[node name="InspectorTitle" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/InspectorHead"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "BONE"
+
+[node name="ResetPoseButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/InspectorHead"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Reset pose"
+
+[node name="ResetAllPoseButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/InspectorHead"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Reset all bone poses"
+
+[node name="ImportedRigNote" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "Imported skeleton: rest editing is locked. Pose and IK still work."
+autowrap_mode = 3
+
+[node name="RestSection" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="RestSectionLabel" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/RestSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "REST"
+
+[node name="RestPosRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/RestSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RestRotRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/RestSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RestScaleRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/RestSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RestMetricsRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/RestSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PoseSection" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PoseSectionLabel" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/PoseSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "POSE"
+
+[node name="PosePosRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/PoseSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="PoseRotRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/PoseSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="PoseScaleRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneInspector/PoseSection"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="SkinSection" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="SkinTitle" type="Label" parent="RigScroll/ContentMargin/Content/Sections/SkinSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "SKIN"
+
+[node name="SkinRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/SkinSection"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="BindMeshPicker" type="OptionButton" parent="RigScroll/ContentMargin/Content/Sections/SkinSection/SkinRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+
+[node name="BindButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/SkinSection/SkinRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+theme_type_variation = &"PrimaryButton"
+text = "Bind"
+
+[node name="RebindButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/SkinSection/SkinRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Rebind"
+
+[node name="UnbindButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/SkinSection/SkinRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Unbind"
+
+[node name="BindSummary" type="Label" parent="RigScroll/ContentMargin/Content/Sections/SkinSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Not bound."
+autowrap_mode = 3
+
+[node name="RebindNote" type="Label" parent="RigScroll/ContentMargin/Content/Sections/SkinSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Change influence scale, then Rebind to apply."
+autowrap_mode = 3
+
+[node name="BoneKeysSection" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="KeysHead" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="KeysTitle" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysHead"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+text = "BONE KEYS"
+
+[node name="KeyBoneLabel" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysHead"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+
+[node name="KeyCountLabel" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysHead"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+
+[node name="KeysRow" type="HBoxContainer" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="PrevBoneKey" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Previous bone key"
+
+[node name="NextBoneKey" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Next bone key"
+
+[node name="DeleteBoneKey" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(44, 44)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "Delete the selected bone key"
+
+[node name="KeysSpacer" type="Control" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="KeyBoneButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Key bone"
+
+[node name="KeyPoseButton" type="Button" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection/KeysRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 44)
+layout_mode = 2
+focus_mode = 0
+theme_type_variation = &"SmallButton"
+text = "Key pose"
+
+[node name="KeyChannelsCaption" type="Label" parent="RigScroll/ContentMargin/Content/Sections/BoneKeysSection"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Rotation, position and scale"
+
+[node name="PosePanelHost" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0
+
+[node name="IKPanelHost" type="VBoxContainer" parent="RigScroll/ContentMargin/Content/Sections"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 0

@@ -1,0 +1,51 @@
+diff --git a/servers/rendering/renderer_rd/shaders/environment/gi.glsl b/servers/rendering/renderer_rd/shaders/environment/gi.glsl
+index 83bc643..7de8802 100644
+--- a/servers/rendering/renderer_rd/shaders/environment/gi.glsl
++++ b/servers/rendering/renderer_rd/shaders/environment/gi.glsl
+@@ -401,8 +401,16 @@ void sdfgi_process(vec3 vertex, vec3 normal, vec3 reflection, float roughness, o
+ 			float softness = 0.2 + min(1.0, roughness * 5.0) * 4.0; //approximation to roughness so it does not seem like a hard fade
+ 			uint i = 0;
+ 			bool found = false;
+-			while (true) {
+-				if (length(ray_pos) >= max_distance || light_accum.a > 0.99) {
++			// Prodot: this reflection march was `while (true)`, ending only on
++			// distance or opacity. A NaN ray position (or one that stops
++			// advancing) never ends it: on Mali the GI dispatch then holds every
++			// shader core until the driver kills the context
++			// (RESOURCE_EVICTION_TIMEOUT, then device lost). Bound the
++			// iterations and leave on a non-finite position.
++			uint march_steps = 0u;
++			while (march_steps < 2048u) {
++				march_steps++;
++				if (length(ray_pos) >= max_distance || light_accum.a > 0.99 || any(isnan(ray_pos)) || any(isinf(ray_pos))) {
+ 					break;
+ 				}
+ 				if (!found && i >= cascade && length(ray_pos) < radius_sizes[i]) {
+@@ -617,7 +625,10 @@ void process_gi(ivec2 pos, vec3 vertex, inout vec4 ambient_light, inout vec4 ref
+ 
+ 	vec3 normal = normal_roughness.xyz;
+ 
+-	if (normal.length() > 0.5) {
++	// Prodot: `normal.length()` is the component count (always 3) in GLSL, so
++	// this never rejected anything; a NaN normal went on into the SDFGI ray
++	// march below. length() of a NaN vector is NaN, which fails the test.
++	if (length(normal) > 0.5) {
+ 		//valid normal, can do GI
+ 		float roughness = normal_roughness.w;
+ 		bool dynamic_object = roughness > 0.5;
+diff --git a/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl b/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl
+index 310bcd3..40fccf1 100644
+--- a/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl
++++ b/servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl
+@@ -219,8 +219,10 @@ void main() {
+ 			float max_advance = min(tmax.x, min(tmax.y, tmax.z));
+ 
+ 			float advance = 0.0;
++			uint march_steps = 0u; // Prodot: bounded, like the other SDF marches.
+ 
+-			while (advance < max_advance) {
++			while (advance < max_advance && march_steps < 1024u) {
++				march_steps++;
+ 				//read how much to advance from SDF
+ 				uvw = (pos + ray_dir * advance) * pos_to_uvw;
+ 

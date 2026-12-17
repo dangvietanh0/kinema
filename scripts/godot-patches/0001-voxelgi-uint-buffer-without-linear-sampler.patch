@@ -1,0 +1,17 @@
+diff --git a/servers/rendering/renderer_rd/environment/gi.cpp b/servers/rendering/renderer_rd/environment/gi.cpp
+index e6534cd..83ae83d 100644
+--- a/servers/rendering/renderer_rd/environment/gi.cpp
++++ b/servers/rendering/renderer_rd/environment/gi.cpp
+@@ -4073,7 +4073,11 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
+ 		pipeline_specialization |= SHADER_SPECIALIZATION_USE_VRS;
+ 	}
+ 
+-	bool without_sampler = RD::get_singleton()->sampler_is_format_supported_for_filter(RD::DATA_FORMAT_R8G8_UINT, RD::SAMPLER_FILTER_LINEAR);
++	// Prodot: the VoxelGI buffer is R8G8_UINT and is only ever read with texelFetch().
++	// Integer formats are never linear-filterable, so binding it through a linear
++	// sampler is invalid Vulkan (VUID-vkCmdDispatch-magFilter-04553) and faults Mali
++	// GPUs. The upstream check was inverted; always use the sampler-less variant.
++	bool without_sampler = true;
+ 	Mode mode;
+ 	if (use_sdfgi && use_voxel_gi_instances) {
+ 		mode = without_sampler ? MODE_COMBINED_WITHOUT_SAMPLER : MODE_COMBINED;
