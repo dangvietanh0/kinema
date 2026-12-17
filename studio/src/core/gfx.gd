@@ -109,16 +109,24 @@ const ISO_DEPTH_PREPASS_SETTING := "rendering/driver/depth_prepass/enable"
 const ISO_BOOT_PATH := "user://prodot_boot.cfg"
 const ISO_PIPELINE_MODES := {"wait": 0, "godot": 1, "uber": 2}
 const ISO_REFRESH_MODES := ["settle", "once", "continuous"]
-const ISO_CLUSTER_PASSES := {"msaa": 0, "single": 1, "attachment": 2}
+## Light cluster build (patch 0014 reads "cluster_mode"): cpu = built on the
+## CPU and uploaded, no light-volume draw or compute pass (the Forward+ crash
+## fix, default); the others are Godot's GPU pass variants from patch 0013.
+const ISO_CLUSTER_MODES := {"cpu": 3, "msaa": 0, "single": 1, "attachment": 2}
+const ISO_CLUSTER_DEFAULT := "cpu"
+const ISO_SUBGROUP_MODES := {"auto": 0, "on": 1, "off": 2}
 var iso_depth_prepass := true
 var iso_pipeline_mode := "wait"
-var iso_subgroups := true
+## Subgroup ops in the Forward+ clustered light loops (patch 0015 reads
+## "fragment_subgroups"): auto = off on Mali and PowerVR, where they fault the
+## GPU, on elsewhere.
+var iso_fragment_subgroups := "auto"
 var iso_refresh := "settle"
-var iso_cluster_pass := "msaa"
+var iso_cluster_mode := ISO_CLUSTER_DEFAULT
 var iso_cluster_guards := true
 ## What the running renderer was started with (the boot file is read once).
-var iso_subgroups_active := true
-var iso_cluster_pass_active := "msaa"
+var iso_fragment_subgroups_active := "auto"
+var iso_cluster_mode_active := ISO_CLUSTER_DEFAULT
 var iso_cluster_guards_active := true
 var ssao_half_res := true
 var shadow_16bit := false
@@ -175,8 +183,8 @@ func _ready() -> void:
 	load_preferences()
 	# The renderer already started with the boot file of the previous launch.
 	var boot := read_boot_state()
-	iso_subgroups_active = bool(boot["subgroups"])
-	iso_cluster_pass_active = str(boot["cluster_pass"])
+	iso_fragment_subgroups_active = str(boot["fragment_subgroups"])
+	iso_cluster_mode_active = str(boot["cluster_mode"])
 	iso_cluster_guards_active = bool(boot["cluster_guards"])
 	write_boot_flags()
 	Diag.set_context("isolation", isolation_summary())
@@ -1089,9 +1097,9 @@ func to_dict() -> Dictionary:
 		"gpu_diagnostics": gpu_diagnostics,
 		"iso_depth_prepass": iso_depth_prepass,
 		"iso_pipeline_mode": iso_pipeline_mode,
-		"iso_subgroups": iso_subgroups,
+		"iso_fragment_subgroups": iso_fragment_subgroups,
 		"iso_refresh": iso_refresh,
-		"iso_cluster_pass": iso_cluster_pass,
+		"iso_cluster_mode": iso_cluster_mode,
 		"iso_cluster_guards": iso_cluster_guards,
 		"ssao_half_res": ssao_half_res,
 		"shadow_16bit": shadow_16bit,
@@ -1142,8 +1150,10 @@ func load_preferences() -> void:
 		iso_pipeline_mode = "wait"
 	if not iso_refresh in ISO_REFRESH_MODES:
 		iso_refresh = "settle"
-	if not ISO_CLUSTER_PASSES.has(iso_cluster_pass):
-		iso_cluster_pass = "msaa"
+	if not ISO_CLUSTER_MODES.has(iso_cluster_mode):
+		iso_cluster_mode = ISO_CLUSTER_DEFAULT
+	if not ISO_SUBGROUP_MODES.has(iso_fragment_subgroups):
+		iso_fragment_subgroups = "auto"
 
 func save_preferences() -> void:
 	var file := FileAccess.open(PATH, FileAccess.WRITE)
@@ -1155,7 +1165,7 @@ func save_preferences() -> void:
 ## Change one isolation switch. Unlike set_option() this never moves the
 ## graphics preset to Custom: the switches are a test tool, not a look.
 func set_isolation(key: String, value: Variant) -> void:
-	if not key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_subgroups", "iso_refresh", "iso_cluster_pass", "iso_cluster_guards"]:
+	if not key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_fragment_subgroups", "iso_refresh", "iso_cluster_mode", "iso_cluster_guards"]:
 		return
 	Diag.event("gpu", "isolation %s = %s" % [key, str(value)])
 	set(key, value)
@@ -1168,9 +1178,9 @@ func set_isolation(key: String, value: Variant) -> void:
 func reset_isolation() -> void:
 	iso_depth_prepass = true
 	iso_pipeline_mode = "wait"
-	iso_subgroups = true
+	iso_fragment_subgroups = "auto"
 	iso_refresh = "settle"
-	iso_cluster_pass = "msaa"
+	iso_cluster_mode = ISO_CLUSTER_DEFAULT
 	iso_cluster_guards = true
 	Diag.event("gpu", "isolation switches reset")
 	save_preferences()
@@ -1180,47 +1190,71 @@ func reset_isolation() -> void:
 	changed.emit()
 
 func isolation_default() -> bool:
-	return (iso_depth_prepass and iso_pipeline_mode == "wait" and iso_subgroups and iso_refresh == "settle"
-		and iso_cluster_pass == "msaa" and iso_cluster_guards
-		and iso_subgroups_active and iso_cluster_pass_active == "msaa" and iso_cluster_guards_active)
+	return (iso_depth_prepass and iso_pipeline_mode == "wait" and iso_fragment_subgroups == "auto" and iso_refresh == "settle"
+		and iso_cluster_mode == ISO_CLUSTER_DEFAULT and iso_cluster_guards
+		and iso_fragment_subgroups_active == "auto" and iso_cluster_mode_active == ISO_CLUSTER_DEFAULT and iso_cluster_guards_active)
 
 ## Switches read by the engine only when the renderer starts.
 func restart_pending() -> bool:
-	return (iso_subgroups != iso_subgroups_active or iso_cluster_pass != iso_cluster_pass_active
+	return (iso_fragment_subgroups != iso_fragment_subgroups_active or iso_cluster_mode != iso_cluster_mode_active
 		or iso_cluster_guards != iso_cluster_guards_active)
 
 ## Boot-time flags for engine patch 0012, read when the renderer starts.
 func write_boot_flags(path: String = ISO_BOOT_PATH) -> void:
 	var config := ConfigFile.new()
-	config.set_value("gpu", "no_subgroups", not iso_subgroups)
-	config.set_value("gpu", "cluster_pass", int(ISO_CLUSTER_PASSES.get(iso_cluster_pass, 0)))
+	config.set_value("gpu", "fragment_subgroups", int(ISO_SUBGROUP_MODES.get(iso_fragment_subgroups, 0)))
+	config.set_value("gpu", "cluster_mode", int(ISO_CLUSTER_MODES.get(iso_cluster_mode, ISO_CLUSTER_MODES[ISO_CLUSTER_DEFAULT])))
 	config.set_value("gpu", "no_cluster_guards", not iso_cluster_guards)
 	config.save(path)
 
-func read_boot_subgroups(path: String = ISO_BOOT_PATH) -> bool:
-	return bool(read_boot_state(path)["subgroups"])
+## Whether a subgroup mode leaves the operations on for this GPU, the same
+## test patch 0015 makes on the device and vendor name.
+func subgroups_effective(mode: String, adapter: String = "") -> bool:
+	if mode == "on":
+		return true
+	if mode == "off":
+		return false
+	var gpu := adapter if adapter != "" else RenderingServer.get_video_adapter_name() + " " + RenderingServer.get_video_adapter_vendor()
+	for name in ["Mali", "PowerVR", "ImgTec"]:
+		if gpu.containsn(name):
+			return false
+	return true
 
 ## The boot switches as the engine will read them at the next renderer start.
 func read_boot_state(path: String = ISO_BOOT_PATH) -> Dictionary:
-	var state := {"subgroups": true, "cluster_pass": "msaa", "cluster_guards": true}
+	# A missing file or key means the engine default, which is the CPU build on
+	# Android; "cluster_pass" from 0.2.7-0.2.9 is ignored by patch 0014.
+	var state := {"fragment_subgroups": "auto", "cluster_mode": engine_cluster_default(), "cluster_guards": true}
 	var config := ConfigFile.new()
 	if config.load(path) != OK:
 		return state
-	state["subgroups"] = not bool(config.get_value("gpu", "no_subgroups", false))
-	var pass_index := int(config.get_value("gpu", "cluster_pass", 0))
-	for name in ISO_CLUSTER_PASSES.keys():
-		if int(ISO_CLUSTER_PASSES[name]) == pass_index:
-			state["cluster_pass"] = name
+	# "no_subgroups" (0.2.7-0.3.0, always written) is ignored by patch 0015.
+	var subgroup_index := int(config.get_value("gpu", "fragment_subgroups", 0))
+	for name in ISO_SUBGROUP_MODES.keys():
+		if int(ISO_SUBGROUP_MODES[name]) == subgroup_index:
+			state["fragment_subgroups"] = name
+	var mode_index := int(config.get_value("gpu", "cluster_mode", ISO_CLUSTER_MODES[engine_cluster_default()]))
+	for name in ISO_CLUSTER_MODES.keys():
+		if int(ISO_CLUSTER_MODES[name]) == mode_index:
+			state["cluster_mode"] = name
 	state["cluster_guards"] = not bool(config.get_value("gpu", "no_cluster_guards", false))
 	return state
 
+## What patch 0014 uses when the boot file has no cluster_mode key.
+func engine_cluster_default(platform: String = OS.get_name()) -> String:
+	return "cpu" if platform == "Android" else "msaa"
+
 func isolation_summary() -> String:
-	return "depth_prepass=%s pipelines=%s subgroups=%s refresh=%s cluster_pass=%s cluster_guards=%s" % [
+	return "depth_prepass=%s pipelines=%s subgroups=%s refresh=%s cluster_mode=%s cluster_guards=%s" % [
 		"on" if iso_depth_prepass else "off", iso_pipeline_mode,
-		_boot_text("on" if iso_subgroups_active else "off", "on" if iso_subgroups else "off"),
+		_boot_text(_subgroup_text(iso_fragment_subgroups_active), _subgroup_text(iso_fragment_subgroups)),
 		iso_refresh,
-		_boot_text(iso_cluster_pass_active, iso_cluster_pass),
+		_boot_text(iso_cluster_mode_active, iso_cluster_mode),
 		_boot_text("on" if iso_cluster_guards_active else "off", "on" if iso_cluster_guards else "off")]
+
+func _subgroup_text(mode: String) -> String:
+	var state := "on" if subgroups_effective(mode) else "off"
+	return state if mode == state else "%s/%s" % [mode, state]
 
 func _boot_text(active: String, wanted: String) -> String:
 	return active if active == wanted else "%s (%s after restart)" % [active, wanted]

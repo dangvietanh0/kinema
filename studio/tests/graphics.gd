@@ -623,21 +623,21 @@ func _test_isolation_switches() -> void:
 	print("GRAPHICS STEP: Forward+ isolation switches")
 	var saved := {
 		"iso_depth_prepass": Gfx.iso_depth_prepass, "iso_pipeline_mode": Gfx.iso_pipeline_mode,
-		"iso_subgroups": Gfx.iso_subgroups, "iso_refresh": Gfx.iso_refresh,
-		"iso_subgroups_active": Gfx.iso_subgroups_active, "preset": Gfx.preset,
-		"iso_cluster_pass": Gfx.iso_cluster_pass, "iso_cluster_guards": Gfx.iso_cluster_guards,
-		"iso_cluster_pass_active": Gfx.iso_cluster_pass_active, "iso_cluster_guards_active": Gfx.iso_cluster_guards_active,
+		"iso_fragment_subgroups": Gfx.iso_fragment_subgroups, "iso_refresh": Gfx.iso_refresh,
+		"iso_fragment_subgroups_active": Gfx.iso_fragment_subgroups_active, "preset": Gfx.preset,
+		"iso_cluster_mode": Gfx.iso_cluster_mode, "iso_cluster_guards": Gfx.iso_cluster_guards,
+		"iso_cluster_mode_active": Gfx.iso_cluster_mode_active, "iso_cluster_guards_active": Gfx.iso_cluster_guards_active,
 	}
 	var boot_path := Gfx.ISO_BOOT_PATH
 	var had_boot := FileAccess.file_exists(boot_path)
 	var boot_text := FileAccess.get_file_as_string(boot_path) if had_boot else ""
 
 	var fresh = GfxScript.new()
-	_check(fresh.iso_depth_prepass and fresh.iso_pipeline_mode == "wait" and fresh.iso_subgroups and fresh.iso_refresh == "settle"
-			and fresh.iso_cluster_pass == "msaa" and fresh.iso_cluster_guards,
-		"isolation switches default to the shipped behaviour (pre-pass on, wait for pipelines, subgroups on, settle)")
+	_check(fresh.iso_depth_prepass and fresh.iso_pipeline_mode == "wait" and fresh.iso_fragment_subgroups == "auto" and fresh.iso_refresh == "settle"
+			and fresh.iso_cluster_mode == "cpu" and fresh.iso_cluster_guards,
+		"isolation switches default to the shipped behaviour (pre-pass on, wait for pipelines, subgroups auto, settle, CPU light clusters)")
 	fresh.free()
-	for key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_subgroups", "iso_refresh", "iso_cluster_pass", "iso_cluster_guards"]:
+	for key in ["iso_depth_prepass", "iso_pipeline_mode", "iso_fragment_subgroups", "iso_refresh", "iso_cluster_mode", "iso_cluster_guards"]:
 		_check(Gfx.to_dict().has(key), "%s is a saved graphics preference" % key)
 
 	Gfx.reset_isolation()
@@ -651,26 +651,28 @@ func _test_isolation_switches() -> void:
 		Gfx.set_isolation("iso_pipeline_mode", mode)
 		_check(int(ProjectSettings.get_setting(Gfx.ISO_PIPELINE_SETTING, -9)) == int(Gfx.ISO_PIPELINE_MODES[mode]),
 			"pipelines=%s reaches debug/prodot/pipeline_mode" % mode)
-	Gfx.set_isolation("iso_subgroups", false)
+	Gfx.set_isolation("iso_fragment_subgroups", "off")
 	var cfg := ConfigFile.new()
-	_check(cfg.load(boot_path) == OK and bool(cfg.get_value("gpu", "no_subgroups", false)),
-		"subgroups off is written to the boot file the engine reads at startup")
-	_check(not Gfx.read_boot_subgroups(boot_path), "the boot file reads back as subgroups off")
-	Gfx.iso_subgroups_active = true
+	_check(cfg.load(boot_path) == OK and int(cfg.get_value("gpu", "fragment_subgroups", -1)) == 2
+			and not cfg.has_section_key("gpu", "no_subgroups"),
+		"subgroups off is written as fragment_subgroups=2, the key patch 0015 reads (no stale no_subgroups)")
+	_check(str(Gfx.read_boot_state(boot_path)["fragment_subgroups"]) == "off", "the boot file reads back as subgroups off")
+	Gfx.iso_fragment_subgroups_active = "on"
 	_check(Gfx.isolation_summary().contains("subgroups=on (off after restart)"),
 		"the summary says when a subgroup change waits for a restart (%s)" % Gfx.isolation_summary())
 	Gfx.set_isolation("iso_refresh", "continuous")
-	Gfx.iso_cluster_pass_active = "msaa"
+	Gfx.iso_cluster_mode_active = "cpu"
 	Gfx.iso_cluster_guards_active = true
-	Gfx.set_isolation("iso_cluster_pass", "attachment")
+	Gfx.set_isolation("iso_cluster_mode", "attachment")
 	Gfx.set_isolation("iso_cluster_guards", false)
 	cfg = ConfigFile.new()
-	_check(cfg.load(boot_path) == OK and int(cfg.get_value("gpu", "cluster_pass", -1)) == 2 and bool(cfg.get_value("gpu", "no_cluster_guards", false)),
-		"the cluster pass and its bounds checks are written to the boot file under the keys patch 0013 reads")
+	_check(cfg.load(boot_path) == OK and int(cfg.get_value("gpu", "cluster_mode", -1)) == 2 and bool(cfg.get_value("gpu", "no_cluster_guards", false))
+			and not cfg.has_section_key("gpu", "cluster_pass"),
+		"the cluster mode and its bounds checks are written under the keys patches 0013/0014 read (no stale cluster_pass)")
 	var boot := Gfx.read_boot_state(boot_path)
-	_check(str(boot["cluster_pass"]) == "attachment" and not bool(boot["cluster_guards"]), "the boot file reads back the cluster switches")
+	_check(str(boot["cluster_mode"]) == "attachment" and not bool(boot["cluster_guards"]), "the boot file reads back the cluster switches")
 	_check(Gfx.restart_pending(), "a changed boot switch asks for a restart")
-	_check(Gfx.isolation_summary().contains("cluster_pass=msaa (attachment after restart)") and Gfx.isolation_summary().contains("cluster_guards=on (off after restart)"),
+	_check(Gfx.isolation_summary().contains("cluster_mode=cpu (attachment after restart)") and Gfx.isolation_summary().contains("cluster_guards=on (off after restart)"),
 		"the summary shows the running cluster pass and the one after restart (%s)" % Gfx.isolation_summary())
 	Gfx.set_isolation("bogus_key", true)
 	_check(not Gfx.isolation_default(), "changed switches are not the default")
@@ -680,8 +682,8 @@ func _test_isolation_switches() -> void:
 	loaded.iso_pipeline_mode = "nonsense"
 	loaded.iso_refresh = "nonsense"
 	loaded.load_preferences()
-	_check(loaded.iso_pipeline_mode == "uber" and loaded.iso_refresh == "continuous" and not loaded.iso_depth_prepass and not loaded.iso_subgroups
-			and loaded.iso_cluster_pass == "attachment" and not loaded.iso_cluster_guards,
+	_check(loaded.iso_pipeline_mode == "uber" and loaded.iso_refresh == "continuous" and not loaded.iso_depth_prepass and loaded.iso_fragment_subgroups == "off"
+			and loaded.iso_cluster_mode == "attachment" and not loaded.iso_cluster_guards,
 		"isolation switches persist across a reload")
 	loaded.free()
 	var panel_pending = SettingsPanelScript.new()
@@ -695,11 +697,37 @@ func _test_isolation_switches() -> void:
 	pending_page.queue_free()
 	panel_pending.free()
 	Gfx.reset_isolation()
-	_check(Gfx.read_boot_subgroups(boot_path), "reset writes subgroups back on")
+	_check(str(Gfx.read_boot_state(boot_path)["fragment_subgroups"]) == "auto", "reset writes subgroups back to auto")
 	boot = Gfx.read_boot_state(boot_path)
-	_check(str(boot["cluster_pass"]) == "msaa" and bool(boot["cluster_guards"]), "reset writes the stock cluster pass with bounds checks on")
-	Gfx.iso_subgroups_active = true
-	Gfx.iso_cluster_pass_active = "msaa"
+	_check(str(boot["cluster_mode"]) == "cpu" and bool(boot["cluster_guards"]),
+		"reset writes the CPU light cluster build with bounds checks on")
+	cfg = ConfigFile.new()
+	_check(cfg.load(boot_path) == OK and int(cfg.get_value("gpu", "cluster_mode", -1)) == 3, "the CPU build is cluster_mode 3 in the boot file")
+	# A boot file from 0.2.7-0.2.9 only has cluster_pass = 0: the engine
+	# ignores it, so the app must report the engine default for the platform.
+	var old_boot := ConfigFile.new()
+	old_boot.set_value("gpu", "no_subgroups", false)
+	old_boot.set_value("gpu", "cluster_pass", 0)
+	var old_path := "user://prodot_boot_old_test.cfg"
+	old_boot.save(old_path)
+	_check(str(Gfx.read_boot_state(old_path)["cluster_mode"]) == Gfx.engine_cluster_default(),
+		"an old boot file with only cluster_pass reads as the engine default")
+	_check(str(Gfx.read_boot_state(old_path)["fragment_subgroups"]) == "auto",
+		"an old boot file with no_subgroups=false reads as subgroups auto")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(old_path))
+	_check(Gfx.engine_cluster_default("Android") == "cpu" and Gfx.engine_cluster_default("Linux") == "msaa",
+		"patch 0014 defaults to the CPU build on Android only")
+	_check(not Gfx.subgroups_effective("auto", "Mali-G715 ARM") and not Gfx.subgroups_effective("auto", "PowerVR B-Series BXM-8-256 ImgTec")
+			and Gfx.subgroups_effective("auto", "Adreno (TM) 740 Qualcomm") and Gfx.subgroups_effective("auto", "llvmpipe Unknown"),
+		"subgroups auto is off on Mali and PowerVR, on elsewhere (same list as patch 0015)")
+	_check(Gfx.subgroups_effective("on", "Mali-G715 ARM") and not Gfx.subgroups_effective("off", "Adreno (TM) 740 Qualcomm"),
+		"subgroups on/off override the GPU check")
+	var old_prefs = GfxScript.new()
+	old_prefs.load_preferences()
+	_check(old_prefs.iso_cluster_mode in Gfx.ISO_CLUSTER_MODES, "the saved cluster mode is always a known mode")
+	old_prefs.free()
+	Gfx.iso_fragment_subgroups_active = "auto"
+	Gfx.iso_cluster_mode_active = "cpu"
 	Gfx.iso_cluster_guards_active = true
 	_check(Gfx.isolation_default() and not Gfx.restart_pending(), "reset restores every switch")
 
@@ -713,7 +741,7 @@ func _test_isolation_switches() -> void:
 	for node in page.find_children("*", "Button", true, false):
 		texts.append((node as Button).text)
 	var joined := " | ".join(texts)
-	for expected in ["FORWARD+ ISOLATION", "Depth pre-pass", "Pipelines", "Subgroup light loop", "Live render refresh", "Light cluster pass", "Cluster bounds checks", "Run test scene (60 s)", "Reset switches"]:
+	for expected in ["FORWARD+ ISOLATION", "Depth pre-pass", "Pipelines", "Subgroup light loop", "Live render refresh", "Light cluster build", "Cluster bounds checks", "Run test scene (60 s)", "Reset switches"]:
 		_check(joined.contains(expected), "the Diagnostics page shows '%s'" % expected)
 	page.queue_free()
 	panel.free()

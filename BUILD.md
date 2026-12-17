@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.2.7` (code `14`) |
+| Version | `0.3.1` (code `18`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.2.7-arm64-debug`.
+Artifact name: `Prodot-Studio-0.3.1-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.2.7-arm64-debug.apk
-Prodot-Studio-0.2.7-arm64-debug.apk.sha256
+Prodot-Studio-0.3.1-arm64-debug.apk
+Prodot-Studio-0.3.1-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -228,6 +228,47 @@ validation layer (including GPU-assisted validation):
     `no_cluster_guards=true` removes the bounds checks.
   - On desktop (lavapipe), all modes give pixel-identical images with a spot
     and an omni light, and the Vulkan validation layer reports no errors.
+- `0014`: light clusters built on the CPU (`cluster_mode=3`, default on
+  Android).
+  - Replaces Godot's GPU light-cluster pass: the light-volume draw into a 4x
+    MSAA pass without attachments (fragment-shader storage atomics) and the
+    `cluster_store` compute pass. That pair runs only while an omni light,
+    spot light, area light, decal or reflection probe is in view. It is the
+    Forward+ work that matches the Mali hangs and godot#126079.
+  - Each element's light-volume mesh bounds are moved to view space,
+    clipped at the near plane and projected. Every cluster tile under that
+    rectangle gets the element's bit and the depth slices it spans, in the
+    layout `cluster_store` writes. The result reaches the GPU as a buffer
+    upload. The scene shader is unchanged.
+  - `user://prodot_boot.cfg` `[gpu] cluster_mode`: `3` = CPU, `0`/`1`/`2` =
+    the GPU modes from `0013`. The old `cluster_pass` key is ignored. A
+    missing key means CPU on Android and the stock pass elsewhere.
+  - Checked on desktop (lavapipe) against the GPU pass, over every frame of
+    scenes with spot (cone and wide) and omni lights, a light around the
+    camera, a decal, a reflection probe, and a perspective and an orthogonal
+    camera:
+    - The CPU bits are always a superset of the GPU bits.
+    - The final images are pixel-identical.
+    - Hiding the lights mid-run leaves no stale entries.
+    - The Vulkan validation layer reports no errors.
+    - The only depth slices the CPU build leaves out are ones the GPU pass
+      fills from MSAA attribute extrapolation, 100+ m past the light volume.
+- `0015`: Forward+ scene-shader subgroups off on Mali and PowerVR.
+  - The clustered decal, reflection-probe, omni, spot and area loops use
+    `subgroupBroadcastFirst/Min/Max/Or` in the fragment shader. On a
+    Mali-G715 these fault the GPU (Vulkan device lost) once a positional
+    light is visible. A Godot 4.8 Forward+ build with them removed for Mali
+    ran 56 lights (spot 5–89°, area, decals, probes) on that phone without
+    a crash.
+  - `user://prodot_boot.cfg` `[gpu] fragment_subgroups`: `0` = auto (off
+    when the device or vendor name contains Mali, PowerVR or ImgTec), `1` =
+    on, `2` = off. The older `no_subgroups` key is ignored.
+  - When they are off, the shader does not enable the subgroup extensions.
+  - Checked on desktop (lavapipe): pixel-identical images with subgroups on
+    and off, and no validation errors.
+  - The depth pre-pass stays as is. In 4.7.2 Forward+ the screen-space
+    effects (SSAO and others) need it, so dropping it on tile-based GPUs, as
+    the 4.8 build does, would cost picture quality here.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -271,8 +312,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=14 \
-  -Pexport_version_name=0.2.7 \
+  -Pexport_version_code=18 \
+  -Pexport_version_name=0.3.1 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -317,7 +358,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='14' versionName='0.2.7'
+package: name='studio.prodot.app' versionCode='18' versionName='0.3.1'
 ```
 
 Install on a connected arm64 device:

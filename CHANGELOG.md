@@ -1,5 +1,224 @@
 # Changelog
 
+## 0.3.1 (versionCode 18)
+
+### Forward+ crash on Mali: subgroup operations off (engine patch 0015)
+
+0.3.0 still crashed. A separate Godot 4.8 Forward+ build then ran on the
+same Mali-G715 without a crash: 56 lights, including 16 spot lights from 5°
+to 89°, area lights, decals and reflection probes. Its history narrows the
+cause:
+
+- A compute-based cluster build plus tile-based optimizations alone still
+  crashed.
+- The crash stopped only when the subgroup operations in the scene shader's
+  clustered light loops were turned off for Mali.
+
+That matches 0.3.0, where the GPU cluster pass was gone and the crash was
+not.
+
+The reading of the kernel dump in 0.3.0 was wrong. It took "every compute
+endpoint busy, fragment idle" to mean that no fragment shader was involved.
+How the Mali driver maps its command-stream queues to shader work cannot be
+read that directly, and the test on the device outweighs it.
+
+**The fix**
+
+- On Mali and PowerVR, Forward+ now compiles the clustered decal, probe,
+  omni, spot and area loops without subgroup operations. Each pixel walks
+  its own cluster list.
+- The image is identical; only the work is shared less across pixels.
+- The CPU cluster build from 0.3.0 stays. The other build used the same
+  approach (bounds on the CPU, no light-volume draw).
+
+The *Subgroup light loop* switch in *Diagnostics → Forward+ isolation* is
+now **Auto** / On / Off:
+
+- Auto turns the operations off on Mali and PowerVR and leaves them on
+  elsewhere.
+- The *Active* line shows the result, e.g. `subgroups=auto/off`.
+
+An old boot file (`no_subgroups=false`, written by 0.2.7–0.3.0) is ignored,
+so updating is enough.
+
+The depth pre-pass is unchanged. The 4.8 build also turns it off on
+tile-based GPUs, but in 4.7.2 Forward+ that would also turn off SSAO and the
+other screen-space effects.
+
+### Test plan on the Pixel 9
+
+1. Install 0.3.1. The log shows
+   `Prodot: Forward+ fragment subgroups OFF (mode=auto, GPU ARM Mali-G715)`.
+   The *Active* line shows `subgroups=auto/off`.
+2. Run live render on the project with two spot lights: default settings,
+   then *Live render refresh = Always*.
+3. To confirm the cause, set *Subgroup light loop: On* and restart. The
+   crash should come back.
+
+## 0.3.0 (versionCode 17)
+
+### Forward+ light clustering moved off the GPU (engine patch 0014)
+
+This version reads the Forward+ code and the hang data instead of adding
+another test round.
+
+**What the Mali kernel recorded during the hang**
+
+The kernel dump from the Pixel 9 (`prodot-gpu-hang-20261213-143219`) shows
+this state when the GPU stopped:
+
+| Item | State during the hang |
+| --- | --- |
+| Compute endpoints | 7/7 held (compute and vertex shading) |
+| Tiler | 1 endpoint held |
+| Fragment endpoints | 0/7; the fragment queue is blocked waiting for resources |
+| Kernel fault on every queue | `RESOURCE_EVICTION_TIMEOUT`: the job never yields, so the GPU cannot be shared and is reset |
+
+Two conclusions follow:
+
+- The stuck work is a vertex/tiler or compute job, not a fragment shader.
+  The per-pixel light loops and PCSS shadow filters are therefore not the
+  cause. Their loops are bounded in any case.
+- The screen had already frozen about 4 s before the fault.
+
+**Where that points**
+
+In Forward+, one piece of work exists only while an omni or spot light is in
+view: the light cluster build.
+
+- Godot draws each light volume (sphere or cone) into a 4x MSAA pass with no
+  attachments, using storage-buffer atomics in the fragment shader.
+- It then runs the `cluster_store` compute pass over the result.
+
+The Mobile renderer has neither pass, and Mobile never hangs. godot#126079
+(Mali-G52, a single omni or spot light) disappears as soon as the light
+leaves the frustum, which is exactly when that pass stops drawing. The
+0.2.7 bounds checks did not help. That rules out out-of-range writes and
+leaves the pass itself.
+
+**The fix**
+
+The cluster build now runs on the CPU:
+
+- Each light, decal and probe is bounded on the processor.
+- The cluster grid is filled in the same layout and uploaded as a plain
+  buffer copy.
+- The GPU draws no light volume and runs no cluster compute pass.
+- The scene shader and the lighting are unchanged.
+
+On desktop the images are pixel-identical to Godot's pass. Every light that
+Godot's pass assigns to a cluster is also assigned by the CPU build, which
+may add a few extra ones. The extras cost a little shader time and never
+change the light a pixel receives.
+
+The *Light cluster build* switch in *Settings → Diagnostics → Forward+
+isolation* defaults to **CPU**. *MSAA*, *1x* and *Attach* bring back the GPU
+passes for comparison (restart needed).
+
+An existing install has a boot file from 0.2.7–0.2.9 that says
+`cluster_pass=0`. It is ignored, so updating is enough.
+
+### Test plan on the Pixel 9
+
+1. Install 0.3.0 and open the project that crashed (two spot lights, live
+   render, Forward+). Check that *Diagnostics → Forward+ isolation* shows
+   *Light cluster build: CPU*. The log line `Prodot: light cluster mode=cpu`
+   confirms it.
+2. Run live render with the default settings, then with *Live render
+   refresh = Always*, for a few minutes.
+3. If it no longer hangs, set *Light cluster build: MSAA* and restart. If the
+   hang comes back, the GPU light-cluster pass was the cause.
+4. If it still hangs on CPU, export a report: the cluster pass is then ruled
+   out, and the kernel dump will show which queue was busy.
+
+## 0.2.9 (versionCode 16)
+
+### Test scene: split the document's content
+
+Result on the Pixel 9: *Live render refresh = Always* still hangs. The
+draw-then-stop rhythm is not the trigger. The cause is in the content the
+app draws: lights, soft shadows or geometry. The test scene can now take the
+document apart while it runs:
+
+- **Shadows**: *As is*, *Hard* (light size 0, so no PCSS soft shadows) or
+  *Off*.
+- **Local lights**: *All*, *One* (only the first omni or spot light) or
+  *None*.
+- **Geometry**: *Shown* or *Hidden* (meshes and other geometry).
+
+With *Scene: Project* these switches act on the document's own nodes. The
+original values come back when the scene changes or the test stops. They are
+node values only; the project file is never changed. With *Scene: Built-in*
+they act on the test lights and meshes.
+
+*Lights: Soft* now uses the app's own shadow setup for the test lights
+(`Document._configure_shadows`): the same bias, blur and sun cascades, not
+only the same sizes.
+
+### Test plan on the Pixel 9
+
+Open *Settings → Diagnostics → Run test scene (60 s)* and set **Scene:
+Project**. If it hangs, export a report. The log names the last switch.
+
+1. Leave every switch as it is. Does the project scene hang in the test, as
+   live render does?
+2. If it hangs, try **Shadows: Hard**, then **Shadows: Off**, then
+   **Local lights: One**, then **None**, then **Geometry: Hidden**. The first
+   setting that no longer hangs names the cause.
+3. If the project scene does not hang in the test, the cause is outside the
+   3D scene, in the editor itself (gizmos, overlays, the navigation cube).
+
+## 0.2.8 (versionCode 15)
+
+### Test scene matrix: from the stable test scene to the crashing live render
+
+Result of 0.2.7 on the Pixel 9: live render with a spot light still hangs
+with the default switches, while the 0.2.7 test scene ran its 60 s without a
+hang. Forward+, a shadowed spot light and the app's effects are therefore not
+enough to hang the GPU. The difference is in what the app adds.
+
+| | 0.2.7 test scene | App live render (device reports) |
+|---|---|---|
+| Spot lights | one, hard shadow (`size 0`) | two, soft PCSS shadow (`size 0.14`) |
+| Sun | hard shadow | soft shadow (`size 0.55`) |
+| Drawing | every frame | draw, settle, then stop; the hang came 1-2 s after the frame was done |
+| Content | floor, box, sphere | the document's meshes, materials and environment |
+
+The test scene now has these switches. Each one can be changed while the
+test runs:
+
+- **Lights**: *Simple* is the 0.2.7 set. *Soft* uses the lights from the
+  device reports: two shadowed spots with `size 0.14`, angle 38°, range 12
+  and energy 3.09, plus a sun with `size 0.55`. *Project* uses copies of the
+  document's own lights.
+- **Scene**: *Built-in* or *Project*. *Project* draws the document's own world
+  (meshes, materials, environment, lights) with the test camera. The
+  document is shown as in live render, and the editor's viewport stays
+  paused.
+- **Refresh**: *Always* draws every frame. *Live* copies live render: it draws
+  for 1.5 s, stops for 3 s, moves the camera and starts again.
+- **Effects** and **Spot shadow** work as before, for the built-in scene.
+
+Every change, and every Live cycle (`live cycle N: render` / `idle`), is
+logged as a `gpu` event. A report from a hang names the last state reached.
+
+### Test plan on the Pixel 9
+
+Open *Settings → Diagnostics → Run test scene (60 s)*. Change one switch,
+wait, then change the next. If it hangs, export a report.
+
+1. **Refresh: Live** (Simple lights, Built-in scene). This tests whether the
+   stop after a frame is the trigger.
+2. **Lights: Soft**, first with *Refresh: Always*, then with *Live*. This
+   tests soft (PCSS) spot shadows.
+3. **Lights: Project**, Always then Live.
+4. **Scene: Project**, Always then Live. This tests the document's content.
+
+You can also test without the test scene, in the app's live render, with
+*Settings → Diagnostics → Live render refresh = Always*. If live render no
+longer hangs while it draws every frame, the trigger is in the draw-then-stop
+rhythm.
+
 ## 0.2.7 (versionCode 14)
 
 ### Forward+ GPU hang: light clustering, and switches to isolate it

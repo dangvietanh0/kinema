@@ -43,7 +43,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.2.7"
+const APP_VERSION := "0.3.1"
 const DiagUi = preload("res://src/ui/diag_ui.gd")
 const IsolationTestScript = preload("res://src/ui/gpu_isolation_test.gd")
 const ISO_PIPELINE_OPTIONS := [
@@ -51,7 +51,13 @@ const ISO_PIPELINE_OPTIONS := [
 	{"label": "Godot", "value": "godot"},
 	{"label": "Uber", "value": "uber"},
 ]
+const ISO_SUBGROUP_OPTIONS := [
+	{"label": "Auto", "value": "auto"},
+	{"label": "On", "value": "on"},
+	{"label": "Off", "value": "off"},
+]
 const ISO_CLUSTER_OPTIONS := [
+	{"label": "CPU", "value": "cpu"},
 	{"label": "MSAA", "value": "msaa"},
 	{"label": "1x", "value": "single"},
 	{"label": "Attach", "value": "attachment"},
@@ -1429,19 +1435,19 @@ func _isolation_section(parent: Control) -> void:
 		Gfx.set_isolation("iso_pipeline_mode", str(value))
 		_rebuild()
 	)
-	var subgroup_hint := "Subgroup operations in the clustered light loop. Takes effect after restart"
-	if Gfx.iso_subgroups != Gfx.iso_subgroups_active:
-		subgroup_hint += " (restart pending: now %s)" % ("on" if Gfx.iso_subgroups_active else "off")
-	_toggle_row(parent, "Subgroup light loop", subgroup_hint, Gfx.iso_subgroups, func(value: bool) -> void:
-		Gfx.set_isolation("iso_subgroups", value)
+	var subgroup_hint := "Subgroup operations in the clustered light loop. Auto: off on Mali and PowerVR, where they crash the GPU (0.3.1 fix), on elsewhere. Takes effect after restart"
+	if Gfx.iso_fragment_subgroups != Gfx.iso_fragment_subgroups_active:
+		subgroup_hint += " (restart pending: now %s)" % Gfx.iso_fragment_subgroups_active
+	_choice_row(parent, "Subgroup light loop", subgroup_hint, ISO_SUBGROUP_OPTIONS, Gfx.iso_fragment_subgroups, func(value: Variant) -> void:
+		Gfx.set_isolation("iso_fragment_subgroups", str(value))
 		_rebuild()
 	)
 	_choice_row(parent, "Live render refresh", "Settle: re-render until pipelines are ready (default) · Once: one frame per change · Always: every frame", ISO_REFRESH_OPTIONS, Gfx.iso_refresh, func(value: Variant) -> void:
 		Gfx.set_isolation("iso_refresh", str(value))
 		_rebuild()
 	)
-	_choice_row(parent, "Light cluster pass", "How omni/spot lights are sorted into screen clusters. MSAA: Godot default (4x pass without attachments) · 1x: single sample · Attach: with a real colour target. Takes effect after restart", ISO_CLUSTER_OPTIONS, Gfx.iso_cluster_pass, func(value: Variant) -> void:
-		Gfx.set_isolation("iso_cluster_pass", str(value))
+	_choice_row(parent, "Light cluster build", "How omni/spot lights are sorted into screen clusters. CPU: built on the processor and uploaded, no GPU light-volume pass (0.3.0, default) · MSAA: Godot's GPU pass (4x without attachments) · 1x: single sample · Attach: with a real colour target. Takes effect after restart", ISO_CLUSTER_OPTIONS, Gfx.iso_cluster_mode, func(value: Variant) -> void:
+		Gfx.set_isolation("iso_cluster_mode", str(value))
 		_rebuild()
 	)
 	_toggle_row(parent, "Cluster bounds checks", "Stops light clustering from writing or reading outside its GPU buffers (0.2.7 fix). Off only to confirm it matters. Takes effect after restart", Gfx.iso_cluster_guards, func(value: bool) -> void:

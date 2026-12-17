@@ -810,7 +810,8 @@ func set_render_mode(enabled: bool) -> void:
 			print(doc.describe_lights())
 	if enabled and live_refresh_policy() == "settle":
 		_start_pipeline_settle()
-	if _viewport != null:
+	# While the isolation test owns the GPU the editor viewport stays disabled.
+	if _viewport != null and not external_pause:
 		if enabled and ((doc != null and doc.is_playing) or live_refresh_policy() == "continuous"):
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		elif not _interactive and not _playback_active:

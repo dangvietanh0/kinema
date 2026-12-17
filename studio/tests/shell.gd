@@ -1247,16 +1247,16 @@ func _test_diagnostics_wiring() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.2.7", "settings reports 0.2.7")
+	_check(SettingsPanelScript.APP_VERSION == "0.3.1", "settings reports 0.3.1")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="14"'), "manifest versionCode is 14")
-	_check(manifest.contains('android:versionName="0.2.7"'), "manifest versionName is 0.2.7")
+	_check(manifest.contains('android:versionCode="18"'), "manifest versionCode is 18")
+	_check(manifest.contains('android:versionName="0.3.1"'), "manifest versionName is 0.3.1")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=14"), "CI exports versionCode 14")
-	_check(workflow.contains("-Pexport_version_name=0.2.7"), "CI exports versionName 0.2.7")
-	_check(workflow.contains("Prodot-Studio-0.2.7-arm64-debug"), "CI artifact uses 0.2.7")
+	_check(workflow.contains("-Pexport_version_code=18"), "CI exports versionCode 18")
+	_check(workflow.contains("-Pexport_version_name=0.3.1"), "CI exports versionName 0.3.1")
+	_check(workflow.contains("Prodot-Studio-0.3.1-arm64-debug"), "CI artifact uses 0.3.1")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1362,6 +1362,32 @@ func _test_version_strings() -> void:
 	_check(cluster_patch.contains("\"cluster_pass\"") and cluster_patch.contains("\"no_cluster_guards\"")
 			and cluster_patch.contains("framebuffer_create(attachments)"),
 		"the light cluster pass mode and the bounds checks are boot switches")
+	var cpu_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0014-cpu-light-cluster-build.patch"))
+	_check(cpu_patch.contains("servers/rendering/renderer_rd/cluster_builder_rd.cpp")
+			and cpu_patch.contains("servers/rendering/renderer_rd/cluster_builder_rd.h"),
+		"patch 0014 changes the Forward+ cluster builder")
+	_check(cpu_patch.contains("+void ClusterBuilderRD::_prodot_bake_cpu() {")
+			and cpu_patch.contains("buffer_update(cluster_buffer, 0, sizeof(uint32_t) * words, data)")
+			and cpu_patch.contains("buffer_clear(cluster_buffer, sizeof(uint32_t) * words"),
+		"the CPU cluster build uploads the grid and clears sections left from the last frame")
+	_check(cpu_patch.contains("prodot_cluster_boot_value(\"cluster_mode\", default_cluster_mode)")
+			and cpu_patch.contains("+#ifdef ANDROID_ENABLED\n+\tconst int default_cluster_mode = PRODOT_CLUSTER_CPU;"),
+		"cluster_mode is read from the boot file and defaults to the CPU build on Android")
+	_check(cpu_patch.contains("+\tif (_prodot_cpu_mode()) {\n+\t\t_prodot_bake_cpu();"),
+		"in CPU mode bake_cluster skips the light-volume draw and the store dispatch")
+	var patch_names := DirAccess.get_files_at(repo_root.path_join("scripts/godot-patches"))
+	_check("0014-cpu-light-cluster-build.patch" in patch_names, "patch 0014 sits in the series CI applies")
+	var subgroup_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0015-mali-fragment-subgroups-off.patch"))
+	_check("0015-mali-fragment-subgroups-off.patch" in patch_names, "patch 0015 sits in the series CI applies")
+	_check(subgroup_patch.contains("prodot_gpu_matches(\"Mali,PowerVR,ImgTec\")")
+			and subgroup_patch.contains("config->get_value(\"gpu\", \"fragment_subgroups\", 0)"),
+		"patch 0015 turns the scene-shader subgroups off on Mali and PowerVR unless fragment_subgroups says otherwise")
+	_check(subgroup_patch.contains("+#ifndef PRODOT_NO_SUBGROUPS\n #extension GL_KHR_shader_subgroup_ballot : enable"),
+		"without subgroups the scene shader does not even enable the subgroup extensions")
+	_check(not subgroup_patch.contains("prodot_boot_flag(\"no_subgroups\")\n+"),
+		"the stale no_subgroups boot key is no longer read")
 
 
 func _test_viewport_first_context_wiring() -> void:

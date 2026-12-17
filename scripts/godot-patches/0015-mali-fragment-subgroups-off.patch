@@ -1,0 +1,76 @@
+diff --git a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+index e79312a..1db1828 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp
+@@ -649,15 +649,48 @@ bool SceneShaderForwardClustered::prodot_boot_flag(const String &p_key) {
+ 	return bool(config->get_value("gpu", p_key, false));
+ }
+ 
++// Prodot (patch 0015): true when the GPU's device or vendor name contains
++// one of the comma-separated entries, like the Compatibility renderer's
++// rendering/driver/depth_prepass/disable_for_vendors check.
++static bool prodot_gpu_matches(const String &p_list) {
++	const String gpu = RD::get_singleton()->get_device_name() + " " + RD::get_singleton()->get_device_vendor_name();
++	const Vector<String> entries = p_list.split(",");
++	for (const String &entry : entries) {
++		const String name = entry.strip_edges();
++		if (!name.is_empty() && gpu.containsn(name)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ void SceneShaderForwardClustered::init(const String p_defines_in) {
+ 	String p_defines = p_defines_in;
+-	// Prodot: the clustered light, decal and probe loops make their bounds and
+-	// masks uniform across the subgroup with subgroup operations in the
+-	// fragment shader. "no_subgroups" drops them (each fragment walks its own
+-	// cluster mask): same image, isolates subgroup ops as a GPU hang cause.
+-	if (prodot_boot_flag("no_subgroups")) {
++	// Prodot (patch 0015): the clustered light, decal and probe loops make
++	// their bounds and masks uniform across the subgroup with subgroup
++	// operations in the fragment shader. On Mali (Mali-G715 confirmed) they
++	// fault the GPU (Vulkan device lost) as soon as an omni, spot or area
++	// light is visible; Forward+ on Godot 4.8 with the same change runs 56
++	// lights on the same phone. Without them each fragment walks its own
++	// cluster mask: the image is the same, only the work is less shared.
++	// user://prodot_boot.cfg [gpu] fragment_subgroups: 0 = auto (off on Mali
++	// and PowerVR), 1 = on, 2 = off. The older "no_subgroups" key is ignored
++	// (0.2.7-0.3.0 always wrote it as false).
++	int fragment_subgroups = 0;
++	{
++		Ref<ConfigFile> config;
++		config.instantiate();
++		if (config->load("user://prodot_boot.cfg") == OK) {
++			fragment_subgroups = CLAMP(int(config->get_value("gpu", "fragment_subgroups", 0)), 0, 2);
++		}
++	}
++	const bool subgroups_off = fragment_subgroups == 2 || (fragment_subgroups == 0 && prodot_gpu_matches("Mali,PowerVR,ImgTec"));
++	if (subgroups_off) {
+ 		p_defines += "\n#define PRODOT_NO_SUBGROUPS\n";
+-		print_line("Prodot: Forward+ scene shader subgroup operations OFF (boot flag)");
++	}
++	{
++		static const char *mode_names[3] = { "auto", "on", "off" };
++		print_line(vformat("Prodot: Forward+ fragment subgroups %s (mode=%s, GPU %s %s)", subgroups_off ? "OFF" : "on", mode_names[fragment_subgroups], RD::get_singleton()->get_device_vendor_name(), RD::get_singleton()->get_device_name()));
+ 	}
+ 	// Prodot: bounds checks on light cluster reads (patch 0013); on unless
+ 	// "no_cluster_guards" asks to prove they matter.
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
+index 4fc3ce2..cbe896d 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered_inc.glsl
+@@ -5,8 +5,12 @@
+ #define MAX_VOXEL_GI_INSTANCES 8
+ #define MAX_VIEWS 2
+ 
++// Prodot (patch 0015): no subgroup extension at all when the fragment
++// subgroup operations are compiled out (Mali, PowerVR).
++#ifndef PRODOT_NO_SUBGROUPS
+ #extension GL_KHR_shader_subgroup_ballot : enable
+ #extension GL_KHR_shader_subgroup_arithmetic : enable
++#endif
+ 
+ #include "../cluster_data_inc.glsl"
+ #include "../decal_data_inc.glsl"

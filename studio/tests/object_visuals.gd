@@ -127,7 +127,7 @@ func _test_isolation_scene() -> void:
 	print("OBJECT VISUALS STEP: Forward+ isolation test scene")
 	var script = load("res://src/ui/gpu_isolation_test.gd")
 	var test: CanvasLayer = script.new()
-	test.duration = 0.4
+	test.duration = 3.0
 	test.editor_view = _view
 	var results := []
 	test.finished.connect(func(reason: String) -> void: results.append(reason))
@@ -149,6 +149,129 @@ func _test_isolation_scene() -> void:
 	_check(not test._env.ssao_enabled and not test._env.sdfgi_enabled and not test._env.ssr_enabled,
 		"effects off leaves a plain Forward+ environment")
 	test.set_effects(true)
+	test.set_spot_shadow(true)
+
+	test.set_lights("soft")
+	var soft_spots := 0
+	var soft_suns := 0
+	for light in test._lights_root.get_children():
+		if light is SpotLight3D and is_equal_approx((light as Light3D).get_param(Light3D.PARAM_SIZE), 0.14) and (light as Light3D).shadow_enabled:
+			soft_spots += 1
+		elif light is DirectionalLight3D and is_equal_approx((light as Light3D).get_param(Light3D.PARAM_SIZE), 0.55):
+			soft_suns += 1
+	_check(soft_spots == 2 and soft_suns == 1, "Soft lights match the device report: two soft shadowed spots and a soft sun")
+	test.set_lights("project")
+	var doc_lights := 0
+	for id in _doc.nodes.keys():
+		var node = _doc.nodes[id]
+		if node != null and node.get_node_or_null("Light") is Light3D:
+			doc_lights += 1
+	_check(doc_lights > 0 and test._lights_root.get_child_count() == doc_lights,
+		"Project lights copies every document light (%d of %d)" % [test._lights_root.get_child_count(), doc_lights])
+	var copy_ok := true
+	for light in test._lights_root.get_children():
+		if not (light is Light3D) or light.get_parent() != test._lights_root:
+			copy_ok = false
+	_check(copy_ok, "the copies live in the test scene, the document keeps its own lights")
+	test.set_lights("simple")
+	await get_tree().process_frame
+
+	var was_render: bool = _view.render_mode
+	_view.set_render_mode(false)
+	var doc_light_nodes: Array = []
+	for id in _doc.nodes.keys():
+		var node = _doc.nodes[id]
+		if node != null and node.get_node_or_null("Light") is Light3D:
+			doc_light_nodes.append(node.get_node("Light"))
+	var before := []
+	for light in doc_light_nodes:
+		before.append([light.visible, light.shadow_enabled, light.get_param(Light3D.PARAM_SIZE)])
+	test.set_scene_mode("project")
+	_check(_view._viewport.find_world_3d() != null and test._viewport.find_world_3d() == _view._viewport.find_world_3d(), "Scene: Project draws the document's own world")
+	_check(test._builtin.get_parent() == null, "the built-in scene leaves the shared world")
+	_check(_view.render_mode, "Scene: Project shows the document as live render does")
+	_check(_view._viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"the editor viewport stays paused while the test draws the document")
+	_check(Gfx.render_session == "isolation test", "the GPU work marker still names the test")
+	_check(test._lights_button.disabled and test._effects_button.disabled, "scene-only buttons are disabled for the project scene")
+	var sized := false
+	for light in doc_light_nodes:
+		if light.get_param(Light3D.PARAM_SIZE) > 0.0:
+			sized = true
+	test.set_shadows("hard")
+	var all_hard := true
+	for light in doc_light_nodes:
+		if light.get_param(Light3D.PARAM_SIZE) != 0.0:
+			all_hard = false
+	_check(sized and all_hard, "Shadows: Hard sets the document lights' size to 0 (no soft shadows)")
+	test.set_shadows("off")
+	var all_off := true
+	for light in doc_light_nodes:
+		if light.shadow_enabled:
+			all_off = false
+	_check(all_off, "Shadows: Off turns every document light's shadow off")
+	test.set_local_lights("one")
+	var local_shown := 0
+	var local_total := 0
+	for light in doc_light_nodes:
+		if light is SpotLight3D or light is OmniLight3D:
+			local_total += 1
+			if light.visible:
+				local_shown += 1
+	_check(local_total >= 1 and local_shown == 1, "Local lights: One keeps one omni/spot light (%d of %d)" % [local_shown, local_total])
+	test.set_local_lights("none")
+	local_shown = 0
+	for light in doc_light_nodes:
+		if (light is SpotLight3D or light is OmniLight3D) and light.visible:
+			local_shown += 1
+	_check(local_shown == 0, "Local lights: None hides every omni/spot light")
+	test.set_geometry(false)
+	var geometry: Array = test._override_geometry()
+	var any_shown := false
+	for g in geometry:
+		if g.visible:
+			any_shown = true
+	_check(geometry.size() > 0 and not any_shown, "Geometry: Hidden hides the document's geometry (%d nodes)" % geometry.size())
+	await get_tree().process_frame
+	test.set_shadows("as_is")
+	test.set_local_lights("all")
+	test.set_geometry(true)
+	var geometry_back := true
+	for g in geometry:
+		if not g.visible and not test._saved.is_empty():
+			geometry_back = false
+	_check(geometry_back, "Geometry: Shown brings the document's geometry back")
+	test.set_scene_mode("builtin")
+	_check(test._viewport.find_world_3d() != _view._viewport.find_world_3d() and test._builtin.get_parent() == test._viewport,
+		"Scene: Built-in gets its own world back")
+	_check(not _view.render_mode, "the editor returns to the render mode it had")
+	var after := []
+	for light in doc_light_nodes:
+		after.append([light.visible, light.shadow_enabled, light.get_param(Light3D.PARAM_SIZE)])
+	_check(after == before, "leaving the project scene restores every document light value")
+	test.set_shadows("hard")
+	var builtin_hard := true
+	for light in test._lights_root.get_children():
+		if light.get_param(Light3D.PARAM_SIZE) != 0.0:
+			builtin_hard = false
+	_check(builtin_hard, "Shadows: Hard also acts on the built-in lights")
+	test.set_shadows("as_is")
+
+	test.live_render_seconds = 0.05
+	test.live_idle_seconds = 0.05
+	test.set_refresh("live")
+	_check(test._viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS and test.live_cycles() == 1,
+		"Refresh: Live starts with a render phase")
+	var saw_idle := false
+	for _i in 60:
+		await get_tree().process_frame
+		if test._viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED:
+			saw_idle = true
+		if saw_idle and test.live_cycles() >= 2:
+			break
+	_check(saw_idle and test.live_cycles() >= 2, "Refresh: Live stops drawing after the render phase and starts again (%d cycles)" % test.live_cycles())
+	test.set_refresh("always")
+	_check(test._viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS, "Refresh: Always draws every frame again")
 	var waited := 0
 	while results.is_empty() and waited < 240:
 		await get_tree().process_frame
