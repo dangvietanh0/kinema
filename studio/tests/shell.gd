@@ -1247,16 +1247,16 @@ func _test_diagnostics_wiring() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.4.0", "settings reports 0.4.0")
+	_check(SettingsPanelScript.APP_VERSION == "0.4.1", "settings reports 0.4.1")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="19"'), "manifest versionCode is 19")
-	_check(manifest.contains('android:versionName="0.4.0"'), "manifest versionName is 0.4.0")
+	_check(manifest.contains('android:versionCode="20"'), "manifest versionCode is 20")
+	_check(manifest.contains('android:versionName="0.4.1"'), "manifest versionName is 0.4.1")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=19"), "CI exports versionCode 19")
-	_check(workflow.contains("-Pexport_version_name=0.4.0"), "CI exports versionName 0.4.0")
-	_check(workflow.contains("Prodot-Studio-0.4.0-arm64-debug"), "CI artifact uses 0.4.0")
+	_check(workflow.contains("-Pexport_version_code=20"), "CI exports versionCode 20")
+	_check(workflow.contains("-Pexport_version_name=0.4.1"), "CI exports versionName 0.4.1")
+	_check(workflow.contains("Prodot-Studio-0.4.1-arm64-debug"), "CI artifact uses 0.4.1")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1400,6 +1400,21 @@ func _test_version_strings() -> void:
 			"patch 0016 guards %s" % guarded)
 	_check(nan_patch.contains("prodot_finite(textureLod(source_last_frame"),
 		"SSR sanitises the previous-frame sample it reflects")
+	var sized_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0017-sized-light-specular-energy.patch"))
+	_check("0017-sized-light-specular-energy.patch" in patch_names, "patch 0017 sits in the series CI applies")
+	_check(sized_patch.contains("+\thalf prodot_light_widen = half(0.5) * sqrt(max(A * (half(2.0) - A), half(0.0)));")
+			and sized_patch.contains("+\t\t\thalf alpha_ggx = min(roughness * roughness + prodot_light_widen, half(1.0));"),
+		"patch 0017 widens the GGX lobe by the light's angular size")
+	_check(sized_patch.contains("-\t\t\thalf cNdotH = clamp(A + dot(N, H), half(0.0), half(1.0));")
+			and sized_patch.contains("+\t\t\thalf cNdotH = clamp(dot(N, H), half(0.0), half(1.0));"),
+		"patch 0017 no longer flattens N.H over the light disc (the 1e7 highlight)")
+	var ssr_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0018-ssr-last-frame-before-transparent.patch"))
+	_check("0018-ssr-last-frame-before-transparent.patch" in patch_names, "patch 0018 sits in the series CI applies")
+	_check(ssr_patch.contains("+\t\t_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);")
+			and ssr_patch.contains("+\tif ((using_ssil || using_ssr) && !prodot_ss_copied) {"),
+		"patch 0018 copies the SSR source frame before the transparent pass (gizmos stay out of reflections)")
 	var project_text := FileAccess.get_file_as_string("res://project.godot")
 	_check(not project_text.contains("screen_space_roughness_limiter/enabled.mobile=false"),
 		"the roughness limiter stays on (Godot default) on Android")

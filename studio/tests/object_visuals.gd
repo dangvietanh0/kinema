@@ -700,6 +700,23 @@ func _test_editor_chrome_and_world() -> void:
 	_check(box.encloses(bounds) and box.position.y <= 0.0, "the probe box encloses the scene and the floor")
 	var huge: AABB = _view.reflection_probe_box_for(AABB(Vector3(-100, 0, -100), Vector3(200, 10, 200)))
 	_check(huge.encloses(AABB(Vector3(-100, 0, -100), Vector3(200, 10, 200))), "a large scene still fits in the probe")
+	# 0.4.1: the capture point sits in open space above every object, so no
+	# object is inside the capture or beside it (objects reflected themselves).
+	var lone := AABB(Vector3(-0.55, 0.0, -0.55), Vector3(1.1, 1.6, 1.1))
+	var lone_box: AABB = _view.reflection_probe_box_for(lone)
+	var lone_origin: Vector3 = _view.reflection_probe_origin_for(lone, lone_box)
+	_check(lone_origin.y >= lone.end.y + 1.9 and lone_box.has_point(lone_origin),
+		"the probe captures from above a lone object, inside its box (y=%.2f)" % lone_origin.y)
+	_check(rad_to_deg(atan(0.55 / (lone_origin.y - lone.end.y))) <= 16.0,
+		"the object below fills only a narrow cone of the capture")
+	var set_bounds := AABB(Vector3(-10, 0, -10), Vector3(20, 8, 20))
+	var set_origin: Vector3 = _view.reflection_probe_origin_for(set_bounds, _view.reflection_probe_box_for(set_bounds))
+	_check(is_equal_approx(set_origin.y, 1.7), "a large set captures at eye height")
+	_view._fit_reflection_probe()
+	var fitted := probe.global_position + probe.origin_offset
+	var scene_bounds: AABB = _doc.get_scene_bounds()
+	_check(scene_bounds.size == Vector3.ZERO or fitted.y > scene_bounds.end.y or scene_bounds.end.y > 5.0,
+		"the live probe captures from above the scene's objects")
 
 	# Marker meshes keep their screen size: scale follows world-per-pixel.
 	var cam_node: Node3D = _doc.nodes.get(_omni_id)

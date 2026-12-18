@@ -1,0 +1,58 @@
+From: Prodot Studio <noreply@prodot.invalid>
+Subject: [PATCH 0018] Forward+: SSR/SSIL read the opaque frame, not the overlays
+
+Screen-space reflections and SSIL trace against this frame's depth but take
+colour from a copy of the previous frame. Godot copied it after the
+transparent pass, so everything drawn there on top of the scene, such as
+editor gizmos, light and camera markers and no-depth-test overlays, was
+reflected as if it were painted on the surface behind it. A no-depth-test
+red quad in front of a green wall showed up as a red block in a mirror
+floor's reflection of the wall.
+
+The copy is now taken from the finished opaque image (sky included) just
+before the transparent pass, after an MSAA resolve when MSAA is on; the
+later copy is skipped. Transparent scene objects are no longer in SSR or
+SSIL; reflection probes still capture them.
+
+Files: render_forward_clustered.cpp.
+
+---
+diff --git a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+index a4d91b4..dc708f8 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -2445,6 +2445,25 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
+ 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
+ 	}
+ 
++	// Prodot: SSR and SSIL read this copy next frame. Stock Godot takes it
++	// after the transparent pass, so anything drawn there on top of the scene
++	// (editor gizmos, light and camera markers, no-depth overlays) was traced
++	// by SSR as if it lay on the surface behind it and showed up in
++	// reflections. Take it from the finished opaque image (sky included).
++	bool prodot_ss_copied = false;
++	if (rb_data.is_valid() && (using_ssil || using_ssr)) {
++		RD::get_singleton()->draw_command_begin_label("Copy Opaque Framebuffer for SSIL/SSR");
++		if (use_msaa) {
++			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
++				RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
++			}
++		}
++		RENDER_TIMESTAMP("Copy Opaque Framebuffer (SSIL/SSR)");
++		_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);
++		prodot_ss_copied = true;
++		RD::get_singleton()->draw_command_end_label();
++	}
++
+ 	RENDER_TIMESTAMP("Render 3D Transparent Pass");
+ 
+ 	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
+@@ -2484,7 +2503,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
+ 	RD::get_singleton()->draw_command_end_label();
+ 
+ 	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
+-	if (using_ssil || using_ssr) {
++	if ((using_ssil || using_ssr) && !prodot_ss_copied) {
+ 		RENDER_TIMESTAMP("Copy Final Framebuffer (SSIL/SSR)");
+ 		_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);
+ 	}

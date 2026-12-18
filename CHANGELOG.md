@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.4.1 (versionCode 20)
+
+Fixes for the four problems found on the phone with 0.4.0. All four were
+reproduced on desktop Vulkan (lavapipe) with the reported mirror-glass vase
+before they were fixed. Three of them also happen in stock Godot 4.7.2.
+
+### Half the floor turns white, and everything is too bright (engine patch 0017)
+
+The cause is how Godot lights a surface with a light that has a size (omni
+and spot lights here have a 0.12 to 0.14 m bulb). Godot pushes N.H to 1
+everywhere inside the light's angular radius. On a near-mirror surface (the
+vase has roughness 0.015) that paints the very top of the GGX highlight over
+the whole bulb disc: up to 10 million times the light's energy.
+
+- The highlight flared white with glow (the "quá chói" rims and halos).
+- The reflection probe captured the vase with that highlight and blurred it
+  over every rough surface, so half the floor turned white. The straight
+  edge is the edge of a cubemap face.
+- The closer the light, the larger the disc and the worse it got, which is
+  why the effect seemed tied to the light's distance.
+
+Patch 0017 widens the highlight by the light's angular size instead, the
+standard "sphere light" approximation (Karis 2013). A sized light now
+carries the same energy as a point light, and its highlight is a soft disc of
+the right size. Diffuse lighting is unchanged. The patch is in the light
+shader shared by Forward+ and Mobile.
+
+### Objects reflect themselves
+
+The studio reflection probe captured from the centre of the scene's objects.
+A lone object therefore had the capture point inside it. With several
+objects, the capture point stood right beside each of them, so each one
+showed itself in its own reflection.
+
+The probe now captures from open space 2 to 2.8 m above the tallest object
+(at eye height for sets taller than 5 m). Sideways and upward reflections
+see the horizon and the sky. Objects below fill only a narrow cone of the
+capture, about 15 degrees for a 0.5 m wide vase. Screen-space reflections
+still add the objects' real mutual reflections where they are on screen.
+
+### Gizmo, light and camera markers in reflections (engine patch 0018)
+
+0.4.0 kept the editor chrome out of the reflection probe and GI. SSR still
+showed it. SSR traces this frame's depth but takes colour from a copy of the
+previous frame, and Godot made that copy after the transparent pass. So the
+gizmo, light and camera markers drawn on top of the scene were reflected as
+if they were painted on the surface behind them. Stock Godot does the same:
+a no-depth-test red square in front of a green wall shows as a red block in
+a mirror floor's reflection of the wall.
+
+Patch 0018 takes the copy from the finished opaque image just before the
+transparent pass. In the same test that leaves 0 red pixels in the
+reflection, against 339 before. Transparent scene objects are no longer in
+SSR either, but the reflection probe still captures them.
+
 ## 0.4.0 (versionCode 19)
 
 A pass over the whole Forward+ graphics path after the crash fix: reflections,

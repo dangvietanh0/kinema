@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.4.0` (code `19`) |
+| Version | `0.4.1` (code `20`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.4.0-arm64-debug`.
+Artifact name: `Prodot-Studio-0.4.1-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.4.0-arm64-debug.apk
-Prodot-Studio-0.4.0-arm64-debug.apk.sha256
+Prodot-Studio-0.4.1-arm64-debug.apk
+Prodot-Studio-0.4.1-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -283,6 +283,24 @@ validation layer (including GPU-assisted validation):
     - A forced +Inf emitter reproduced the device artefact without the
       patch. With the patch it renders like a GPU that rounds to 65504.
     - A forced NaN emitter stays a single black object and does not spread.
+- `0017`: sized lights widen the specular lobe instead of flattening N.H.
+  - Omni, spot and sun lights with a size pushed N.H to 1 inside the
+    light's angular radius, which painted the GGX peak (up to 1e7 on a
+    roughness 0.015 mirror) over the whole light disc. Highlights flared
+    and the reflection probe blurred them over rough floors (white half
+    floor with a cubemap-face edge).
+  - Now alpha' = min(alpha + sin(theta)/2, 1) with N.H unclamped
+    (Karis 2013 sphere lights), for the base layer and the clear coat. GGX
+    only; diffuse wrap unchanged. Shared by Forward+ and Mobile; both
+    checked on lavapipe.
+- `0018`: SSR/SSIL source frame copied before the transparent pass.
+  - Godot copied the previous frame for SSR/SSIL after the transparent
+    pass, so gizmos, markers and no-depth-test overlays were reflected as
+    if painted on the surface behind them.
+  - The copy is now taken from the opaque image (sky included) right before
+    the transparent pass, after an MSAA resolve; the later copy is skipped.
+    Test: a no-depth-test red quad in front of a wall left 339 red pixels
+    in a mirror floor's reflection on stock 4.7.2 and 0 with the patch.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -326,8 +344,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=19 \
-  -Pexport_version_name=0.4.0 \
+  -Pexport_version_code=20 \
+  -Pexport_version_name=0.4.1 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -372,7 +390,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='19' versionName='0.4.0'
+package: name='studio.prodot.app' versionCode='20' versionName='0.4.1'
 ```
 
 Install on a connected arm64 device:

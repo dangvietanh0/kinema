@@ -43,7 +43,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.4.0"
+const APP_VERSION := "0.4.1"
 const DiagUi = preload("res://src/ui/diag_ui.gd")
 const IsolationTestScript = preload("res://src/ui/gpu_isolation_test.gd")
 const ISO_PIPELINE_OPTIONS := [

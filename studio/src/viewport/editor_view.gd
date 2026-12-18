@@ -470,13 +470,30 @@ func _fit_reflection_probe() -> void:
 	var box := reflection_probe_box_for(bounds)
 	_reflection_probe.position = box.get_center()
 	_reflection_probe.size = box.size
-	# Capture from the middle of the objects at about eye height above the
-	# floor, never below it.
-	var focus := bounds.get_center() if bounds.size.length() >= 0.001 else Vector3(0.0, 1.0, 0.0)
-	focus.y = maxf(focus.y, 0.5)
-	var offset := focus - box.get_center()
+	_reflection_probe.origin_offset = reflection_probe_origin_for(bounds, box) - box.get_center()
+
+## Where the studio probe captures from, in world space. One probe serves
+## every object, so it must sit in open space: captured from the middle of
+## the objects (0.4.0) it stood inside a lone object, or beside every one of
+## them, and each object then reflected itself. From above the tallest
+## object, sideways and upward reflections see the horizon and the sky, the
+## floor still sees the objects from above, and screen-space reflections add
+## the objects' real mutual reflections where they are on screen. Large sets
+## (a room, a landscape) capture at eye height instead.
+func reflection_probe_origin_for(bounds: AABB, box: AABB) -> Vector3:
+	var origin := Vector3(0.0, 1.0, 0.0)
+	if bounds.size.length() >= 0.001:
+		var center := bounds.get_center()
+		var top := bounds.end.y
+		# High enough that the objects below fill only a narrow cone of the
+		# capture (about 15 degrees for a 0.5 m wide object), which only the
+		# undersides of objects look into.
+		origin = Vector3(center.x, top + clampf(bounds.size.y * 0.5, 2.0, 2.8), center.z)
+		if top > 5.0:
+			origin.y = 1.7
 	var half := box.size * 0.5 - Vector3(0.05, 0.05, 0.05)
-	_reflection_probe.origin_offset = offset.clamp(-half, half)
+	var c := box.get_center()
+	return origin.clamp(c - half, c + half)
 
 func voxel_subdiv_for(platform: String = OS.get_name()) -> VoxelGI.Subdiv:
 	if platform == "Android" or platform == "iOS":
