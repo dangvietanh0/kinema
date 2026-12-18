@@ -24,7 +24,7 @@ The guaranteed build path is GitHub Actions. Termux cannot build this APK.
 | SCons | 4.8.1 |
 | Python | 3.x |
 | Package | `studio.prodot.app` |
-| Version | `0.3.1` (code `18`) |
+| Version | `0.4.0` (code `19`) |
 | ABI | `arm64-v8a` |
 
 The workflow checks out the tag and then verifies the commit hash. If the tag is
@@ -56,13 +56,13 @@ The job:
 9. builds `:app:assembleStandardDebug` with native libraries;
 10. copies, hashes, inspects, and uploads the APK.
 
-Artifact name: `Prodot-Studio-0.3.1-arm64-debug`.
+Artifact name: `Prodot-Studio-0.4.0-arm64-debug`.
 
 The artifact contains:
 
 ```
-Prodot-Studio-0.3.1-arm64-debug.apk
-Prodot-Studio-0.3.1-arm64-debug.apk.sha256
+Prodot-Studio-0.4.0-arm64-debug.apk
+Prodot-Studio-0.4.0-arm64-debug.apk.sha256
 ```
 
 The workflow is a **debug** build. It is suitable for installation and testing,
@@ -269,6 +269,20 @@ validation layer (including GPU-assisted validation):
   - The depth pre-pass stays as is. In 4.7.2 Forward+ the screen-space
     effects (SSAO and others) need it, so dropping it on tile-based GPUs, as
     the 4.8 build does, would cost picture quality here.
+- `0016`: NaN/Inf guards in the Forward+ HDR path.
+  - A highlight above the half-float range is stored as +Inf on GPUs that
+    round to nearest (Mali). SSR (last-frame sample), the glow first pass
+    and TAA history turn it into NaN and spread it frame after frame: black
+    blots with white halos.
+  - The scene shader outputs (both separate-specular targets), the SSR trace
+    and resolve, TAA history and output, the glow first pass, the tonemap
+    input and the sky output pass through `prodot_finite()`. NaN becomes 0,
+    and the value is clamped to [0, 65000].
+  - NaN is detected from `floatBitsToUint`, which survives no-NaN fast math.
+  - Checked on lavapipe:
+    - A forced +Inf emitter reproduced the device artefact without the
+      patch. With the patch it renders like a GPU that rounds to 65504.
+    - A forced NaN emitter stays a single black object and does not spread.
 
 Desktop drivers tolerate `0001`/`0002`; mobile drivers are not required to. The script is
 idempotent and refuses to continue if a patch neither applies nor is already
@@ -312,8 +326,8 @@ cd godot/platform/android/java
   -PgenerateNativeLibs=true \
   -Pexport_package_name=studio.prodot.app \
   -Pexport_enabled_abis=arm64-v8a \
-  -Pexport_version_code=18 \
-  -Pexport_version_name=0.3.1 \
+  -Pexport_version_code=19 \
+  -Pexport_version_name=0.4.0 \
   -Pperform_signing=true \
   -Pperform_zipalign=true \
   -Pdebug_keystore_file="$HOME/prodot-debug.keystore" \
@@ -358,7 +372,7 @@ unzip -l android_debug.apk | grep -E \
 Expected package line:
 
 ```
-package: name='studio.prodot.app' versionCode='18' versionName='0.3.1'
+package: name='studio.prodot.app' versionCode='19' versionName='0.4.0'
 ```
 
 Install on a connected arm64 device:

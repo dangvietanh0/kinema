@@ -21,16 +21,22 @@ const HELPER_WHITE_SELECTED := Color(1.0, 1.0, 1.0, 0.92)
 const HELPER_WHITE_IDLE := Color(1.0, 1.0, 1.0, 0.28)
 const LIGHT_HELPER_TYPES := ["directional", "omni", "spot", "area"]
 ## A camera's display frustum is legible, not the document's 500 m far plane.
-const FRUSTUM_DISPLAY_SCALE := 0.24
-const FRUSTUM_MIN_DEPTH := 1.2
-const FRUSTUM_MAX_DEPTH := 8.0
+## Symbolic helpers (camera frustum, sun ring and arrow, area direction) have a
+## fixed on-screen size in UI pixels: they are scaled by the world size of a
+## pixel at the object (depth, FOV, orthographic size), so zoom, field of view
+## and projection never stretch or shrink them. Their 3D direction and the
+## camera's real FOV and aspect are kept. Range helpers (omni sphere, spot
+## cone, area panel) are drawn at their real world size.
+const FRUSTUM_DISPLAY_PX := 72.0
 ## Camera helper proportions in camera-local space.
 const CAMERA_LENS_DEPTH := 0.24
 const CAMERA_NEAR_RATIO := 0.18
 ## Sun helper geometry.
-const SUN_DISK_RADIUS := 0.34
+const SUN_RING_PX := 12.0
 const SUN_RING_SEGMENTS := 32
-const LIGHT_GROUND_CROSS := 0.22
+const SUN_ARROW_PX := 84.0
+const AREA_ARROW_PX := 60.0
+const ARROW_HEAD_PX := 11.0
 ## Omni range sphere: single billboard silhouette ring + optional ground circle.
 const OMNI_RING_SEGMENTS := 48
 const LOCATOR_EDGE_MARGIN := 28.0
@@ -266,12 +272,20 @@ func _build_viewport() -> void:
 	_camera.current = true
 	_viewport.add_child(_camera)
 
+	# The camera headlight is an editing aid, never part of the scene. In
+	# Preview it lights everything (scene lights are culled there); in live
+	# render it only lights editor-only geometry (markers, Gfx.EDITOR_LAYER),
+	# so a dark scene stays dark while its markers stay readable. It never
+	# reaches the sky, the fog or GI.
 	_preview_headlight = DirectionalLight3D.new()
 	_preview_headlight.name = "PreviewHeadlight"
 	_preview_headlight.shadow_enabled = false
 	_preview_headlight.light_energy = 0.85
 	_preview_headlight.light_color = Color(0.97, 0.98, 1.0)
 	_preview_headlight.rotation_degrees = Vector3(-24.0, 22.0, 0.0)
+	_preview_headlight.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	_preview_headlight.light_volumetric_fog_energy = 0.0
+	_preview_headlight.light_bake_mode = Light3D.BAKE_DISABLED
 	_camera.add_child(_preview_headlight)
 
 	_build_stage()
@@ -322,8 +336,10 @@ func _sync_preview_lights(full_render: bool) -> void:
 func _sync_viewport_shading() -> void:
 	var full_render := render_mode or _capture_probe_depth > 0
 	if _preview_headlight != null:
-		_preview_headlight.visible = not full_render
+		# Captures and exports hide every marker, so the chrome light goes too.
+		_preview_headlight.visible = _capture_probe_depth <= 0
 		_preview_headlight.light_energy = 0.90
+		_preview_headlight.light_cull_mask = Gfx.EDITOR_LAYER if full_render else 0xFFFFF
 	_sync_preview_lights(full_render)
 	if _render_chip != null:
 		_render_chip.visible = render_mode and not look_through and _capture_probe_depth <= 0
@@ -339,11 +355,8 @@ func _sync_viewport_shading() -> void:
 		if _env_node != null and _env_node.environment != null:
 			Gfx.apply_environment(_env_node.environment)
 			apply_document_sky()
-		if _reflection_probe != null:
-			var want_probe := Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled)
-			_reflection_probe.visible = want_probe
-			if want_probe:
-				_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+			apply_world_lighting(true)
+		refresh_reflection_probe()
 		_sync_voxel_gi()
 		return
 	# Lightweight Preview (Workbench): no scene shadows, no scene lights, and
@@ -375,11 +388,8 @@ func _sync_viewport_shading() -> void:
 		env.glow_enabled = false
 		env.volumetric_fog_enabled = false
 		env.fog_enabled = false
-		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.84, 0.87, 0.92)
-		env.ambient_light_energy = 0.62
-		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 		apply_document_sky()
+		apply_world_lighting(false)
 	if _reflection_probe != null:
 		_reflection_probe.visible = false
 	if _voxel_gi != null:
@@ -389,10 +399,84 @@ func _on_graphics_changed() -> void:
 	_sync_viewport_shading()
 	_repaint()
 
+## The world's light. "none" (dark, the default for new projects) is a black
+## background with no ambient and no reflected light: only placed lights
+## illuminate the render. A sky or HDRI is the single source of ambient and
+## reflected light at Godot's standard strength (contribution and energy 1),
+## so what is seen behind the scene is what lights it. Preview keeps a flat
+## workbench ambient for editing whatever the world is; it is not a render.
+func apply_world_lighting(full_render: bool) -> void:
+	if _env_node == null or _env_node.environment == null:
+		return
+	var env := _env_node.environment
+	var dark := world_is_dark()
+	env.background_mode = Environment.BG_COLOR if dark else Environment.BG_SKY
+	env.background_color = Color(0.0, 0.0, 0.0)
+	# Depth fog takes the background colour (aerial perspective); in a dark
+	# world its own light colour must be black too, or it would glow.
+	env.fog_light_color = Color(0.0, 0.0, 0.0) if dark else Color(0.518, 0.553, 0.608)
+	if not full_render:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.84, 0.87, 0.92)
+		env.ambient_light_energy = 0.62
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+		return
+	if dark:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	else:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
+		env.ambient_light_sky_contribution = 1.0
+		env.ambient_light_energy = 1.0
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+
+func world_is_dark() -> bool:
+	return doc != null and str(doc.sky_mode) == "none"
+
+## Re-capture the studio reflection probe. The probe box is fitted to the
+## scene each time (objects plus a margin) so everything in the scene is
+## inside it and reflects in everything else; editor-only geometry is outside
+## its cull mask, so markers and the gizmo are never captured.
 func refresh_reflection_probe() -> void:
-	if _reflection_probe != null and Gfx != null and Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled):
-		_reflection_probe.visible = true
-		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	if _reflection_probe == null or Gfx == null:
+		return
+	var want := Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled) \
+		and (render_mode or _capture_probe_depth > 0)
+	_reflection_probe.visible = want
+	if not want:
+		return
+	_fit_reflection_probe()
+	_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+
+func reflection_probe_box_for(bounds: AABB) -> AABB:
+	var box := bounds
+	if box.size.length() < 0.001:
+		box = AABB(Vector3(-4.0, 0.0, -4.0), Vector3(8.0, 4.0, 8.0))
+	# The stage floor (y = 0) is always inside, plus head room above.
+	var low := minf(box.position.y, 0.0) - 1.0
+	var high := maxf(box.end.y, 1.0) + 3.0
+	var margin := 4.0
+	var min_xz := Vector2(box.position.x, box.position.z) - Vector2(margin, margin)
+	var max_xz := Vector2(box.end.x, box.end.z) + Vector2(margin, margin)
+	var size := Vector3(max_xz.x - min_xz.x, high - low, max_xz.y - min_xz.y)
+	size = size.clamp(Vector3(12.0, 8.0, 12.0), Vector3(400.0, 200.0, 400.0))
+	var center := Vector3((min_xz.x + max_xz.x) * 0.5, (low + high) * 0.5, (min_xz.y + max_xz.y) * 0.5)
+	return AABB(center - size * 0.5, size)
+
+func _fit_reflection_probe() -> void:
+	if _reflection_probe == null:
+		return
+	var bounds: AABB = doc.get_scene_bounds() if doc != null and doc.has_method("get_scene_bounds") else AABB()
+	var box := reflection_probe_box_for(bounds)
+	_reflection_probe.position = box.get_center()
+	_reflection_probe.size = box.size
+	# Capture from the middle of the objects at about eye height above the
+	# floor, never below it.
+	var focus := bounds.get_center() if bounds.size.length() >= 0.001 else Vector3(0.0, 1.0, 0.0)
+	focus.y = maxf(focus.y, 0.5)
+	var offset := focus - box.get_center()
+	var half := box.size * 0.5 - Vector3(0.05, 0.05, 0.05)
+	_reflection_probe.origin_offset = offset.clamp(-half, half)
 
 func voxel_subdiv_for(platform: String = OS.get_name()) -> VoxelGI.Subdiv:
 	if platform == "Android" or platform == "iOS":
@@ -438,6 +522,7 @@ func bake_voxel_gi() -> void:
 
 func _on_sky_changed() -> void:
 	apply_document_sky()
+	apply_world_lighting(render_mode or _capture_probe_depth > 0)
 	refresh_reflection_probe()
 	if Gfx.uses_voxel_gi_for(OS.get_name(), Gfx.renderer_name(), Gfx.gi_mode, Gfx.risk_enabled, Gfx.gi_enabled):
 		call_deferred("bake_voxel_gi")
@@ -499,19 +584,23 @@ func _build_stage() -> void:
 	_grid_root.name = "StudioStage"
 	_viewport.add_child(_grid_root)
 
-	if Gfx != null and Gfx.uses_reflection_probe_for(OS.get_name(), Gfx.risk_enabled):
-		_reflection_probe = ReflectionProbe.new()
-		_reflection_probe.name = "StudioReflectionProbe"
-		_reflection_probe.size = Vector3(64.0, 36.0, 64.0)
-		_reflection_probe.position = Vector3(0.0, 6.0, 0.0)
-		_reflection_probe.origin_offset = Vector3(0.0, -4.0, 0.0)
-		_reflection_probe.box_projection = true
-		_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
-		_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
-		_reflection_probe.enable_shadows = false
-		_reflection_probe.intensity = 1.0
-		_reflection_probe.visible = true
-		_viewport.add_child(_reflection_probe)
+	# One studio reflection probe, standard Godot settings for an open scene:
+	# no box projection (that is for rooms), the world's ambient, captured
+	# once per change. It is always created and shown only in live render and
+	# captures, so turning the option on later needs no rebuild.
+	_reflection_probe = ReflectionProbe.new()
+	_reflection_probe.name = "StudioReflectionProbe"
+	_reflection_probe.box_projection = false
+	_reflection_probe.interior = false
+	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+	_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	_reflection_probe.cull_mask = Gfx.SCENE_LAYERS if Gfx != null else 0xFFFFF
+	# Shadows in the capture keep shadowed sides dark in reflections; phones
+	# skip them to keep the six-face capture cheap.
+	_reflection_probe.enable_shadows = OS.get_name() != "Android" and OS.get_name() != "iOS"
+	_reflection_probe.intensity = 1.0
+	_reflection_probe.visible = false
+	_viewport.add_child(_reflection_probe)
 
 	_sync_voxel_gi()
 
@@ -928,7 +1017,7 @@ func _process(delta: float) -> void:
 			_draw_gizmo()
 		return
 	if camera_moved or _gizmo_dirty or _playback_active or _interactive:
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 		_draw_gizmo()
 		_gizmo_dirty = false
 		_dirty_visual = true
@@ -2385,27 +2474,33 @@ func frustum_corners(fov_deg: float, aspect: float, depth: float) -> Array[Vecto
 	]
 	return corners
 
-## A legible display depth derived from view distance and the same marker
-## scale the document uses. The FOV and aspect above are always the real ones.
+## World units per UI pixel at `point` for the editor camera.
+func helper_world_per_pixel(point: Vector3) -> float:
+	return DocumentScript.world_per_pixel(_camera, point, size.y)
+
+## The frustum's display depth: FRUSTUM_DISPLAY_PX on screen at the camera's
+## position, whatever the zoom, FOV or projection of the editor view.
 func camera_display_depth(id: String) -> float:
 	var node: Node3D = doc.nodes.get(id) if doc != null else null
 	if node == null or _camera == null:
 		return 2.0
-	var dist := _camera.global_position.distance_to(node.global_position)
-	return clampf(dist * FRUSTUM_DISPLAY_SCALE, FRUSTUM_MIN_DEPTH, FRUSTUM_MAX_DEPTH)
+	return FRUSTUM_DISPLAY_PX * helper_world_per_pixel(node.global_position)
 
-## The near-plane display depth. It is a small real fraction of the legible far
-## depth, never a fixed screen distance, so the near rectangle stays between
-## the lens and the far plane at every zoom.
+## The camera marker's lens offset in world units. The marker mesh has the
+## same fixed screen size, so the frustum apex stays on its lens.
+func camera_lens_depth(id: String) -> float:
+	var node: Node3D = doc.nodes.get(id) if doc != null else null
+	if node == null or _camera == null:
+		return CAMERA_LENS_DEPTH
+	return CAMERA_LENS_DEPTH * DocumentScript.MARKER_UNIT_PX * helper_world_per_pixel(node.global_position)
+
+## The near-plane display depth: a fixed fraction of the far display depth,
+## always in front of the lens and behind the far plane.
 func camera_near_depth(id: String) -> float:
 	var far := camera_display_depth(id)
-	# The fixed lens offset sits behind the near plane; without this floor the
-	# near rectangle folds behind the lens at close zoom and the lens-to-near
-	# edges invert. The display range keeps it below the far plane.
-	var near := maxf(CAMERA_LENS_DEPTH * 1.05, far * CAMERA_NEAR_RATIO)
+	var lens := camera_lens_depth(id)
+	var near := maxf(lens * 1.05, far * CAMERA_NEAR_RATIO)
 	near = minf(near, far * 0.45)
-	assert(near > CAMERA_LENS_DEPTH,
-		"the near plane must sit in front of the camera lens")
 	return near
 
 ## Standard 3D-app camera frustum: four rays from the lens apex to the far-plane
@@ -2426,7 +2521,7 @@ func camera_helper_segments(id: String) -> Array:
 	var far_depth := camera_display_depth(id)
 	var xform := node.global_transform
 	var far_corners := frustum_corners(fov, aspect, far_depth)
-	var lens := xform * Vector3(0.0, 0.0, -CAMERA_LENS_DEPTH)
+	var lens := xform * Vector3(0.0, 0.0, -camera_lens_depth(id))
 
 	var far_world: Array = []
 	for corner in far_corners:
@@ -2524,11 +2619,6 @@ func light_ground_hit(origin: Vector3, direction: Vector3) -> Dictionary:
 func _light_direction(node: Node3D) -> Vector3:
 	return (-node.global_transform.basis.z).normalized()
 
-func _light_max_length(origin: Vector3) -> float:
-	if _camera == null:
-		return 12.0
-	return clampf(_camera.global_position.distance_to(origin) * 2.2, 5.0, 32.0)
-
 func _light_hit(id: String) -> Dictionary:
 	if doc == null:
 		return {"visible": false, "point": Vector3.ZERO}
@@ -2540,56 +2630,9 @@ func _light_hit(id: String) -> Dictionary:
 		return {"visible": false, "point": Vector3.ZERO}
 	return light_ground_hit(node.global_position, _light_direction(node))
 
-## True when `origin + direction * distance` is in front of the editor camera
-## and inside the inset viewport frame.
-func _arrow_point_on_screen(origin: Vector3, direction: Vector3, distance: float,
-		frame: Rect2) -> bool:
-	if _camera == null:
-		return false
-	var point := origin + direction * distance
-	if _camera.is_position_behind(point):
-		return false
-	return frame.has_point(_to_ui(_camera.unproject_position(point)))
-
-## Largest shaft length along the real direction whose endpoint still projects
-## inside the viewport. The fallback world bound alone lets the arrowhead leave
-## the frame at normal orbit distances, which the brief forbids.
-func _arrow_screen_length(origin: Vector3, direction: Vector3, length: float) -> float:
-	if _camera == null or length <= 0.0:
-		return length
-	var margin := 24.0
-	var frame := Rect2(Vector2(margin, margin), size - Vector2(margin, margin) * 2.0)
-	if frame.size.x <= 1.0 or frame.size.y <= 1.0:
-		return length
-	if _arrow_point_on_screen(origin, direction, length, frame):
-		return length
-	# Walk from the far end toward the origin: the first on-screen sample bounds
-	# the visible span, then bisect so the arrowhead sits just inside the frame.
-	var step := length / 48.0
-	var low := 0.0
-	var high := length
-	var found := false
-	for index in range(48, 0, -1):
-		var t := step * float(index)
-		if _arrow_point_on_screen(origin, direction, t, frame):
-			low = t
-			high = minf(length, t + step)
-			found = true
-			break
-	if not found:
-		return length
-	for _i in range(20):
-		var mid := (low + high) * 0.5
-		if _arrow_point_on_screen(origin, direction, mid, frame):
-			low = mid
-		else:
-			high = mid
-	return low
-
-## The displayed arrow endpoint. A real ground hit is used while it stays
-## inside the visible stage; otherwise the shaft is clamped along the real
-## direction. The endpoint is never moved off that direction, so upward and
-## grazing lights keep an honest shaft and simply draw no ground aid.
+## The displayed end of a light's direction arrow: SUN_ARROW_PX on screen
+## along the light's real -Z axis. A sun has no position, so the arrow states
+## a direction only and never pretends to reach a ground point.
 func arrow_endpoint(id: String) -> Vector3:
 	if doc == null:
 		return Vector3.ZERO
@@ -2600,29 +2643,30 @@ func arrow_endpoint(id: String) -> Vector3:
 	if node == null:
 		return Vector3.ZERO
 	var origin := node.global_position
-	var direction := _light_direction(node)
-	var max_length := _light_max_length(origin)
-	var length := max_length
-	var hit := light_ground_hit(origin, direction)
-	if bool(hit.get("visible", false)):
-		var point: Vector3 = hit.get("point", origin)
-		var hit_length := origin.distance_to(point)
-		if hit_length <= max_length:
-			length = hit_length
-	return origin + direction * _arrow_screen_length(origin, direction, length)
+	var px := AREA_ARROW_PX if str(obj.get("light_type", "")) == "area" else SUN_ARROW_PX
+	return origin + _light_direction(node) * (px * helper_world_per_pixel(origin))
 
-func light_ground_ring_visible(id: String) -> bool:
-	var obj := doc.get_object(id) if doc != null else {}
-	if obj.is_empty() or str(obj.get("kind", "")) != "light":
-		return false
-	var node: Node3D = doc.nodes.get(id)
-	if node == null or not node.visible:
-		return false
-	var hit := _light_hit(id)
-	if not bool(hit.get("visible", false)):
-		return false
-	var point: Vector3 = hit.get("point", Vector3.ZERO)
-	return node.global_position.distance_to(point) <= _light_max_length(node.global_position)
+## Kept for callers: direction helpers no longer draw a ground mark.
+func light_ground_ring_visible(_id: String) -> bool:
+	return false
+
+## A screen-facing arrowhead of ARROW_HEAD_PX at `end`, pointing from `start`.
+func _append_arrow_head(out: Array, start: Vector3, end: Vector3) -> void:
+	if _camera == null or start.distance_to(end) < 0.00001:
+		return
+	var shaft := (end - start).normalized()
+	var view_dir := (end - _camera.global_position).normalized()
+	if _camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		view_dir = -_camera.global_transform.basis.z.normalized()
+	var side := shaft.cross(view_dir)
+	if side.length() < 0.001:
+		return
+	side = side.normalized()
+	var wpp := helper_world_per_pixel(end)
+	var back := end - shaft * (ARROW_HEAD_PX * wpp)
+	var half := ARROW_HEAD_PX * 0.5 * wpp
+	_append_projected(out, end, back + side * half)
+	_append_projected(out, end, back - side * half)
 
 ## Clean 3D-app sun helper: a single compact ring, the direction ray along -Z
 ## with a compact arrowhead, and a clean ground cross when it reaches y = 0.
@@ -2643,30 +2687,18 @@ func directional_helper_segments(id: String) -> Array:
 	var basis := node.global_transform.basis
 	var right := basis.x.normalized()
 	var up := basis.y.normalized()
+	# The ring lies in the light's own plane (perpendicular to its direction),
+	# so its foreshortening shows the direction too.
+	var radius := SUN_RING_PX * helper_world_per_pixel(origin)
 	var ring: Array = []
 	for index in range(SUN_RING_SEGMENTS + 1):
 		var angle := TAU * float(index) / float(SUN_RING_SEGMENTS)
-		ring.append(origin + right * cos(angle) * SUN_DISK_RADIUS
-			+ up * sin(angle) * SUN_DISK_RADIUS)
+		ring.append(origin + right * cos(angle) * radius
+			+ up * sin(angle) * radius)
 	_append_projected_ring(segments, ring)
 	var end := arrow_endpoint(id)
 	_append_projected(segments, origin, end)
-	var length := origin.distance_to(end)
-	if length > 0.05:
-		var shaft := (end - origin).normalized()
-		var side := shaft.cross(Vector3.UP)
-		if side.length() < 0.001:
-			side = shaft.cross(Vector3.RIGHT)
-		side = side.normalized()
-		var back := end - shaft * minf(0.5, length * 0.28)
-		var head := clampf(length * 0.08, 0.18, 0.32)
-		_append_projected(segments, end, back + side * head)
-		_append_projected(segments, end, back - side * head)
-	if light_ground_ring_visible(id):
-		var hit := _light_hit(id)
-		var point: Vector3 = hit.get("point", Vector3.ZERO) + Vector3(0.0, 0.015, 0.0)
-		_append_projected(segments, point - Vector3.RIGHT * LIGHT_GROUND_CROSS, point + Vector3.RIGHT * LIGHT_GROUND_CROSS)
-		_append_projected(segments, point - Vector3.BACK * LIGHT_GROUND_CROSS, point + Vector3.BACK * LIGHT_GROUND_CROSS)
+	_append_arrow_head(segments, origin, end)
 	return segments
 
 ## Compatibility wrapper: the directional helper replaces the old flat arrow,
@@ -2772,7 +2804,8 @@ func spot_helper_segments(id: String) -> Array:
 	var forward := -xf.basis.z.normalized()
 	var right := xf.basis.x.normalized()
 	var up := xf.basis.y.normalized()
-	var dist := clampf(float(obj.get("light_range", 10.0)), 1.0, 12.0)
+	# The cone is drawn at the light's real range and angle.
+	var dist := maxf(0.01, float(obj.get("light_range", 10.0)))
 	var angle_rad := deg_to_rad(clampf(float(obj.get("light_spot_angle", 38.0)), 5.0, 85.0))
 	var radius := tan(angle_rad) * dist
 	var center_end := origin + forward * dist
@@ -2800,7 +2833,6 @@ func area_helper_segments(id: String) -> Array:
 		return segments
 	var xf := node.global_transform
 	var origin := xf.origin
-	var forward := -xf.basis.z.normalized()
 	var right := xf.basis.x.normalized() * (clampf(float(obj.get("light_area_width", 1.8)), 0.2, 8.0) * 0.5)
 	var up := xf.basis.y.normalized() * (clampf(float(obj.get("light_area_height", 1.2)), 0.2, 8.0) * 0.5)
 	var c0 := origin - right + up
@@ -2808,8 +2840,9 @@ func area_helper_segments(id: String) -> Array:
 	var c2 := origin + right - up
 	var c3 := origin - right - up
 	_append_projected_ring(segments, [c0, c1, c2, c3, c0])
-	var target_pt := origin + forward * 1.6
+	var target_pt := arrow_endpoint(id)
 	_append_projected(segments, origin, target_pt)
+	_append_arrow_head(segments, origin, target_pt)
 	return segments
 
 
@@ -3208,7 +3241,7 @@ func enter_look_through(camera_id: String) -> bool:
 	grid_changed.emit(false)
 	_set_grid_strength(0.0)
 	doc.markers_hidden = true
-	doc.update_marker_scales(_camera)
+	doc.update_marker_scales(_camera, size.y)
 	set_hud_visible(false)
 	if _nav_gizmo != null:
 		_nav_gizmo.visible = false
@@ -3257,7 +3290,7 @@ func exit_look_through() -> void:
 	_apply_orbit_camera()
 	if doc != null:
 		doc.markers_hidden = bool(saved.get("markers_hidden", false))
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	_grid_on = bool(saved.get("grid", _grid_on))
 	grid_changed.emit(_grid_on)
 	_set_grid_strength(1.0 if _grid_on else 0.0)
@@ -3646,7 +3679,7 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	_reuse_probe_markers_were_hidden = doc == null or doc.markers_hidden
 	if doc != null:
 		doc.markers_hidden = true
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	var probe := SubViewport.new()
 	probe.size = probe_size
 	probe.world_3d = _viewport.world_3d
@@ -3708,7 +3741,7 @@ func end_capture_probe() -> void:
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = _reuse_probe_markers_were_hidden
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	if _grid_mesh != null:
 		_set_grid_strength(1.0 if _reuse_probe_grid_was_on else 0.0)
 	if _gizmo != null:
@@ -3744,7 +3777,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	if doc != null:
 		markers_were_hidden = doc.markers_hidden
 		doc.markers_hidden = true
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	# Render the frame at an explicit long edge while keeping the exact preview
 	# framing. The probe shares the editor world, so lights, materials and the
 	# environment are identical to what the viewport shows. Downscaling is
@@ -3778,7 +3811,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	if _grid_mesh != null:
 		_set_grid_strength(1.0 if grid_visible else 0.0)
 	_draw_gizmo()
@@ -3814,7 +3847,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	if doc != null:
 		markers_were_hidden = doc.markers_hidden
 		doc.markers_hidden = true
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	var probe := SubViewport.new()
 	probe.size = size
 	probe.world_3d = _viewport.world_3d
@@ -3845,7 +3878,7 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	_set_gizmo_suppressed(false)
 	if doc != null:
 		doc.markers_hidden = markers_were_hidden
-		doc.update_marker_scales(_camera)
+		doc.update_marker_scales(_camera, size.y)
 	if _grid_mesh != null:
 		_set_grid_strength(1.0 if grid_visible else 0.0)
 	if _gizmo != null:

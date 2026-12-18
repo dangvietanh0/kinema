@@ -1,0 +1,270 @@
+From: Prodot Studio <noreply@prodot.invalid>
+Subject: [PATCH 0016] Forward+: keep NaN and Inf out of the HDR buffers
+
+Light that overflows a 16-bit float colour target (a mirror-like metal under
+a small bright light, roughness limiter off) is stored as +Inf by GPUs that
+round to nearest (Mali). Screen-space reflections read the previous frame and
+compute Inf / (1 + Inf) = NaN; glow does the same in its first pass and TAA
+blends it into its history. Each frame re-reflects and re-blurs the NaN, so
+black blots with white halos crawl across the picture.
+
+Every Forward+ colour output and every pass that reads a previous frame or
+blurs now sanitises its colour: NaN becomes 0 and the value is clamped to
+[0, 65000] (+Inf becomes the brightest finite half float, as on GPUs that
+round to zero). NaN is detected from the float bits so drivers that compile
+with no-NaN fast math cannot remove the test.
+
+Files: Forward+ scene shader outputs, SSR trace (last-frame sample and
+output), SSR resolve, TAA history and output, glow first pass, tonemap input,
+sky output.
+
+---
+diff --git a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+index 175239c..f30a1aa 100644
+--- a/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
++++ b/servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl
+@@ -1210,6 +1210,18 @@ vec3 encode24(vec3 v) {
+ }
+ #endif // MODE_RENDER_NORMAL_ROUGHNESS
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ void fragment_shader(in SceneData scene_data) {
+ 	uint instance_index = instance_index_interp;
+ 
+@@ -3145,6 +3157,14 @@ void fragment_shader(in SceneData scene_data) {
+ 	frag_color.rgb *= premul_alpha;
+ #endif //PREMUL_ALPHA_USED
+ 
++#endif //MODE_SEPARATE_SPECULAR
++
++	// Prodot (patch 0016): never write NaN or Inf into the HDR targets.
++#ifdef MODE_SEPARATE_SPECULAR
++	diffuse_buffer.rgb = prodot_finite(diffuse_buffer.rgb);
++	specular_buffer.rgb = prodot_finite(specular_buffer.rgb);
++#else
++	frag_color.rgb = prodot_finite(frag_color.rgb);
+ #endif //MODE_SEPARATE_SPECULAR
+ 
+ #endif //MODE_RENDER_DEPTH
+diff --git a/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl b/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl
+index 3d00480..81c1a34 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl
++++ b/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl
+@@ -94,6 +94,19 @@ vec3 compute_geometric_normal(ivec2 pixel_pos, float depth_c, vec3 view_c, float
+ 
+ #define M_PI 3.14159265359
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
++
+ void main() {
+ 	ivec2 pixel_pos = ivec2(gl_GlobalInvocationID.xy);
+ 
+@@ -284,7 +297,7 @@ void main() {
+ 		validity *= fade * margin_blend;
+ 
+ 		if (validity > 0.0) {
+-			color = vec4(textureLod(source_last_frame, reprojected_pos.xy, 0).xyz, 1.0) * validity;
++			color = vec4(prodot_finite(textureLod(source_last_frame, reprojected_pos.xy, 0).xyz), 1.0) * validity;
+ 
+ 			// Tone map the SSR color to have smoother roughness filtering across samples with varying luminance.
+ 			const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+@@ -324,6 +337,9 @@ void main() {
+ 		mip_level *= pow(clamp(1.25 - ray_len, 0.0, 1.0), 0.2);
+ 	}
+ 
++	// Prodot (patch 0016): a degenerate ray (zero screen-space z step, zero
++	// geometric normal) must not store NaN either.
++	color = vec4(prodot_finite(color.rgb), clamp(mix(color.a, 0.0, (floatBitsToUint(color.a) & 0x7FFFFFFFu) > 0x7F800000u), 0.0, 1.0));
+ 	imageStore(output_color, pixel_pos, color);
+ 	imageStore(output_mip_level, pixel_pos, vec4(mip_level / 14.0, 0.0, 0.0, 0.0));
+ }
+diff --git a/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl b/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl
+index d50093f..11ff875 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl
++++ b/servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl
+@@ -55,6 +55,18 @@ void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out
+ 	weight = weight_depth * weight_normal * weight_roughness;
+ }
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ void main() {
+ 	ivec2 pixel_pos = ivec2(gl_GlobalInvocationID.xy);
+ 
+@@ -95,5 +107,6 @@ void main() {
+ 		result_color = vec4(0.0);
+ 	}
+ 
++	result_color.rgb = prodot_finite(result_color.rgb);
+ 	imageStore(output_color, pixel_pos, result_color);
+ }
+diff --git a/servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl b/servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl
+index 94bc126..a3411ad 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl
++++ b/servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl
+@@ -260,6 +260,18 @@ vec3 clip_aabb(vec3 aabb_min, vec3 aabb_max, vec3 p, vec3 q) {
+ 	return p + r;
+ }
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ // Clip history to the neighbourhood of the current sample
+ vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history, vec2 velocity_closest) {
+ 	// Sample a 3x3 neighbourhood
+@@ -322,7 +334,7 @@ vec3 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
+ 	vec3 color_input = load_color(pos_group);
+ 
+ 	// Get history color (catmull-rom reduces a lot of the blurring that you get under motion)
+-	vec3 color_history = sample_catmull_rom_9(tex_history, uv_reprojected, params.resolution).rgb;
++	vec3 color_history = prodot_finite(sample_catmull_rom_9(tex_history, uv_reprojected, params.resolution).rgb);
+ 
+ 	// Clip history to the neighbourhood of the current sample (fixes a lot of the ghosting).
+ 	vec2 velocity_closest = vec2(0.0); // This is best done by using the velocity with the closest depth.
+@@ -381,5 +393,5 @@ void main() {
+ 	const vec2 uv = (gl_GlobalInvocationID.xy + 0.5f) / params.resolution;
+ 
+ 	vec3 result = temporal_antialiasing(pos_group_top_left, pos_group, pos_screen, uv, history_buffer);
+-	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), vec4(result, 1.0));
++	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), vec4(prodot_finite(result), 1.0));
+ }
+diff --git a/servers/rendering/renderer_rd/shaders/effects/copy.glsl b/servers/rendering/renderer_rd/shaders/effects/copy.glsl
+index e831b12..c40d024 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/copy.glsl
++++ b/servers/rendering/renderer_rd/shaders/effects/copy.glsl
+@@ -69,6 +69,18 @@ shared vec4 local_cache[256];
+ shared vec4 temp_cache[128];
+ #endif
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ void main() {
+ 	// Pixel being shaded
+ 	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+@@ -106,6 +118,11 @@ void main() {
+ 
+ #ifdef MODE_GLOW
+ 	if (bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
++		// Prodot (patch 0016): Inf / (1 + Inf) is NaN; clean the samples first.
++		local_cache[dest_index].rgb = prodot_finite(local_cache[dest_index].rgb);
++		local_cache[dest_index + 1].rgb = prodot_finite(local_cache[dest_index + 1].rgb);
++		local_cache[dest_index + 16].rgb = prodot_finite(local_cache[dest_index + 16].rgb);
++		local_cache[dest_index + 16 + 1].rgb = prodot_finite(local_cache[dest_index + 16 + 1].rgb);
+ 		// Tonemap initial samples to reduce weight of fireflies: https://graphicrants.blogspot.com/2013/12/tone-mapping.html
+ 		vec3 tonemap_col = vec3(0.299, 0.587, 0.114) / max(params.glow_luminance_cap, 6.0);
+ 		local_cache[dest_index] /= 1.0 + dot(local_cache[dest_index].rgb, tonemap_col);
+diff --git a/servers/rendering/renderer_rd/shaders/effects/tonemap.glsl b/servers/rendering/renderer_rd/shaders/effects/tonemap.glsl
+index 0d66592..7be788d 100644
+--- a/servers/rendering/renderer_rd/shaders/effects/tonemap.glsl
++++ b/servers/rendering/renderer_rd/shaders/effects/tonemap.glsl
+@@ -851,12 +851,25 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
+ 	return (dither.rgb - 0.5) / bit_alignment_diviser;
+ }
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ void main() {
+ #ifdef USE_MULTIVIEW
+ 	vec4 color = textureLod(source_color, vec3(uv_interp, ViewIndex), 0.0f);
+ #else
+ 	vec4 color = textureLod(source_color, uv_interp, 0.0f);
+ #endif
++	color.rgb = prodot_finite(color.rgb);
+ 	color.rgb *= params.luminance_multiplier;
+ 
+ 	// Exposure
+diff --git a/servers/rendering/renderer_rd/shaders/environment/sky.glsl b/servers/rendering/renderer_rd/shaders/environment/sky.glsl
+index 4ec8f5f..f0f3b30 100644
+--- a/servers/rendering/renderer_rd/shaders/environment/sky.glsl
++++ b/servers/rendering/renderer_rd/shaders/environment/sky.glsl
+@@ -200,6 +200,18 @@ float atan2_approx(float y, float x) {
+ 	return r;
+ }
+ 
++// Prodot (patch 0016): NaN becomes 0 and everything else is clamped to
++// [0, 65000], so +Inf turns into the brightest finite half float. Light that
++// overflows a 16-bit float target is stored as Inf on Mali (round-to-nearest);
++// every pass that reads a previous frame or blurs (SSR, TAA, glow) then turns
++// it into NaN and spreads it: the black and white "ink" blots. NaN is found
++// from the bits, so a driver that assumes no NaN (fast math) cannot fold the
++// test away the way it may fold isnan().
++vec3 prodot_finite(vec3 c) {
++	bvec3 nan = greaterThan(floatBitsToUint(c) & uvec3(0x7FFFFFFFu), uvec3(0x7F800000u));
++	return clamp(mix(c, vec3(0.0), nan), vec3(0.0), vec3(65000.0));
++}
++
+ void main() {
+ 	vec2 uv = uv_interp * 0.5 + 0.5;
+ 	vec3 cube_normal;
+@@ -302,7 +314,9 @@ void main() {
+ 
+ 	// For mobile renderer we're multiplying by 0.5 as we're using a UNORM buffer.
+ 	// For both mobile and clustered, we also bake in the exposure value for the environment and camera.
+-	frag_color.rgb = frag_color.rgb * params.luminance_multiplier;
++	// Prodot (patch 0016): an HDRI or sky shader value that is NaN or Inf
++	// would otherwise poison the radiance map and every reflection.
++	frag_color.rgb = prodot_finite(frag_color.rgb) * params.luminance_multiplier;
+ 
+ 	// Blending is disabled for Sky, so alpha doesn't blend.
+ 	// Alpha is used for subsurface scattering so make sure it doesn't get applied to Sky.

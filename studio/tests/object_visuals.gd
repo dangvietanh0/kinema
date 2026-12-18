@@ -58,6 +58,7 @@ func _ready() -> void:
 	await _test_marker_bodies()
 	await _test_frustum()
 	await _test_directional_light()
+	await _test_editor_chrome_and_world()
 	await _test_omni_light()
 	await _test_spot_area_and_text_objects()
 	await _test_picking()
@@ -157,7 +158,7 @@ func _test_isolation_scene() -> void:
 	for light in test._lights_root.get_children():
 		if light is SpotLight3D and is_equal_approx((light as Light3D).get_param(Light3D.PARAM_SIZE), 0.14) and (light as Light3D).shadow_enabled:
 			soft_spots += 1
-		elif light is DirectionalLight3D and is_equal_approx((light as Light3D).get_param(Light3D.PARAM_SIZE), 0.55):
+		elif light is DirectionalLight3D and is_equal_approx((light as Light3D).get_param(Light3D.PARAM_SIZE), 0.5):
 			soft_suns += 1
 	_check(soft_spots == 2 and soft_suns == 1, "Soft lights match the device report: two soft shadowed spots and a soft sun")
 	test.set_lights("project")
@@ -312,6 +313,10 @@ func _setup() -> void:
 	if _view == null:
 		return
 	_view._frame_all(false)
+	# 0.4.0: the blank template is dark, so add the sun it used to carry.
+	_light_id = _doc.add_light("directional", Vector3(0.0, 5.0, 0.0))
+	_doc.set_object_transform(_light_id, Vector3(0.0, 5.0, 0.0),
+		Quaternion.from_euler(Vector3(deg_to_rad(-38.0), deg_to_rad(-28.0), 0.0)), Vector3.ONE, false)
 	_omni_id = _doc.add_light("omni", Vector3(2.0, 2.2, 1.0))
 	_empty_id = _doc.add_empty(Vector3(-1.2, 0.8, 1.4))
 	for obj in _doc.objects:
@@ -665,6 +670,81 @@ func _test_frustum() -> void:
 # 4. Directional light
 # -------------------------------------------------------------------------
 
+func _test_editor_chrome_and_world() -> void:
+	print("OBJECT VISUALS STEP: editor chrome isolation, probe and dark world")
+	# Markers and gizmo parts are editor-only: own layer, no GI, never in probes.
+	for id in [_cam_id, _light_id, _omni_id]:
+		var node: Node3D = _doc.nodes.get(id)
+		var marker := node.get_node_or_null("Marker") as GeometryInstance3D if node != null else null
+		_check(marker != null and marker.layers == Gfx.EDITOR_LAYER
+				and marker.gi_mode == GeometryInstance3D.GI_MODE_DISABLED,
+			"marker %s is on the editor layer with GI disabled" % id)
+		var light := node.get_node_or_null("Light") as Light3D if node != null else null
+		if light != null:
+			var mask: int = int(light.get_meta("_prodot_preview_mask")) if light.has_meta("_prodot_preview_mask") else light.light_cull_mask
+			_check(mask & Gfx.EDITOR_LAYER == 0, "scene light %s does not light editor-only geometry" % id)
+	var gizmo_ok := true
+	var gizmo_parts := 0
+	for part in _view._gizmo.find_children("*", "MeshInstance3D", true, false):
+		gizmo_parts += 1
+		var mi := part as MeshInstance3D
+		if mi.layers != Gfx.EDITOR_LAYER or mi.gi_mode != GeometryInstance3D.GI_MODE_DISABLED:
+			gizmo_ok = false
+	_check(gizmo_parts > 0 and gizmo_ok, "every transform gizmo part is editor-only (layer 20, no GI)")
+	var probe: ReflectionProbe = _view._reflection_probe
+	_check(probe != null and probe.cull_mask & Gfx.EDITOR_LAYER == 0,
+		"the reflection probe never captures editor-only geometry")
+	_check(probe != null and not probe.box_projection, "the studio probe uses open-scene settings (no box projection)")
+	var bounds := AABB(Vector3(-1, 0, -1), Vector3(2, 2, 2))
+	var box: AABB = _view.reflection_probe_box_for(bounds)
+	_check(box.encloses(bounds) and box.position.y <= 0.0, "the probe box encloses the scene and the floor")
+	var huge: AABB = _view.reflection_probe_box_for(AABB(Vector3(-100, 0, -100), Vector3(200, 10, 200)))
+	_check(huge.encloses(AABB(Vector3(-100, 0, -100), Vector3(200, 10, 200))), "a large scene still fits in the probe")
+
+	# Marker meshes keep their screen size: scale follows world-per-pixel.
+	var cam_node: Node3D = _doc.nodes.get(_omni_id)
+	var saved_distance: float = _view.distance
+	var sizes: Array[float] = []
+	for d in [6.0, 18.0]:
+		_view.distance = d
+		_view._apply_orbit_camera()
+		_doc.update_marker_scales(_view._camera, _view.size.y)
+		var marker := cam_node.get_node("Marker") as Node3D
+		sizes.append(marker.scale.x / _view.helper_world_per_pixel(cam_node.global_position))
+	_view.distance = saved_distance
+	_view._apply_orbit_camera()
+	_check(_near(sizes[0], DocumentScript.MARKER_UNIT_PX, 0.01) and _near(sizes[1], DocumentScript.MARKER_UNIT_PX, 0.01),
+		"marker meshes keep a fixed screen size at every zoom (%s)" % str(sizes))
+	var ortho := Camera3D.new()
+	ortho.projection = Camera3D.PROJECTION_ORTHOGONAL
+	ortho.size = 8.0
+	_check(_near(DocumentScript.world_per_pixel(ortho, Vector3(0, 0, -50), 400.0), 0.02, 0.0001),
+		"orthographic views size helpers from the camera size, not the depth")
+	ortho.free()
+
+	# Dark world: no background, ambient or reflected light in live render.
+	_doc.set_sky_mode("none")
+	_view.set_render_mode(true)
+	await get_tree().process_frame
+	var env: Environment = _view._env_node.environment
+	_check(env.background_mode == Environment.BG_COLOR and env.background_color.is_equal_approx(Color.BLACK)
+			and env.ambient_light_source == Environment.AMBIENT_SOURCE_DISABLED
+			and env.reflected_light_source == Environment.REFLECTION_SOURCE_DISABLED,
+		"a dark world renders black with no ambient or reflected light")
+	_check(_view._preview_headlight.light_cull_mask == Gfx.EDITOR_LAYER,
+		"in live render the headlight only lights editor markers")
+	_doc.set_sky_mode("studio")
+	await get_tree().process_frame
+	_check(env.background_mode == Environment.BG_SKY and env.ambient_light_source == Environment.AMBIENT_SOURCE_BG,
+		"the studio sky lights and reflects through the background")
+	_view.set_render_mode(false)
+	await get_tree().process_frame
+	_check(env.ambient_light_source == Environment.AMBIENT_SOURCE_COLOR and _view._preview_headlight.light_cull_mask == 0xFFFFF,
+		"Preview keeps its editing ambient and headlight")
+	_doc.set_sky_mode("none")
+	await _refresh()
+
+
 func _test_directional_light() -> void:
 	print("OBJECT VISUALS STEP: directional light")
 	if not _has(_view, "light_ground_hit") or not _has(_view, "light_arrow_segments") or not _has(_view, "arrow_endpoint"):
@@ -688,15 +768,21 @@ func _test_directional_light() -> void:
 	var hit: Dictionary = _view.light_ground_hit(node.global_position, direction)
 	_check(bool(hit.get("visible", false)), "the document directional light hits the ground")
 	_check(_v_near(hit.get("point", Vector3.ZERO), Vector3(0.0, 0.0, 2.0), SHORT_EPS), "the document light endpoint is the analytic ground point")
-	_check(_v_near(_view.arrow_endpoint(_light_id), hit.get("point", Vector3.ZERO), 0.02), "the arrow endpoint uses the ground-hit helper")
+	# 0.4.0: the sun arrow is a fixed 84 px along the real direction; it does
+	# not end on the ground point (a sun has no position).
+	var end: Vector3 = _view.arrow_endpoint(_light_id)
+	_check((end - node.global_position).normalized().distance_to(direction) < 0.001,
+		"the arrow follows the light's real direction")
+	var px: float = (end - node.global_position).length() / _view.helper_world_per_pixel(node.global_position)
+	_check(_near(px, 84.0, 0.01), "the arrow is a fixed 84 px at the light (%.2f)" % px)
 	var segments: Array = _view.light_arrow_segments(_light_id)
-	_check(segments.size() >= 6, "the sun helper includes a disk ring, shaft, arrowhead and ground cross")
+	_check(segments.size() >= 4, "the sun helper includes a disk ring, a shaft and a two-stroke arrowhead")
 	var origin_screen: Vector2 = _view.world_to_screen(node.global_position)
-	var hit_screen: Vector2 = _view.world_to_screen(hit.get("point", Vector3.ZERO))
-	var shaft := _find_segment(segments, origin_screen, hit_screen, 1.5)
-	_check(not shaft.is_empty(), "the directional shaft joins the light body to the real ground point")
+	var end_screen: Vector2 = _view.world_to_screen(end)
+	var shaft := _find_segment(segments, origin_screen, end_screen, 1.5)
+	_check(not shaft.is_empty(), "the directional shaft joins the light body to the arrow end")
 	if not shaft.is_empty():
-		_check(shaft[1].distance_to(hit_screen) < 1.5, "the projected arrow endpoint matches the helper")
+		_check(shaft[1].distance_to(end_screen) < 1.5, "the projected arrow endpoint matches the helper")
 		_check(shaft[0].distance_to(origin_screen) < 1.5, "the arrow starts at the light body")
 	# An upward light draws no fake ground ring.
 	var up_rot := Quaternion(Vector3.RIGHT, deg_to_rad(90.0))

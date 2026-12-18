@@ -43,7 +43,7 @@ const ICONS := {
 	"about": "info",
 }
 const PACKAGE_NAME := "studio.prodot.app"
-const APP_VERSION := "0.3.1"
+const APP_VERSION := "0.4.0"
 const DiagUi = preload("res://src/ui/diag_ui.gd")
 const IsolationTestScript = preload("res://src/ui/gpu_isolation_test.gd")
 const ISO_PIPELINE_OPTIONS := [
@@ -897,6 +897,20 @@ func _build_sky_hdri_controls(parent: Control) -> void:
 	if doc_ref != null and str(doc_ref.sky_mode) == "hdri" and str(doc_ref.sky_hdri_path) != "":
 		hdri_name = str(doc_ref.sky_hdri_path).get_file()
 		has_hdri = true
+	if doc_ref != null and doc_ref.has_method("set_sky_mode"):
+		var world_options: Array = [
+			{"label": "Dark", "value": "none"},
+			{"label": "Studio sky", "value": "studio"},
+		]
+		if str(doc_ref.sky_hdri_path) != "":
+			world_options.append({"label": "HDRI", "value": "hdri"})
+		var current_world := str(doc_ref.sky_mode)
+		if current_world == "procedural":
+			current_world = "studio"
+		_choice_row(parent, "World", "Dark: only placed lights light the scene", world_options, current_world, func(value: Variant) -> void:
+			doc_ref.set_sky_mode(str(value))
+			_rebuild()
+		)
 	_info_line(parent, "Sky HDRI", hdri_name)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)

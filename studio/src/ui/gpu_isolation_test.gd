@@ -219,7 +219,7 @@ func _build_lights() -> void:
 			sun.rotation_degrees = Vector3(-50, -35, 0)
 			sun.light_energy = 1.35
 			sun.shadow_enabled = true
-			sun.set_param(Light3D.PARAM_SIZE, 0.55)
+			sun.set_param(Light3D.PARAM_SIZE, 0.5)
 			_lights_root.add_child(sun)
 			for i in 2:
 				var spot := SpotLight3D.new()

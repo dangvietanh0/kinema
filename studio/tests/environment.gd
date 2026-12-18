@@ -99,14 +99,34 @@ func _test_shader_builtins() -> void:
 func _test_environment_defaults() -> void:
 	var env := Environment.new()
 	Gfx.default_environment(env)
-	_check(env.ambient_light_energy >= 0.20 and env.ambient_light_energy <= 0.65,
-		"ambient light energy stays balanced to preserve shadow depth (%.2f)" % env.ambient_light_energy)
-	_check(env.background_energy_multiplier >= 0.70,
-		"background energy stays natural (%.2f)" % env.background_energy_multiplier)
+	# 0.4.0: Godot's standard environment. The world (sky, HDRI or dark) is
+	# the only ambient and reflection source, at full strength.
+	_check(env.ambient_light_source == Environment.AMBIENT_SOURCE_BG
+			and is_equal_approx(env.ambient_light_energy, 1.0)
+			and is_equal_approx(env.ambient_light_sky_contribution, 1.0),
+		"ambient light comes from the background at Godot's standard strength (%.2f)" % env.ambient_light_energy)
+	_check(env.reflected_light_source == Environment.REFLECTION_SOURCE_BG,
+		"reflected light comes from the background")
+	_check(is_equal_approx(env.background_energy_multiplier, 1.0),
+		"background energy is Godot's 1.0 (%.2f)" % env.background_energy_multiplier)
 	_check(env.ssao_enabled, "SSAO stays enabled")
-	_check(env.ssao_intensity >= 1.25,
-		"SSAO intensity provides clear contact shadows (%.2f)" % env.ssao_intensity)
+	_check(is_equal_approx(env.ssao_intensity, 2.0) and is_equal_approx(env.ssao_light_affect, 0.0),
+		"SSAO uses Godot's defaults and never darkens direct light")
 	_check(env.glow_enabled, "glow stays enabled")
+	_check(env.glow_blend_mode == Environment.GLOW_BLEND_MODE_SCREEN
+			and is_equal_approx(env.glow_hdr_threshold, 1.0) and is_zero_approx(env.glow_bloom),
+		"glow only blooms HDR highlights (screen blend, threshold 1.0, no bloom)")
+	_check(not env.adjustment_enabled, "no colour grading is stacked on the tonemapper")
+	_check(env.sky != null and env.sky.radiance_size == Sky.RADIANCE_SIZE_256,
+		"the sky radiance map is 256 px")
+	_check(is_equal_approx(env.ssr_fade_in, 0.15) and is_equal_approx(env.ssr_fade_out, 2.0)
+			and is_equal_approx(env.ssr_depth_tolerance, 0.5),
+		"SSR uses Godot's fade and depth tolerance")
+	_check(is_equal_approx(env.volumetric_fog_anisotropy, clampf(Gfx.volumetric_fog_anisotropy, -0.9, 0.9))
+			and env.volumetric_fog_albedo.is_equal_approx(Color(1, 1, 1)),
+		"volumetric fog uses white albedo and the stored anisotropy")
+	_check(is_equal_approx(Gfx.volumetric_fog_anisotropy, 0.2) or Gfx.preset == "custom",
+		"the default fog anisotropy is Godot's 0.2")
 	_check(env.background_mode == Environment.BG_SKY, "the background is the studio sky")
 	_check(env.sky != null and env.sky.sky_material is ShaderMaterial,
 		"the sky is driven by the procedural studio shader")
@@ -130,38 +150,47 @@ func _new_doc(title: String, template: String = "blank") -> Node3D:
 
 
 func _test_blank_fill_light() -> void:
+	# 0.4.0: a blank project is dark. No lights, and a world with no ambient
+	# or sky light, so the render is black until the user places a light.
 	var doc := await _new_doc("Environment blank", "blank")
-	var fill: Dictionary = {}
+	var lights := 0
+	var cameras := 0
+	var meshes := 0
 	for obj in doc.objects:
-		if str(obj.get("name", "")) == "Fill Light":
-			fill = obj
-	_check(not fill.is_empty(), "the blank template contains a Fill Light")
-	if fill.is_empty():
-		doc.queue_free()
-		return
-	_check(str(fill.get("light_type", "")) == "omni", "the fill light is a real omni light")
-	_check(fill.get("light_shadow", true) == false, "the fill light has light_shadow off")
-	_check(is_equal_approx(float(fill.get("light_energy", 0.0)), 0.35),
-		"the fill light uses energy 0.35")
-	_check(is_equal_approx(float(fill.get("light_range", 0.0)), 7.0),
-		"the fill light uses range 7.0")
-	var fill_node: Node3D = doc.nodes.get(str(fill.get("id", "")))
-	var fill_light: OmniLight3D = null
-	if fill_node != null:
-		fill_light = fill_node.get_node_or_null("Light") as OmniLight3D
-	_check(fill_light != null, "the fill light has a real OmniLight3D node")
-	if fill_light != null:
-		_check(fill_light.shadow_enabled == false, "the fill light node casts no shadow")
-		_check(fill_light.omni_range >= 6.99, "the fill light node has a real range")
-	var has_key := false
-	for obj in doc.objects:
-		if str(obj.get("name", "")) == "Key Light" and str(obj.get("light_type", "")) == "directional":
-			has_key = true
-	_check(has_key, "the blank template keeps its existing key light")
-	_check(doc.objects.size() >= 3, "the blank template keeps at least three objects")
+		match str(obj.get("kind", "")):
+			"light": lights += 1
+			"camera": cameras += 1
+			"mesh": meshes += 1
+	_check(lights == 0, "the blank template has no lights")
+	_check(cameras == 1, "the blank template keeps its main camera")
+	_check(doc.objects.size() >= 2, "the blank template keeps the camera and the cube")
+	_check(str(doc.sky_mode) == "none", "the blank template's world is dark (sky_mode none)")
+	var data: Dictionary = doc.to_data() if doc.has_method("to_data") else {}
+	if not data.is_empty():
+		data.erase("sky")
+		data.erase("sky_mode")
+		var old := await _new_doc("Environment legacy", "blank")
+		old._apply_data(data)
+		_check(str(old.sky_mode) == "studio", "a project saved before 0.4.0 keeps the studio sky")
+		old.queue_free()
+	doc.set_sky_mode("studio")
+	_check(str(doc.sky_mode) == "studio", "the world can be switched to the studio sky")
+	doc.set_sky_mode("hdri")
+	_check(str(doc.sky_mode) == "studio", "HDRI cannot be chosen before an HDRI is imported")
+	doc.set_sky_mode("none")
+	_check(str(doc.sky_mode) == "none", "the world can be switched back to dark")
 	await get_tree().process_frame
 	doc.queue_free()
 	await get_tree().process_frame
+
+
+## A blank document plus a "Key Light" sun, as the old blank template had.
+func _new_lit_doc(title: String) -> Node3D:
+	var doc := await _new_doc(title, "blank")
+	var key_id: String = doc.add_light("directional", Vector3(0.0, 5.0, 0.0))
+	doc.rename_object(key_id, "Key Light")
+	await get_tree().process_frame
+	return doc
 
 
 # -------------------------------------------------------------------------
@@ -194,7 +223,7 @@ func _sky_suns(doc: Node3D) -> Array:
 
 
 func _test_sky_sun_mode() -> void:
-	var doc := await _new_doc("Environment sky", "blank")
+	var doc := await _new_lit_doc("Environment sky")
 	var key_id := ""
 	for obj in doc.objects:
 		if str(obj.get("name", "")) == "Key Light":
@@ -246,7 +275,7 @@ func _test_sky_sun_mode() -> void:
 
 
 func _test_shadow_opacity() -> void:
-	var blank := await _new_doc("Environment shadows", "blank")
+	var blank := await _new_lit_doc("Environment shadows")
 	var casting := 0
 	for obj in blank.objects:
 		if str(obj.get("kind", "")) != "light":
@@ -261,7 +290,19 @@ func _test_shadow_opacity() -> void:
 			casting += 1
 			_check(light.shadow_opacity >= 0.85,
 				"light '%s' casts deep shadows (%.2f)" % [str(obj.get("name", "")), light.shadow_opacity])
-	_check(casting >= 1, "the blank template has a shadow-casting light")
+	_check(casting >= 1, "a new light casts shadows by default")
+	for obj in blank.objects:
+		if str(obj.get("kind", "")) != "light":
+			continue
+		var sun_node: Node3D = blank.nodes.get(str(obj.get("id", "")))
+		var sun := sun_node.get_node_or_null("Light") as DirectionalLight3D if sun_node != null else null
+		if sun != null:
+			_check(is_equal_approx(sun.shadow_bias, 0.1) and is_equal_approx(sun.shadow_normal_bias, 2.0),
+				"the sun uses Godot's shadow bias 0.1 / normal bias 2.0 (no acne)")
+			_check(is_equal_approx(sun.light_volumetric_fog_energy, 1.0),
+				"a new light scatters into fog at Godot's energy 1.0")
+			_check(sun.light_cull_mask & Gfx.EDITOR_LAYER == 0,
+				"scene lights do not light editor-only geometry")
 	blank.queue_free()
 	await get_tree().process_frame
 
@@ -293,7 +334,7 @@ func _test_mobile_shadow_caps() -> void:
 	var saved_splits: int = Gfx.shadow_splits
 	Gfx.shadow_distance = 60.0
 	Gfx.shadow_splits = 4
-	var doc := await _new_doc("Environment mobile shadows", "blank")
+	var doc := await _new_lit_doc("Environment mobile shadows")
 	var key_light: DirectionalLight3D = null
 	for item in _directional_lights(doc):
 		if str(item["obj"].get("name", "")) == "Key Light":

@@ -217,6 +217,10 @@ func _mesh_instance(mesh: Mesh, material: Material) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
 	instance.mesh = mesh
 	instance.material_override = material
+	# Editor-only: out of reflection probes (cull mask) and GI, so the red,
+	# green and blue handles can never be baked into the scene's reflections.
+	instance.layers = Gfx.EDITOR_LAYER
+	instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return instance
 

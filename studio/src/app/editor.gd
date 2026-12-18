@@ -5771,6 +5771,28 @@ func _open_project_settings() -> void:
 	body.add_child(note)
 
 	body.add_child(Kit.vsep())
+	body.add_child(Kit.section_label("World"))
+	var world_strip := _segment_strip(body)
+	var world_group := ButtonGroup.new()
+	world_group.allow_unpress = false
+	var world_now := "studio" if doc.sky_mode == "procedural" else str(doc.sky_mode)
+	for entry in [["none", "Dark"], ["studio", "Studio sky"], ["hdri", "HDRI"]]:
+		var world_mode: String = entry[0]
+		var world_btn := Kit.text_toggle(str(entry[1]), "", true)
+		_style_segment(world_btn)
+		world_btn.button_group = world_group
+		world_btn.custom_minimum_size.x = 82
+		world_btn.button_pressed = world_now == world_mode
+		world_btn.disabled = world_mode == "hdri" and doc.sky_hdri_path == ""
+		world_btn.toggled.connect(func(on: bool) -> void:
+			if on and doc != null:
+				doc.set_sky_mode(world_mode)
+				_save_project(false)
+		)
+		world_strip.add_child(world_btn)
+	var world_note := Kit.label("Dark has no ambient or sky light: the render stays black until you place a light. Preview keeps its editing light.", 9, Kit.TEXT_DIM)
+	world_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_child(world_note)
 	body.add_child(Kit.section_label("Sky HDRI"))
 	var sky_status_text := "Procedural studio sky"
 	if doc.sky_mode == "hdri" and doc.sky_hdri_path != "":

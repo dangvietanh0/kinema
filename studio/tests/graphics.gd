@@ -474,8 +474,18 @@ func _test_settings_risk_ui() -> void:
 			"already-proven Forward+ retries relaunch cleanly instead of falling back to Mobile")
 	_check(Gfx.has_method("shadow_atlas_for") and int(Gfx.call("shadow_atlas_for", 2, "Android", false)) <= 2048,
 		"Android shadow atlas caps at 2048 to avoid Mali VRAM/TDR loss")
-	_check(Gfx.has_method("uses_reflection_probe_for") and not bool(Gfx.call("uses_reflection_probe_for", "Android", false)),
-		"Android Forward+ skips ReflectionProbe 6-face cubemap pass to prevent Mali BLIT_PASS GPU fault")
+	# 0.4.0: the probe is used on phones too. The old "BLIT_PASS fault" guess
+	# predates the real crash cause (fragment subgroups, patch 0015); the
+	# probe ran on the Mali-G715 in 0.3.1 with high-end effects on and in the
+	# Godot 4.8 Forward+ build. It is captured once per change, not per frame.
+	var prev_probe: bool = Gfx.reflection_probe
+	Gfx.reflection_probe = true
+	_check(Gfx.has_method("uses_reflection_probe_for") and bool(Gfx.call("uses_reflection_probe_for", "Android", false)),
+		"Android Forward+ uses the studio reflection probe so objects reflect each other")
+	Gfx.reflection_probe = false
+	_check(not bool(Gfx.call("uses_reflection_probe_for", "Android", true)),
+		"the reflection probe option still turns the probe off")
+	Gfx.reflection_probe = prev_probe
 	_check(Gfx.has_method("uses_debanding_for") and not bool(Gfx.call("uses_debanding_for", "Android", false)),
 		"Android Forward+ skips viewport debanding pass unless risk is enabled")
 	_check(Gfx.has_method("uses_occlusion_culling_for") and not bool(Gfx.call("uses_occlusion_culling_for", "Android", false)),

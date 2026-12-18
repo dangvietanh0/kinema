@@ -1,5 +1,151 @@
 # Changelog
 
+## 0.4.0 (versionCode 19)
+
+A pass over the whole Forward+ graphics path after the crash fix: reflections,
+scattering, lights and volumetric fog now use Godot's standard values and
+behave like a stock Godot scene. Each problem below was reproduced on desktop
+Vulkan (lavapipe) with the patched engine before it was fixed.
+
+### Black and white "ink" blots in reflections (engine patch 0016)
+
+A mirror-like metal under a small bright light can produce a highlight
+brighter than a 16-bit float holds. Mali rounds that to **+Inf**. Then:
+
+- SSR reads the previous frame and computes `Inf / (1 + Inf)` = **NaN**.
+- Glow does the same in its first pass, and TAA blends it into its history.
+- Every frame reflects and blurs the NaN again, so black blots with white
+  halos crawl over the floor and the spheres.
+
+Forcing one Inf pixel into the scene reproduced the screenshots exactly.
+Patch 0016 sanitises every Forward+ colour output and every pass that reads a
+previous frame or blurs:
+
+- The passes are SSR (trace and resolve), TAA, glow, tonemap and the sky.
+- NaN becomes 0, and +Inf becomes the brightest finite value.
+- NaN is tested from the float bits, so a fast-math driver cannot remove the
+  test.
+
+With the patch, the same Inf and NaN pixels stay where they are and nothing
+spreads.
+
+The screen-space roughness limiter is back on for Android (it is Godot's
+default). It widens highlights on curved, very smooth surfaces, which removes
+most of those extreme values at the source. 0.1.9 had turned it off only to
+save one compute pass.
+
+### Colours in reflections that are not in the scene
+
+The transform gizmo (red/green/blue) and the object markers were ordinary 3D
+meshes in the scene world. The reflection probe captured them, and SDFGI and
+VoxelGI baked them. A red X handle therefore stayed in a vase's reflection
+after the gizmo was hidden (reproduced, then fixed).
+
+Editor-only geometry now:
+
+- lives on its own render layer (20), which reflection probes do not see;
+- has GI disabled and casts no shadow;
+- draws markers in the transparent pass, which SSR does not read;
+- is not lit by scene lights. A light's own marker no longer flares white;
+  a dedicated headlight shades the markers.
+
+### Reflections
+
+- The studio reflection probe is now used on phones too. Before, nothing but
+  the sky was reflected there, and objects never appeared in each other's
+  reflections.
+- The probe box is fitted to the scene every time it is captured, instead of
+  a fixed 64 × 36 × 64 m box with box projection.
+- Settings follow Godot's defaults for an open scene: no box projection, and
+  shadows in the capture on desktop.
+- SSR uses Godot's fade-in (0.15), fade-out (2.0) and depth tolerance (0.5).
+  It is on in the Balanced preset (still off on phones unless High-end
+  Forward+ effects is on).
+- The sky radiance map is 256 px everywhere (128 px on phones made glossy
+  reflections blocky).
+
+### Shadows: acne stripes
+
+Fine diagonal stripes covered every surface lit by the sun. The sun's shadow
+bias was 0.012 with a normal bias of 0.42, a small fraction of Godot's
+values. All lights now use Godot's per-type defaults:
+
+| Light | Bias | Normal bias | Blur |
+| --- | --- | --- | --- |
+| Sun | 0.1 | 2.0 | 1.0 |
+| Omni | 0.1 | 1.0 | 1.0 |
+| Spot and area | 0.03 | 1.0 | 1.0 |
+
+The sun also uses Godot's split fade (0.8) and pancake size (20). Specular is
+1.0 for the sun and 0.5 for local lights.
+
+### Volumetric fog: white glare and light through objects
+
+The fog was set up to over-scatter, and glow added to it:
+
+- Per-light fog energy was 1.5; it is now 1.0.
+- Anisotropy was 0.68, a strong forward peak that whitens everything when
+  looking toward a light; it is now Godot's 0.2.
+- Albedo was 0.8 and is now white. Sky affect is 1.0, and density defaults
+  to 0.02.
+- Glow used a soft-light blend with bloom 0.06, which brightened every
+  surface and every lit fog cell. It now uses Godot 4.7's defaults: screen
+  blend, HDR threshold 1.0, no bloom, intensity 0.3.
+
+Stored graphics settings from older versions get the new fog values once.
+
+Light shafts are only cut by lights that cast shadows. A light without
+shadows lights the fog on both sides of an object, which looks like light
+passing through it. New lights cast shadows by default.
+
+### Ambient, SSAO and grading
+
+- Ambient and reflected light come only from the world, at Godot's standard
+  strength (contribution 1, energy 1).
+- SSAO uses Godot's defaults, including light affect 0, so AO no longer
+  darkens directly lit faces.
+- The extra contrast and saturation adjustment is removed.
+- Depth fog takes its colour from the background. It no longer glows in a
+  dark scene.
+
+### Dark default scene
+
+- A new blank project has no lights. Its world is **Dark**: black
+  background, no ambient light, no sky reflections.
+- Live render is completely black until a light is placed.
+- *Project settings → World* and *Settings → Sky* choose **Dark**, **Studio
+  sky** or **HDRI**.
+- Older projects keep their studio sky.
+- Preview mode keeps its editing headlight. It is a workbench view, not the
+  render.
+
+### Direction lines with a fixed screen size
+
+Light and camera helpers used world sizes clamped by the zoom distance, so
+they grew, shrank and jumped with zoom, field of view and orthographic views.
+They are now scaled by the world size of one pixel at the object:
+`2 · depth · tan(fov / 2) / view height`, or `size / view height` in
+orthographic views.
+
+Fixed on screen, in their true 3D direction:
+
+| Helper | Screen size |
+| --- | --- |
+| Sun ring | 12 px |
+| Sun direction arrow | 84 px, with a camera-facing arrowhead |
+| Camera frustum | depth 72 px, with the camera's real FOV and aspect |
+| Area-light direction arrow | 60 px |
+| Camera and light marker meshes | fixed size |
+
+Drawn at real world size:
+
+- the omni range sphere;
+- the spot cone, at its real range (it was clamped to 12 m);
+- the area-light panel.
+
+The sun arrow no longer pretends to end on a ground point: a sun has a
+direction, not a position.
+
 ## 0.3.1 (versionCode 18)
 
 ### Forward+ crash on Mali: subgroup operations off (engine patch 0015)

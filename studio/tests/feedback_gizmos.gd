@@ -244,20 +244,30 @@ func _test_camera_helper() -> void:
 	await _refresh()
 	var close_near: float = _view.camera_near_depth(_cam_id)
 	var close_far: float = _view.camera_display_depth(_cam_id)
-	_check(close_near > 0.24,
+	_check(close_near > _view.camera_lens_depth(_cam_id),
 		"the near plane stays in front of the lens at the closest zoom")
+	# 0.4.0: the frustum has a fixed on-screen depth, whatever the zoom.
+	_check(is_equal_approx(close_far / _view.helper_world_per_pixel(node.global_position), 72.0),
+		"the frustum display depth is a fixed 72 px at the closest zoom")
 	_check(close_near < close_far,
 		"the near plane stays behind the far display plane at the closest zoom")
 	_view.distance = saved_distance
 	_view._apply_orbit_camera()
 	await _refresh()
+	_check(is_equal_approx(_view.camera_display_depth(_cam_id) / _view.helper_world_per_pixel(node.global_position), 72.0),
+		"the frustum display depth is the same 72 px at the normal zoom")
+	var saved_fov: float = _view._camera.fov
+	_view._camera.fov = 90.0
+	var wide_px: float = _view.camera_display_depth(_cam_id) / _view.helper_world_per_pixel(node.global_position)
+	_view._camera.fov = saved_fov
+	_check(is_equal_approx(wide_px, 72.0), "a wider editor FOV does not stretch the frustum helper")
 	var far_corners: Array = _view.frustum_corners(fov, aspect, far_depth)
 	_check(_corners_present(far_corners, xform, segments),
 		"the far-plane rectangle is projected from the real FOV and stage aspect")
 	var rings := _closed_rings(segments)
 	_check(rings.size() >= 1,
 		"the camera helper draws its far-plane frustum rectangle")
-	var lens_screen := _screen(xform * Vector3(0.0, 0.0, -0.24))
+	var lens_screen := _screen(xform * Vector3(0.0, 0.0, -_view.camera_lens_depth(_cam_id)))
 	var rays_ok := true
 	for corner in far_corners:
 		if not _has_segment(segments, lens_screen, _screen(xform * (corner as Vector3)), POINT_EPS):
@@ -307,8 +317,8 @@ func _test_directional_helper() -> void:
 	_doc.set_selection(_light_id)
 	await _refresh()
 	var segments: Array = _view.directional_helper_segments(_light_id)
-	_check(segments.size() >= 6,
-		"the clean sun helper has a disk ring, shaft, arrowhead and ground cross")
+	_check(segments.size() >= 4,
+		"the clean sun helper has a disk ring, a shaft and a two-stroke arrowhead")
 	var node: Node3D = _doc.nodes.get(_light_id)
 	if node == null:
 		_check(false, "the directional light node exists")
@@ -344,20 +354,40 @@ func _test_directional_helper() -> void:
 	var shaft_direction := (end - origin).normalized()
 	_check(shaft_direction.distance_to(direction) <= 0.01,
 		"the shaft follows the light's real -Z direction")
-	_check(_view.light_ground_ring_visible(_light_id),
-		"a downward light reports a real ground hit")
+	_check(not _view.light_ground_ring_visible(_light_id),
+		"a sun draws no ground mark: it has a direction, not a position")
 	var down_count := segments.size()
-	_check(down_count >= 6, "the downward sun helper includes the 2-line ground cross")
+	# 0.4.0: ring and arrow keep their screen size at every zoom.
+	var arrow_px := origin_screen.distance_to(end_screen)
+	var saved_zoom: float = _view.distance
+	_view.distance = saved_zoom * 2.5
+	_view._apply_orbit_camera()
+	await _refresh()
+	var far_segments: Array = _view.directional_helper_segments(_light_id)
+	var far_origin := _screen(origin)
+	var far_arrow_px := far_origin.distance_to(_screen(_view.arrow_endpoint(_light_id)))
+	var far_ring := 0.0
+	for ring in _closed_rings(far_segments):
+		if _centroid(ring).distance_to(far_origin) <= 30.0:
+			for point in ring:
+				far_ring = maxf(far_ring, (point as Vector2).distance_to(far_origin))
+	_view.distance = saved_zoom
+	_view._apply_orbit_camera()
+	await _refresh()
+	_check(arrow_px > 10.0 and absf(far_arrow_px - arrow_px) <= arrow_px * 0.12,
+		"the sun arrow keeps its screen length when zooming out (%.1f px vs %.1f px)" % [arrow_px, far_arrow_px])
+	_check(ring_radius > 4.0 and absf(far_ring - ring_radius) <= ring_radius * 0.12,
+		"the sun ring keeps its screen radius when zooming out (%.1f px vs %.1f px)" % [ring_radius, far_ring])
 
-	# Point the light away from the ground: no fake hit and no fake ground cross.
+	# Point the light away from the ground: the helper is the same shape.
 	var up_rotation := Quaternion(Vector3.RIGHT, deg_to_rad(90.0))
 	_doc.set_object_transform(_light_id, origin, up_rotation, Vector3.ONE, false)
 	await _refresh()
 	var up_segments: Array = _view.directional_helper_segments(_light_id)
 	_check(not _view.light_ground_ring_visible(_light_id),
 		"an upward light reports no ground hit")
-	_check(up_segments.size() <= down_count - 2,
-		"an upward light draws no fake ground cross")
+	_check(up_segments.size() == down_count,
+		"an upward light draws the same ring and arrow, no ground mark either way")
 	_check(_all_finite(up_segments), "the upward sun helper stays finite")
 	var up_end: Vector3 = _view.arrow_endpoint(_light_id)
 	_check(up_end.is_finite() and (up_end - origin).normalized().distance_to(
@@ -365,9 +395,12 @@ func _test_directional_helper() -> void:
 		"the upward arrow stays finite and follows the real -Z direction")
 	# The endpoint clamp is an on-screen bound, not just a world length: at the
 	# normal 10 m orbit an upward shaft must not end beyond the stage frame.
-	var stage_frame := Rect2(24.0, 24.0, 915.0 - 48.0, 412.0 - 48.0)
-	_check(stage_frame.has_point(_screen(up_end)),
-		"the arrow endpoint stays inside the viewport at the normal orbit distance")
+	# 0.4.0: the arrow is a fixed 84 px (minus foreshortening), so it never
+	# runs across the stage however far the view is zoomed in or out.
+	# A tip that points toward the camera is drawn a little larger: that is
+	# true perspective on a fixed world length, not zoom scaling.
+	_check(_screen(up_end).distance_to(_screen(origin)) <= 84.0 * 1.25,
+		"the arrow is about 84 px long on screen at the normal orbit distance (%.1f px)" % _screen(up_end).distance_to(_screen(origin)))
 
 	# A visible ring/spoke/shaft is a hittable line.
 	await _only_visible([_light_id])
@@ -378,37 +411,8 @@ func _test_directional_helper() -> void:
 		var midpoint := (ring[0] + ring[1]) * 0.5
 		_check(_view.pick_marker_overlay(midpoint) == _light_id,
 			"tapping the sun disk ring selects the light")
-	# Zoom close so the disk is large enough to have a hit-free interior outside
-	# the existing 26 px origin target.
 	var saved_target: Vector3 = _view.target
 	var saved_distance: float = _view.distance
-	_view.target = origin
-	_view.distance = 2.0
-	_view._apply_orbit_camera()
-	await _refresh()
-	var close_segments: Array = _view.directional_helper_segments(_light_id)
-	var close_origin := _screen(origin)
-	var close_rings := _closed_rings(close_segments)
-	var close_radius := 0.0
-	if not close_rings.is_empty():
-		for point in close_rings[0]:
-			close_radius = maxf(close_radius, (point as Vector2).distance_to(close_origin))
-	var interior := Vector2.INF
-	for ratio in [0.55, 0.65, 0.75, 0.85]:
-		for step in range(72):
-			var angle := TAU * float(step) / 72.0
-			var candidate := close_origin + Vector2(cos(angle), sin(angle)) * close_radius * float(ratio)
-			if candidate.distance_to(close_origin) <= 30.0:
-				continue
-			if _view._marker_overlay_distance(_light_id, candidate) > float(_view_constant("MARKER_OVERLAY_PICK", 12.0)):
-				interior = candidate
-				break
-		if interior != Vector2.INF:
-			break
-	_check(interior != Vector2.INF, "the sun disk has a real interior gap between its lines")
-	if interior != Vector2.INF:
-		_check(_view.pick_marker_overlay(interior) == "",
-			"an empty area inside the sun disk is not picked as a line")
 	_view.target = saved_target
 	_view.distance = saved_distance
 	_view._apply_orbit_camera()

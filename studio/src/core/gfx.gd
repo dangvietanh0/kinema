@@ -10,6 +10,17 @@ extends Node
 signal changed
 
 const PATH := "user://graphics.json"
+## Bumped when the meaning of stored look values changes. 2 (0.4.0): the fog
+## defaults moved to Godot's standard values; a file written before that keeps
+## the old over-bright fog (anisotropy 0.68, sky affect 0.35) only if the user
+## had changed them on purpose, which an older file cannot tell us, so those
+## three values are reset once.
+const LOOK_REVISION := 2
+## Render layer 20 holds editor-only geometry (object markers, the transform
+## gizmo). Reflection probes and GI never see it, so editing aids cannot be
+## baked into reflections or bounce light (the "red reflection" bug).
+const EDITOR_LAYER := 1 << 19
+const SCENE_LAYERS := 0xFFFFF & ~EDITOR_LAYER
 const STUDIO_SKY = preload("res://src/viewport/studio_sky.gdshader")
 
 const PRESETS := {
@@ -32,7 +43,7 @@ const PRESETS := {
 		"taa": false,
 		"ssao": true,
 		"ssil": false,
-		"ssr": false,
+		"ssr": true,
 		"glow": true,
 		"gi_enabled": true,
 		"volumetric_fog": false,
@@ -63,7 +74,7 @@ var taa := false
 var ssao := true
 var ssao_quality := 2
 var ssil := false
-var ssr := false
+var ssr := true
 var glow := true
 var tonemap := 4
 var exposure := 1.0
@@ -71,9 +82,13 @@ var shadow_quality := 2
 var shadow_distance := 40.0
 var shadow_splits := 2
 var volumetric_fog := false
-var volumetric_fog_density := 0.015
-var volumetric_fog_anisotropy := 0.68
-var volumetric_fog_sky_affect := 0.35
+## Volumetric fog defaults follow Godot's Environment (anisotropy 0.2, sky
+## affect 1.0). The density is lower than Godot's 0.05 because studio scenes
+## are small and viewed from a few metres: 0.02 keeps light shafts readable
+## without washing the subject out.
+var volumetric_fog_density := 0.02
+var volumetric_fog_anisotropy := 0.2
+var volumetric_fog_sky_affect := 1.0
 var depth_fog := false
 var depth_fog_density := 0.006
 var clouds_enabled := false
@@ -759,10 +774,12 @@ func shadow_atlas_for(quality: int, platform: String = OS.get_name(), risk: bool
 	return SHADOW_ATLAS[idx]
 
 
-func uses_reflection_probe_for(platform: String = OS.get_name(), risk: bool = risk_enabled) -> bool:
-	var mobile := platform == "Android" or platform == "iOS"
-	if mobile and not risk:
-		return false
+## The studio reflection probe is captured once per scene change (UPDATE_ONCE),
+## so its cost is a few cube-face renders after an edit, not per frame. Since
+## 0.4.0 it is used on phones too: without it nothing but the sky is reflected
+## off screen, and objects never appear in each other's reflections. The
+## platform and risk arguments stay for callers and tests.
+func uses_reflection_probe_for(_platform: String = OS.get_name(), _risk: bool = risk_enabled) -> bool:
 	return reflection_probe
 
 
@@ -941,13 +958,11 @@ func apply_environment(env: Environment) -> void:
 	var profile := safe_forward_plus_profile()
 	env.tonemap_mode = TONEMAPS[clampi(tonemap, 0, TONEMAPS.size() - 1)]
 	env.tonemap_exposure = exposure
-	# Keep ambient sky energy disciplined so shadow sides hold real contrast and
-	# distance-attenuated lights remain visually distinct instead of fullbright.
+	# Ambient and reflected light are not set here: they belong to the world
+	# (sky, HDRI or dark), see EditorView.apply_world_lighting(). The world's
+	# background is the only source, as in a stock Godot scene, so what is seen
+	# behind the scene is exactly what lights and reflects in it.
 	var sdfgi_active := gi_enabled and uses_sdfgi_for(OS.get_name(), method, gi_mode)
-	var voxel_active := uses_voxel_gi_for(OS.get_name(), method, gi_mode, risk_enabled, gi_enabled)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.58 if (sdfgi_active or voxel_active) else 0.65
-	env.ambient_light_energy = 0.30 if (sdfgi_active or voxel_active) else 0.38
 	env.ssao_enabled = bool(profile["ssao"]) and forward
 	# SSAO quality is not an Environment property: in Godot 4.7 it lives on
 	# RenderingServer as a global quality override (very low..ultra).
@@ -969,23 +984,37 @@ func apply_environment(env: Environment) -> void:
 	env.sdfgi_energy = clampf(gi_energy, 0.0, 3.0)
 	env.sdfgi_normal_bias = 1.1
 	env.sdfgi_probe_bias = 1.1
+	# Screen-space reflections with Godot's own fade and depth tolerance. The
+	# quality setting only changes the ray march length (64 is Godot's default).
 	env.ssr_enabled = bool(profile["ssr"]) and forward
-	env.ssr_max_steps = [32, 64, 96][clampi(ssr_quality, 0, 2)]
-	env.ssr_fade_in = 0.08
-	env.ssr_fade_out = 1.8
-	env.ssr_depth_tolerance = 0.25
+	env.ssr_max_steps = [32, 64, 128][clampi(ssr_quality, 0, 2)]
+	env.ssr_fade_in = 0.15
+	env.ssr_fade_out = 2.0
+	env.ssr_depth_tolerance = 0.5
 	env.glow_enabled = bool(profile["glow"])
+	# Volumetric fog: Godot's standard scattering model. Albedo is white and the
+	# phase anisotropy moderate, so a lit volume does not flare to white when
+	# the camera looks toward a light. Only shadowed lights carve shafts; a
+	# light without shadows lights the fog on both sides of an object, which is
+	# why new lights cast shadows by default.
 	env.volumetric_fog_enabled = bool(profile["volumetric_fog"]) and forward
 	env.volumetric_fog_density = clampf(volumetric_fog_density, 0.001, 0.15)
-	env.volumetric_fog_anisotropy = clampf(volumetric_fog_anisotropy, -0.9, 0.95)
+	env.volumetric_fog_albedo = Color(1.0, 1.0, 1.0)
+	env.volumetric_fog_emission = Color(0.0, 0.0, 0.0)
+	env.volumetric_fog_anisotropy = clampf(volumetric_fog_anisotropy, -0.9, 0.9)
 	env.volumetric_fog_sky_affect = clampf(volumetric_fog_sky_affect, 0.0, 1.0)
 	env.volumetric_fog_length = 64.0
-	env.volumetric_fog_temporal_reprojection_enabled = true
 	env.volumetric_fog_detail_spread = 2.0
+	env.volumetric_fog_gi_inject = 1.0
+	env.volumetric_fog_ambient_inject = 0.0
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	env.volumetric_fog_temporal_reprojection_amount = 0.9
 	env.fog_enabled = depth_fog
 	env.fog_density = clampf(depth_fog_density, 0.0005, 0.08)
-	env.fog_aerial_perspective = 0.65
-	env.fog_sky_affect = 0.45
+	# Depth fog takes its colour from the background, so it is black in a dark
+	# world and sky-tinted under a sky; it never adds light of its own.
+	env.fog_aerial_perspective = 1.0
+	env.fog_sky_affect = 1.0
 	if env.sky != null and env.sky.sky_material is ShaderMaterial:
 		var mat := env.sky.sky_material as ShaderMaterial
 		mat.set_shader_parameter("clouds_enabled", clouds_enabled)
@@ -1061,6 +1090,7 @@ func mark_custom() -> void:
 
 func to_dict() -> Dictionary:
 	return {
+		"look_revision": LOOK_REVISION,
 		"preset": preset,
 		"msaa": msaa,
 		"taa": taa,
@@ -1132,6 +1162,10 @@ func load_preferences() -> void:
 	for key in to_dict().keys():
 		if raw.has(key):
 			set(key, raw[key])
+	if int(raw.get("look_revision", 1)) < LOOK_REVISION:
+		volumetric_fog_density = 0.02
+		volumetric_fog_anisotropy = 0.2
+		volumetric_fog_sky_affect = 1.0
 	preset = str(raw.get("preset", preset))
 	if raw.has("renderer_preference"):
 		renderer_preference = str(raw["renderer_preference"])
@@ -1336,24 +1370,21 @@ func set_renderer_preference(value: String) -> void:
 	set_renderer_choice(value)
 
 func default_environment(env: Environment) -> void:
-	## The studio look: a neutral sky for ambient and reflections, contact
-	## shadows from SSAO, and a filmic response so highlights roll off instead
-	## of clipping. Called once when the preview viewport is built.
-	# The background is a real sky so ambient light, reflections and the visible
-	# backdrop all come from the same studio gradient. This is not a decorative
-	# colour card: changing the sky changes the scene's indirect light.
+	## The studio environment, kept close to a stock Godot Environment so the
+	## picture behaves like any Godot scene: the world (dark, studio sky or
+	## HDRI) is the only ambient and reflection source, glow only blooms HDR
+	## highlights, and no colour grading is applied on top of the tonemapper.
+	## Called once when the preview viewport is built.
 	env.background_mode = Environment.BG_SKY
-	env.background_energy_multiplier = 0.85
+	env.background_energy_multiplier = 1.0
 
 	var sky_material := ShaderMaterial.new()
 	sky_material.shader = STUDIO_SKY
 	var sky := Sky.new()
 	sky.sky_material = sky_material
-	# Phones get a 128 px radiance map: the studio sky is a soft gradient, so
-	# the reflections look the same while every radiance update (sky draw plus
-	# the Forward+ compute filter chain) costs a quarter of the GPU work and
-	# memory traffic.
-	sky.radiance_size = Sky.RADIANCE_SIZE_128 if (OS.get_name() == "Android" or OS.get_name() == "iOS") else Sky.RADIANCE_SIZE_256
+	# 256 px radiance everywhere (Godot's default). 128 px on phones made glossy
+	# reflections of the sky and HDRI visibly blurred and blocky.
+	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	# Never let Godot pick PROCESS_MODE_REALTIME for the studio sky. Realtime
 	# re-renders the radiance octmap and runs the whole compute octmap filter
 	# chain every frame on Forward+, the largest fixed per-frame GPU cost in
@@ -1363,49 +1394,44 @@ func default_environment(env: Environment) -> void:
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.62
-	env.ambient_light_energy = 0.36
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
+	env.ambient_light_sky_contribution = 1.0
+	env.ambient_light_energy = 1.0
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
 
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Exposure is owned by the persisted Gfx preference and applied by
 	# apply_environment() below, so do not set a second value here.
-	env.tonemap_white = 6.0
 
+	# Godot's default SSAO. light_affect stays 0 so AO only darkens ambient
+	# light, never direct light (a lit face must not get a dark halo).
 	env.ssao_enabled = renderer_name() != "mobile"
-	env.ssao_radius = 1.25
-	env.ssao_intensity = 1.95
-	env.ssao_power = 1.65
-	env.ssao_detail = 0.78
-	env.ssao_horizon = 0.08
+	env.ssao_radius = 1.0
+	env.ssao_intensity = 2.0
+	env.ssao_power = 1.5
+	env.ssao_detail = 0.5
+	env.ssao_horizon = 0.06
 	env.ssao_sharpness = 0.98
-	env.ssao_light_affect = 0.25
+	env.ssao_light_affect = 0.0
 	env.ssao_ao_channel_affect = 0.0
 
 	env.ssil_enabled = false
 	env.ssr_enabled = false
-	env.ssr_max_steps = 48
-	env.ssr_fade_in = 0.12
-	env.ssr_fade_out = 1.6
-	env.ssr_depth_tolerance = 0.2
 
+	# Godot 4.7 glow defaults: screen blend, HDR threshold 1.0 and no bloom,
+	# so only values above white glow. The old soft-light blend with bloom
+	# brightened every surface and turned lit fog white.
 	env.glow_enabled = true
-	env.glow_intensity = 0.42
-	env.glow_strength = 0.98
-	env.glow_bloom = 0.06
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-	env.glow_hdr_threshold = 1.05
+	env.glow_intensity = 0.3
+	env.glow_strength = 1.0
+	env.glow_mix = 0.05
+	env.glow_bloom = 0.0
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	env.glow_hdr_threshold = 1.0
 	env.glow_hdr_scale = 2.0
 
-	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 1.05
+	env.adjustment_enabled = false
 
 	env.volumetric_fog_enabled = false
-	env.volumetric_fog_density = 0.008
-	env.volumetric_fog_albedo = Color(0.80, 0.80, 0.80)
-
 	env.fog_enabled = false
 	apply_environment(env)

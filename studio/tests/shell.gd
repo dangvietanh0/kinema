@@ -1247,16 +1247,16 @@ func _test_diagnostics_wiring() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.3.1", "settings reports 0.3.1")
+	_check(SettingsPanelScript.APP_VERSION == "0.4.0", "settings reports 0.4.0")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="18"'), "manifest versionCode is 18")
-	_check(manifest.contains('android:versionName="0.3.1"'), "manifest versionName is 0.3.1")
+	_check(manifest.contains('android:versionCode="19"'), "manifest versionCode is 19")
+	_check(manifest.contains('android:versionName="0.4.0"'), "manifest versionName is 0.4.0")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=18"), "CI exports versionCode 18")
-	_check(workflow.contains("-Pexport_version_name=0.3.1"), "CI exports versionName 0.3.1")
-	_check(workflow.contains("Prodot-Studio-0.3.1-arm64-debug"), "CI artifact uses 0.3.1")
+	_check(workflow.contains("-Pexport_version_code=19"), "CI exports versionCode 19")
+	_check(workflow.contains("-Pexport_version_name=0.4.0"), "CI exports versionName 0.4.0")
+	_check(workflow.contains("Prodot-Studio-0.4.0-arm64-debug"), "CI artifact uses 0.4.0")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")
@@ -1388,6 +1388,21 @@ func _test_version_strings() -> void:
 		"without subgroups the scene shader does not even enable the subgroup extensions")
 	_check(not subgroup_patch.contains("prodot_boot_flag(\"no_subgroups\")\n+"),
 		"the stale no_subgroups boot key is no longer read")
+	var nan_patch := FileAccess.get_file_as_string(repo_root.path_join(
+		"scripts/godot-patches/0016-hdr-nan-inf-guards.patch"))
+	_check("0016-hdr-nan-inf-guards.patch" in patch_names, "patch 0016 sits in the series CI applies")
+	_check(nan_patch.contains("floatBitsToUint(c) & uvec3(0x7FFFFFFFu)"),
+		"patch 0016 finds NaN from the float bits, which fast math cannot fold away")
+	for guarded in ["scene_forward_clustered.glsl", "screen_space_reflection.glsl",
+			"screen_space_reflection_resolve.glsl", "taa_resolve.glsl", "copy.glsl",
+			"tonemap.glsl", "sky.glsl"]:
+		_check(nan_patch.contains("+++ b/servers/rendering/renderer_rd/shaders/") and nan_patch.contains("/" + guarded),
+			"patch 0016 guards %s" % guarded)
+	_check(nan_patch.contains("prodot_finite(textureLod(source_last_frame"),
+		"SSR sanitises the previous-frame sample it reflects")
+	var project_text := FileAccess.get_file_as_string("res://project.godot")
+	_check(not project_text.contains("screen_space_roughness_limiter/enabled.mobile=false"),
+		"the roughness limiter stays on (Godot default) on Android")
 
 
 func _test_viewport_first_context_wiring() -> void:

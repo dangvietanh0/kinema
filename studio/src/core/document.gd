@@ -78,7 +78,16 @@ var loop := true
 var interpolation := "linear"
 var autokey := false
 var snap := true
-var sky_mode := "studio" # "studio" | "hdri"
+## The world behind and around the scene. "none" (the default for new
+## projects since 0.4.0) is black with no ambient or reflected light, so only
+## placed lights illuminate anything. "studio"/"procedural" is the grey studio
+## sky, "hdri" an imported panorama; both light and reflect in the scene.
+const MARKER_EMISSION := 0.3
+## On-screen size of one marker-mesh unit, in UI pixels. Markers keep this
+## size at every zoom level, field of view and in orthographic views.
+const MARKER_UNIT_PX := 44.0
+const SKY_MODES := ["none", "studio", "procedural", "hdri"]
+var sky_mode := "none"
 var sky_hdri_path := ""
 var sky_hdri_exposure := 1.0
 var sky_hdri_rotation := 0.0
@@ -233,7 +242,7 @@ func new_project(p_title: String = "Untitled", template: String = "blank") -> vo
 	interpolation = "linear"
 	autokey = false
 	snap = true
-	sky_mode = "studio"
+	sky_mode = "none"
 	sky_hdri_path = ""
 	sky_hdri_exposure = 1.0
 	sky_hdri_rotation = 0.0
@@ -396,7 +405,7 @@ func _apply_data(data: Dictionary) -> void:
 		sky_hdri_path = str(data.get("sky_hdri_path", ""))
 		sky_hdri_exposure = clampf(float(data.get("sky_hdri_exposure", 1.0)), 0.05, 8.0)
 		sky_hdri_rotation = float(data.get("sky_hdri_rotation", 0.0))
-	if sky_mode != "studio" and sky_mode != "procedural" and sky_mode != "hdri":
+	if not sky_mode in SKY_MODES:
 		sky_mode = "studio"
 	current_time = clampf(float(data.get("current_time", 0.0)), 0.0, duration)
 	selected_id = str(data.get("selected_id", ""))
@@ -494,7 +503,7 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	obj["light_area_height"] = clampf(float(raw.get("light_area_height", 1.2)), 0.2, 8.0)
 	obj["light_shadow"] = bool(raw.get("light_shadow", true))
 	obj["light_shadow_opacity"] = clampf(float(raw.get("light_shadow_opacity", 1.0)), 0.0, 1.0)
-	obj["light_volumetric"] = clampf(float(raw.get("light_volumetric", 1.5)), 0.0, 16.0)
+	obj["light_volumetric"] = clampf(float(raw.get("light_volumetric", 1.0)), 0.0, 16.0)
 	obj["text_content"] = str(raw.get("text_content", "Prodot"))
 	obj["text_depth"] = clampf(float(raw.get("text_depth", 0.14)), 0.01, 1.5)
 	obj["text_size"] = clampf(float(raw.get("text_size", 0.48)), 0.1, 4.0)
@@ -612,7 +621,7 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 		"light_area_height": 1.2,
 		"light_shadow": true,
 		"light_shadow_opacity": 1.0,
-		"light_volumetric": 1.5,
+		"light_volumetric": 1.0,
 		"text_content": "Prodot",
 		"text_depth": 0.14,
 		"text_size": 0.48,
@@ -630,16 +639,11 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 	}
 
 func _build_blank() -> void:
+	# A blank project is dark: no lights and a black world (sky_mode "none"),
+	# so the render shows nothing until the user places a light, exactly like
+	# an empty Godot scene with no WorldEnvironment light. Preview mode keeps
+	# its editing headlight, which is not part of the scene or the render.
 	_add_camera_data("Main Camera", Vector3(4.0, 3.15, 5.2), Vector3(0.0, 0.65, 0.0), false)
-	_add_light_data("Key Light", "directional", Vector3(0.0, 5.0, 0.0), Vector3(-38, -28, 0), false)
-	# A real selectable fill so the shadow side is readable out of the box.
-	# It is an honest document object, not an editor-only cheat: it appears in
-	# the outliner, the inspector and the render with shadows deliberately off.
-	var fill := _add_light_data("Fill Light", "omni", Vector3(2.6, 2.2, 3.0), Vector3.ZERO, false)
-	fill["light_energy"] = 0.35
-	fill["light_range"] = 7.0
-	fill["light_shadow"] = false
-	_spawn_refresh(str(fill["id"]))
 	var cube := _add_primitive_data("Cube", "box", Vector3(0.0, 0.5, 0.0), false)
 	selected_id = str(cube["id"])
 	selected_ids = [selected_id]
@@ -953,8 +957,12 @@ func _build_light_visual(node: Node3D, obj: Dictionary) -> void:
 	light.name = "Light"
 	light.light_energy = float(obj.get("light_energy", 1.2))
 	light.light_color = _hex_color(str(obj.get("light_color", "#F0F0F0")))
-	light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.5)), 0.0, 16.0)
-	light.light_specular = 0.75
+	light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.0)), 0.0, 16.0)
+	# Godot's per-type specular defaults: 1.0 for the sun, 0.5 for local lights.
+	light.light_specular = 1.0 if light is DirectionalLight3D else 0.5
+	# Scene lights never light editor-only geometry (markers, gizmo). A light's
+	# own marker sits inside it and would otherwise flare to white.
+	light.light_cull_mask = Gfx.SCENE_LAYERS
 	_configure_shadows(light, obj)
 	node.add_child(light)
 	_add_marker(node, _make_light_marker(light_type))
@@ -1038,16 +1046,21 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 	var effective: Dictionary = profile if not profile.is_empty() else Gfx.safe_forward_plus_profile()
 	light.shadow_enabled = bool(obj.get("light_shadow", true))
 	light.shadow_opacity = clampf(float(obj.get("light_shadow_opacity", 1.0)), 0.0, 1.0)
-	light.shadow_bias = 0.012
-	light.shadow_normal_bias = 0.42
-	light.shadow_blur = 0.85
+	# Bias values are Godot's per-type defaults. The old sun bias (0.012 and
+	# normal bias 0.42) was a fraction of Godot's and drew shadow acne, fine
+	# diagonal stripes, over every lit surface.
+	light.shadow_bias = 0.1
+	light.shadow_normal_bias = 1.0
+	light.shadow_blur = 1.0
 	if light is DirectionalLight3D:
 		var sun := light as DirectionalLight3D
-		sun.light_angular_distance = 0.55
+		sun.shadow_normal_bias = 2.0
+		# The real sun's angular diameter, so PCSS gives natural penumbrae.
+		sun.light_angular_distance = 0.5
 		sun.directional_shadow_max_distance = float(effective.get("shadow_distance", Gfx.shadow_distance))
 		sun.directional_shadow_blend_splits = true
-		sun.directional_shadow_fade_start = 0.85
-		sun.directional_shadow_pancake_size = 12.0
+		sun.directional_shadow_fade_start = 0.8
+		sun.directional_shadow_pancake_size = 20.0
 		match int(effective.get("shadow_splits", Gfx.shadow_splits)):
 			1:
 				sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -1057,14 +1070,12 @@ func _configure_shadows(light: Light3D, obj: Dictionary = {}, profile: Dictionar
 				sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	elif light is OmniLight3D:
 		var omni := light as OmniLight3D
-		omni.shadow_bias = 0.03
-		omni.shadow_normal_bias = 0.65
-		omni.shadow_blur = 1.15
+		omni.shadow_bias = 0.1
+		omni.shadow_normal_bias = 1.0
 	elif light is SpotLight3D:
 		var spot := light as SpotLight3D
-		spot.shadow_bias = 0.018
-		spot.shadow_normal_bias = 0.48
-		spot.shadow_blur = 1.65 if str(obj.get("light_type", "")) == "area" else 1.15
+		spot.shadow_bias = 0.03
+		spot.shadow_normal_bias = 1.0
 		# See Gfx.spot_lights_feed_gi: BAKE_DISABLED keeps the light out of
 		# SDFGI and VoxelGI light injection on phones, where those passes hung
 		# Mali GPUs.
@@ -1218,7 +1229,7 @@ func _add_marker(node: Node3D, parts: Array) -> MeshInstance3D:
 	marker.name = "Marker"
 	marker.add_to_group("kinema_editor_only")
 	marker.mesh = mesh
-	marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_mark_editor_only(marker)
 	for surface in range(mesh.get_surface_count()):
 		var material := _marker_material(colors[surface] as Color)
 		marker.set_surface_override_material(surface, material)
@@ -1229,14 +1240,33 @@ func _add_marker(node: Node3D, parts: Array) -> MeshInstance3D:
 func _marker_part(mesh: Mesh, transform: Transform3D, color: Color) -> Dictionary:
 	return {"mesh": mesh, "transform": transform, "color": color}
 
+## Editor-only geometry lives on Gfx.EDITOR_LAYER, is invisible to SDFGI and
+## VoxelGI, casts no shadow and is skipped by reflection probes, so markers
+## and the gizmo can never tint the lighting or reflections of the scene.
+static func _mark_editor_only(instance: GeometryInstance3D) -> void:
+	instance.layers = Gfx.EDITOR_LAYER
+	instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	instance.ignore_occlusion_culling = true
+
+## Marker surfaces draw in the transparent pass (alpha mode, opaque colour,
+## depth written) so screen-space reflections, which read the opaque pass,
+## never mirror a marker. A little emission keeps them readable in a dark
+## world; the editor's chrome light (EditorView) gives them their shading.
 func _marker_material(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
 	material.albedo_color = color
 	material.roughness = 0.52
 	material.metallic = 0.06
 	material.metallic_specular = 0.45
 	material.rim_enabled = false
+	material.disable_fog = true
+	material.disable_receive_shadows = true
+	material.emission_enabled = true
+	material.emission = color * MARKER_EMISSION
 	return material
 
 func _make_camera_marker() -> Array:
@@ -1433,7 +1463,7 @@ func _apply_visual_properties(node: Node3D, obj: Dictionary) -> void:
 		if light != null:
 			light.light_energy = float(obj.get("light_energy", 1.2))
 			light.light_color = _hex_color(str(obj.get("light_color", "#F0F0F0")))
-			light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.5)), 0.0, 16.0)
+			light.light_volumetric_fog_energy = clampf(float(obj.get("light_volumetric", 1.0)), 0.0, 16.0)
 			if light is OmniLight3D:
 				var omni := light as OmniLight3D
 				omni.omni_range = float(obj.get("light_range", 8.0))
@@ -4591,6 +4621,19 @@ func set_sky_hdri(rel_path: String, exposure: float = -1.0, rotation_deg: float 
 	sky_changed.emit()
 	scene_changed.emit()
 
+func set_sky_mode(mode: String) -> void:
+	if not mode in SKY_MODES or mode == sky_mode:
+		return
+	if mode == "hdri" and sky_hdri_path == "":
+		return
+	begin_edit("Set World")
+	sky_mode = mode
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	sky_changed.emit()
+	scene_changed.emit()
+
 func clear_sky_hdri() -> void:
 	begin_edit("Clear Sky HDRI")
 	sky_mode = "procedural"
@@ -4614,11 +4657,31 @@ func set_sky_properties(exposure: float, rotation_deg: float) -> void:
 # Render helpers
 # -------------------------------------------------------------------------
 
-func update_marker_scales(view: Camera3D) -> void:
-	# Camera and light markers are world-space gizmos. Scaling them with the
-	# view distance keeps them the same size on screen, and hiding the ones
-	# behind the editor camera stops a nearby gizmo from clipping across the
-	# whole viewport.
+## World units covered by one UI pixel at `point`, for `view` drawn into a
+## stage `ui_height` UI pixels tall. Perspective: 2·depth·tan(fov/2)/height,
+## with depth measured along the view axis (not the straight distance, which
+## would grow markers toward the screen edges). Orthographic: size/height.
+static func world_per_pixel(view: Camera3D, point: Vector3, ui_height: float) -> float:
+	if view == null:
+		return 0.0
+	var height := ui_height
+	if height <= 0.0:
+		var vp := view.get_viewport()
+		height = vp.get_visible_rect().size.y if vp != null else 0.0
+	if height <= 0.0:
+		return 0.0
+	if view.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		return view.size / height
+	var forward := -view.global_transform.basis.z.normalized()
+	var depth := maxf(view.near, (point - view.global_position).dot(forward))
+	return 2.0 * depth * tan(deg_to_rad(view.fov) * 0.5) / height
+
+func update_marker_scales(view: Camera3D, ui_height: float = 0.0) -> void:
+	# Camera and light markers are world-space gizmos with a fixed on-screen
+	# size: their scale follows the projected size of a pixel at the marker
+	# (depth, field of view, orthographic size), never the zoom distance, so
+	# they neither grow nor shrink when the view changes. Markers behind the
+	# editor camera are hidden so a nearby one cannot clip across the view.
 	if view == null:
 		return
 	var cam_pos := view.global_position
@@ -4637,7 +4700,8 @@ func update_marker_scales(view: Camera3D) -> void:
 		# A gizmo is a locator, not a miniature object: keep it large enough to
 		# read as a camera or light instead of a speck, and let the selection
 		# brighten it so the outliner and the viewport agree.
-		var target_scale := Vector3.ONE * clampf(dist * 0.072, 0.05, 3.0)
+		var target_scale := Vector3.ONE * maxf(0.0001,
+			MARKER_UNIT_PX * world_per_pixel(view, node.global_position, ui_height))
 		if not marker.scale.is_equal_approx(target_scale):
 			marker.scale = target_scale
 		var bright := str(id) == selected_id
@@ -4675,6 +4739,7 @@ func _tint_marker(marker: Node3D, bright: bool) -> void:
 					base = colors[color_index] as Color
 				var tint := base.lerp(Color(0.94, 0.94, 0.94), 0.38) if bright else base
 				(material as StandardMaterial3D).albedo_color = tint
+				(material as StandardMaterial3D).emission = tint * MARKER_EMISSION
 			color_index += 1
 
 func get_scene_bounds() -> AABB:
