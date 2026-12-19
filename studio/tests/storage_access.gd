@@ -34,6 +34,7 @@ func _ready() -> void:
 	await _test_browser()
 	await _test_sheet()
 	_test_render_paths()
+	_test_native_paths()
 	await _test_editor_flow()
 	StorageAccess.test_android = false
 	StorageAccess.test_granted = -1
@@ -231,6 +232,25 @@ func _test_render_paths() -> void:
 	_check(RenderExport.resolve_writable_path("my_clip", "zip") == RenderExport.writable_output_root().path_join("my_clip.zip"), "bare names are unchanged")
 	StorageAccess.test_android = false
 	StorageAccess.test_granted = -1
+
+
+func _test_native_paths() -> void:
+	# Java opens files with java.io.File: a user:// path made the frame
+	# extractor fail with "Could not create the proxy folder: user://...".
+	var AndroidVideo = load("res://src/core/android_video.gd")
+	var proj := "user://projects/p1/video_refs/vid_3"
+	var native: String = AndroidVideo.native_path(proj)
+	_check(native == ProjectSettings.globalize_path(proj) and not native.contains("://"),
+		"native_path globalizes user:// for the Java bridge")
+	_check(AndroidVideo.native_path("/storage/emulated/0/DCIM/Camera/a.mp4") == "/storage/emulated/0/DCIM/Camera/a.mp4",
+		"native_path keeps absolute paths")
+	_check(AndroidVideo.native_path("content://media/external/video/1") == "content://media/external/video/1",
+		"native_path keeps content URIs")
+	var source := FileAccess.get_file_as_string("res://src/core/android_video.gd")
+	_check(source.contains("_frames.extract(native_path(video_path), native_path(out_dir)"),
+		"frame extraction hands Java native video and output paths")
+	for call in ["_storage.publishMedia(native_path(", "_storage.scanFile(native_path(", "_encoder.encode(json, native_path(", "_encoder.probe(native_path("]:
+		_check(source.contains(call), "Java bridge call uses native_path: %s" % call)
 
 
 func _test_editor_flow() -> void:

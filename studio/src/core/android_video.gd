@@ -97,10 +97,19 @@ func storage_available() -> bool:
 	return _storage != null
 
 
+## Java opens files with java.io.File, which knows nothing about Godot's
+## user:// and res:// prefixes: every path handed to the bridge goes through
+## this. Absolute paths and content:// URIs pass through unchanged.
+static func native_path(path: String) -> String:
+	if path.begins_with("user://") or path.begins_with("res://"):
+		return ProjectSettings.globalize_path(path)
+	return path
+
+
 func publish_media(source_path: String, display_name: String, mime_type: String, relative_subdir: String = "Prodot Studio/rendered") -> Dictionary:
 	if not storage_available():
 		return {"ok": false, "published": false, "error": "Shared Android storage bridge is unavailable."}
-	var raw = _storage.publishMedia(source_path, relative_subdir, mime_type, display_name)
+	var raw = _storage.publishMedia(native_path(source_path), relative_subdir, mime_type, display_name)
 	var parsed: Variant = JSON.parse_string(str(raw))
 	if parsed is Dictionary:
 		return parsed as Dictionary
@@ -121,7 +130,7 @@ func storage_status() -> Dictionary:
 func scan_file(path: String, mime_type: String) -> bool:
 	if not storage_available():
 		return false
-	var done: Variant = _storage.scanFile(path, mime_type)
+	var done: Variant = _storage.scanFile(native_path(path), mime_type)
 	return done is bool and done
 
 
@@ -187,7 +196,7 @@ func encode(manifest: Dictionary, output_path: String) -> Dictionary:
 	if running is bool and running:
 		return {"ok": false, "error": "A previous MP4 encode is still finishing. Wait a moment and export again."}
 	var json := JSON.stringify(manifest)
-	_encoder.encode(json, output_path)
+	_encoder.encode(json, native_path(output_path))
 	return {"ok": true, "error": ""}
 
 
@@ -221,7 +230,7 @@ static func encode_timeout_seconds(frame_count: int) -> float:
 func probe(path: String) -> Dictionary:
 	if not available():
 		return {"ok": false, "error": reason()}
-	var raw = _encoder.probe(path)
+	var raw = _encoder.probe(native_path(path))
 	var parsed: Variant = JSON.parse_string(str(raw))
 	if not parsed is Dictionary:
 		return {"ok": false, "error": "The Android backend returned an unreadable probe result."}
@@ -233,7 +242,7 @@ func probe(path: String) -> Dictionary:
 func extract_frames(video_path: String, out_dir: String, fps: int, max_width: int) -> Dictionary:
 	if not frames_available():
 		return {"ok": false, "error": FRAMES_REASON}
-	var raw = _frames.extract(video_path, out_dir, maxi(1, fps), maxi(1, max_width))
+	var raw = _frames.extract(native_path(video_path), native_path(out_dir), maxi(1, fps), maxi(1, max_width))
 	var parsed: Variant = JSON.parse_string(str(raw))
 	if not parsed is Dictionary:
 		return {"ok": false, "error": "The Android frame backend returned an unreadable result."}

@@ -258,6 +258,13 @@ looked missing.
   a media scan. Without it they still go through `Prodot Studio/rendered`.
 - Motion tracking: the clip sheet can import an image sequence from a typed
   or browsed folder.
+- **Video import stopped at "Could not create the proxy folder:
+  user://projects/…/frames"**: the frame extractor received Godot's
+  `user://` path, which Java cannot open. Every path handed to the Java
+  bridge (frame extraction, encode, probe, publish, media scan) is now
+  converted to a real file path first (`AndroidVideo.native_path`). This bug
+  was in earlier builds too; it only showed once typed paths got past "not
+  found".
 - Tests: `tests/storage_access.tscn` (normalising, access rules, imports,
   listing, browser, sheet, export paths, ask-and-retry flow).
 - Note: Google Play restricts All files access to some app types. It is
