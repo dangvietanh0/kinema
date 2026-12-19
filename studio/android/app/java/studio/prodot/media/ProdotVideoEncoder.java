@@ -28,8 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>One encode runs at a time. GDScript calls {@link #encode(String, String)}
  * and polls {@link #progress()}, {@link #done()}, {@link #error()} and
- * {@link #cancel()}. The encoder decodes numbered PNG frames, converts them to
- * I420, encodes with MediaCodec, decodes and mixes the manifest audio to
+ * {@link #cancel()}. The encoder reads numbered frames (PNG, or raw RGBA8
+ * streamed from the renderer while it is still rendering), converts them to
+ * I420 on several cores, encodes with MediaCodec, decodes and mixes the manifest audio to
  * 44.1 kHz stereo, encodes AAC and muxes both tracks with MediaMuxer.</p>
  *
  * <p>This class is compiled into the Android app module by
@@ -41,6 +42,13 @@ public final class ProdotVideoEncoder {
     private static final int AUDIO_CHANNELS = 2;
     private static final long DEQUEUE_TIMEOUT_US = 10000L;
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
+    private static final int CONVERT_THREADS = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
+    private static final java.util.concurrent.ExecutorService CONVERT_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(CONVERT_THREADS, runnable -> {
+                Thread thread = new Thread(runnable, "ProdotYuv");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private static volatile int sProgress = 0;
     private static volatile boolean sDone = false;
@@ -168,6 +176,7 @@ public final class ProdotVideoEncoder {
             out.put("supports_1440p", maxWidth >= 2560 && maxHeight >= 1440);
             out.put("supports_high_profile", highProfile);
             out.put("supports_vbr", vbr);
+            out.put("streaming_raw", true);
         } catch (Throwable error) {
             out = new JSONObject();
             try {
@@ -267,6 +276,12 @@ public final class ProdotVideoEncoder {
         String frameDir = manifest.getString("frameDir");
         String pattern = manifest.getString("framePattern");
         int frameCount = manifest.getInt("frameCount");
+        // "rgba": tightly packed RGBA8 frames of width x height, no header.
+        // "streaming": frames appear while the encoder runs (renamed into
+        // place when complete) and each one is deleted once it is encoded.
+        boolean rawFrames = "rgba".equals(manifest.optString("frameFormat", "png"));
+        boolean streaming = manifest.optBoolean("streaming", false);
+        long frameWaitMs = (long) (Math.max(1.0, manifest.optDouble("frameWaitSeconds", 600.0)) * 1000.0);
         JSONArray audioEntries = manifest.optJSONArray("audio");
         File directory = new File(frameDir);
         if (!directory.isDirectory()) {
@@ -303,7 +318,8 @@ public final class ProdotVideoEncoder {
 
         MuxerSink sink = new MuxerSink(outputPath, audio);
         try {
-            encodeVideo(directory, pattern, frameCount, width, height, fps, bitrate, sink);
+            FrameSource source = new FrameSource(directory, pattern, rawFrames, streaming, frameWaitMs);
+            encodeVideo(source, frameCount, width, height, fps, bitrate, sink);
             if (sCancelled) {
                 throw new CancelledException();
             }
@@ -415,7 +431,82 @@ public final class ProdotVideoEncoder {
         }
     }
 
-    private static void encodeVideo(File directory, String pattern, int frameCount,
+    /**
+     * Where numbered frames come from: PNG files decoded with BitmapFactory,
+     * or raw RGBA8 files read straight into the colour converter. In streaming
+     * mode the renderer is still producing frames, so a missing frame is
+     * waited for (the renderer renames each one into place only when it is
+     * complete) and every frame is deleted as soon as it has been converted,
+     * which keeps disk use to a handful of frames.
+     */
+    private static final class FrameSource {
+        final File directory;
+        final String pattern;
+        final boolean raw;
+        final boolean streaming;
+        final long waitMs;
+        byte[] rawBuffer;
+
+        FrameSource(File directory, String pattern, boolean raw, boolean streaming, long waitMs) {
+            this.directory = directory;
+            this.pattern = pattern;
+            this.raw = raw;
+            this.streaming = streaming;
+            this.waitMs = waitMs;
+        }
+
+        File frameFile(int index) {
+            return new File(directory, String.format(java.util.Locale.ROOT, pattern, index + 1));
+        }
+
+        File await(int index) throws Exception {
+            File file = frameFile(index);
+            if (!streaming) {
+                return file;
+            }
+            long deadline = System.currentTimeMillis() + waitMs;
+            while (!file.exists()) {
+                if (sCancelled) {
+                    throw new CancelledException();
+                }
+                if (System.currentTimeMillis() > deadline) {
+                    throw new IllegalStateException("Frame " + (index + 1) + " was not rendered in time.");
+                }
+                Thread.sleep(4L);
+            }
+            return file;
+        }
+
+        void consumed(File file) {
+            if (streaming && !file.delete()) {
+                file.deleteOnExit();
+            }
+        }
+
+        byte[] readRaw(File file, int expected) throws Exception {
+            if (rawBuffer == null || rawBuffer.length != expected) {
+                rawBuffer = new byte[expected];
+            }
+            long length = file.length();
+            if (length != expected) {
+                throw new IllegalStateException("Frame " + file.getName() + " has " + length
+                        + " bytes, expected " + expected + ".");
+            }
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                int offset = 0;
+                while (offset < expected) {
+                    int read = in.read(rawBuffer, offset, expected - offset);
+                    if (read < 0) {
+                        throw new IllegalStateException("Frame " + file.getName() + " ended early.");
+                    }
+                    offset += read;
+                }
+            }
+            return rawBuffer;
+        }
+    }
+
+    private static void encodeVideo(FrameSource source, int frameCount,
                                     int width, int height, int fps, int bitrate,
                                     MuxerSink sink) throws Exception {
         MediaCodecInfo codecInfo = findVideoEncoder(width, height);
@@ -472,21 +563,25 @@ public final class ProdotVideoEncoder {
                 if (sCancelled) {
                     throw new CancelledException();
                 }
-                String name = String.format(java.util.Locale.ROOT, pattern, index + 1);
-                File frameFile = new File(directory, name);
-                Bitmap bitmap = BitmapFactory.decodeFile(frameFile.getAbsolutePath(), decodeOptions);
-                if (bitmap == null) {
-                    throw new IllegalStateException("Could not decode frame: " + frameFile.getName());
-                }
-                if (bitmap.getWidth() != width || bitmap.getHeight() != height) {
-                    Bitmap scaled = Bitmap.createScaledBitmap(bitmap, width, height, true);
-                    if (scaled != bitmap) {
-                        bitmap.recycle();
-                        bitmap = scaled;
+                File frameFile = source.await(index);
+                if (source.raw) {
+                    yuv.loadRgba(source.readRaw(frameFile, width * height * 4));
+                } else {
+                    Bitmap bitmap = BitmapFactory.decodeFile(frameFile.getAbsolutePath(), decodeOptions);
+                    if (bitmap == null) {
+                        throw new IllegalStateException("Could not decode frame: " + frameFile.getName());
                     }
+                    if (bitmap.getWidth() != width || bitmap.getHeight() != height) {
+                        Bitmap scaled = Bitmap.createScaledBitmap(bitmap, width, height, true);
+                        if (scaled != bitmap) {
+                            bitmap.recycle();
+                            bitmap = scaled;
+                        }
+                    }
+                    yuv.load(bitmap);
+                    bitmap.recycle();
                 }
-                yuv.load(bitmap);
-                bitmap.recycle();
+                source.consumed(frameFile);
                 int inputIndex = dequeueInputWithDrain(encoder, null, null, sink);
                 if (inputIndex < 0) {
                     throw new IllegalStateException("The video encoder timed out waiting for an input buffer.");
@@ -824,30 +919,96 @@ public final class ProdotVideoEncoder {
 
         void load(Bitmap bitmap) {
             bitmap.getPixels(argb, 0, width, 0, 0, width, height);
-            for (int i = 0; i < argb.length; i++) {
-                int c = argb[i];
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                y[i] = (byte) clampByte(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
-            }
-            for (int cy = 0; cy < chromaHeight; cy++) {
-                int row0 = (cy * 2) * width;
-                int row1 = row0 + width;
-                for (int cx = 0; cx < chromaWidth; cx++) {
-                    int x0 = cx * 2;
-                    int c00 = argb[row0 + x0];
-                    int c01 = argb[row0 + x0 + 1];
-                    int c10 = argb[row1 + x0];
-                    int c11 = argb[row1 + x0 + 1];
-                    int r = (((c00 >> 16) & 0xFF) + ((c01 >> 16) & 0xFF) + ((c10 >> 16) & 0xFF) + ((c11 >> 16) & 0xFF) + 2) >> 2;
-                    int g = (((c00 >> 8) & 0xFF) + ((c01 >> 8) & 0xFF) + ((c10 >> 8) & 0xFF) + ((c11 >> 8) & 0xFF) + 2) >> 2;
-                    int b = ((c00 & 0xFF) + (c01 & 0xFF) + (c10 & 0xFF) + (c11 & 0xFF) + 2) >> 2;
-                    int index = cy * chromaWidth + cx;
-                    u[index] = (byte) clampByte(((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128);
-                    v[index] = (byte) clampByte(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
+            parallelRows(cy -> convertArgbRow(cy));
+        }
+
+        /** Raw RGBA8 bytes (as Godot writes them) straight to YUV. */
+        void loadRgba(byte[] rgba) {
+            parallelRows(cy -> convertRgbaRow(rgba, cy));
+        }
+
+        /**
+         * Each chroma row owns two luma rows and one chroma row, so rows are
+         * independent and the conversion splits across cores with no locking.
+         */
+        private void parallelRows(java.util.function.IntConsumer row) {
+            int workers = Math.max(1, Math.min(CONVERT_THREADS, chromaHeight / 16));
+            if (workers <= 1) {
+                for (int cy = 0; cy < chromaHeight; cy++) {
+                    row.accept(cy);
                 }
+                return;
             }
+            java.util.List<java.util.concurrent.Future<?>> jobs = new java.util.ArrayList<>(workers);
+            int band = (chromaHeight + workers - 1) / workers;
+            for (int w = 0; w < workers; w++) {
+                final int from = w * band;
+                final int to = Math.min(chromaHeight, from + band);
+                jobs.add(CONVERT_POOL.submit(() -> {
+                    for (int cy = from; cy < to; cy++) {
+                        row.accept(cy);
+                    }
+                }));
+            }
+            try {
+                for (java.util.concurrent.Future<?> job : jobs) {
+                    job.get();
+                }
+            } catch (Exception error) {
+                throw new IllegalStateException("Colour conversion failed: " + error.getMessage(), error);
+            }
+        }
+
+        private void convertArgbRow(int cy) {
+            int row0 = (cy * 2) * width;
+            int row1 = row0 + width;
+            for (int x = 0; x < width; x++) {
+                y[row0 + x] = luma(argb[row0 + x]);
+                y[row1 + x] = luma(argb[row1 + x]);
+            }
+            for (int cx = 0; cx < chromaWidth; cx++) {
+                int x0 = cx * 2;
+                int c00 = argb[row0 + x0];
+                int c01 = argb[row0 + x0 + 1];
+                int c10 = argb[row1 + x0];
+                int c11 = argb[row1 + x0 + 1];
+                int r = (((c00 >> 16) & 0xFF) + ((c01 >> 16) & 0xFF) + ((c10 >> 16) & 0xFF) + ((c11 >> 16) & 0xFF) + 2) >> 2;
+                int g = (((c00 >> 8) & 0xFF) + ((c01 >> 8) & 0xFF) + ((c10 >> 8) & 0xFF) + ((c11 >> 8) & 0xFF) + 2) >> 2;
+                int b = ((c00 & 0xFF) + (c01 & 0xFF) + (c10 & 0xFF) + (c11 & 0xFF) + 2) >> 2;
+                chroma(cy * chromaWidth + cx, r, g, b);
+            }
+        }
+
+        private void convertRgbaRow(byte[] rgba, int cy) {
+            int row0 = (cy * 2) * width;
+            int row1 = row0 + width;
+            for (int x = 0; x < width; x++) {
+                int p0 = (row0 + x) * 4;
+                int p1 = (row1 + x) * 4;
+                y[row0 + x] = luma(rgba[p0] & 0xFF, rgba[p0 + 1] & 0xFF, rgba[p0 + 2] & 0xFF);
+                y[row1 + x] = luma(rgba[p1] & 0xFF, rgba[p1 + 1] & 0xFF, rgba[p1 + 2] & 0xFF);
+            }
+            for (int cx = 0; cx < chromaWidth; cx++) {
+                int a = (row0 + cx * 2) * 4;
+                int c = (row1 + cx * 2) * 4;
+                int r = ((rgba[a] & 0xFF) + (rgba[a + 4] & 0xFF) + (rgba[c] & 0xFF) + (rgba[c + 4] & 0xFF) + 2) >> 2;
+                int g = ((rgba[a + 1] & 0xFF) + (rgba[a + 5] & 0xFF) + (rgba[c + 1] & 0xFF) + (rgba[c + 5] & 0xFF) + 2) >> 2;
+                int b = ((rgba[a + 2] & 0xFF) + (rgba[a + 6] & 0xFF) + (rgba[c + 2] & 0xFF) + (rgba[c + 6] & 0xFF) + 2) >> 2;
+                chroma(cy * chromaWidth + cx, r, g, b);
+            }
+        }
+
+        private static byte luma(int c) {
+            return luma((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+        }
+
+        private static byte luma(int r, int g, int b) {
+            return (byte) clampByte(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
+        }
+
+        private void chroma(int index, int r, int g, int b) {
+            u[index] = (byte) clampByte(((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128);
+            v[index] = (byte) clampByte(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
         }
     }
 

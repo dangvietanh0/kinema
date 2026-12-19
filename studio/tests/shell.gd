@@ -1247,16 +1247,16 @@ func _test_diagnostics_wiring() -> void:
 
 
 func _test_version_strings() -> void:
-	_check(SettingsPanelScript.APP_VERSION == "0.4.1", "settings reports 0.4.1")
+	_check(SettingsPanelScript.APP_VERSION == "0.4.2", "settings reports 0.4.2")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains('android:versionCode="20"'), "manifest versionCode is 20")
-	_check(manifest.contains('android:versionName="0.4.1"'), "manifest versionName is 0.4.1")
+	_check(manifest.contains('android:versionCode="21"'), "manifest versionCode is 21")
+	_check(manifest.contains('android:versionName="0.4.2"'), "manifest versionName is 0.4.2")
 	var repo_root := ProjectSettings.globalize_path("res://").simplify_path().get_base_dir()
 	var workflow := FileAccess.get_file_as_string(
 		repo_root.path_join(".github/workflows/build.yml"))
-	_check(workflow.contains("-Pexport_version_code=20"), "CI exports versionCode 20")
-	_check(workflow.contains("-Pexport_version_name=0.4.1"), "CI exports versionName 0.4.1")
-	_check(workflow.contains("Prodot-Studio-0.4.1-arm64-debug"), "CI artifact uses 0.4.1")
+	_check(workflow.contains("-Pexport_version_code=21"), "CI exports versionCode 21")
+	_check(workflow.contains("-Pexport_version_name=0.4.2"), "CI exports versionName 0.4.2")
+	_check(workflow.contains("Prodot-Studio-0.4.2-arm64-debug"), "CI artifact uses 0.4.2")
 	var patch_step := workflow.find("scripts/apply-godot-patches.sh")
 	_check(patch_step > 0 and patch_step < workflow.find("Build debug APK"),
 		"CI applies the Prodot engine patches before compiling the Android template")

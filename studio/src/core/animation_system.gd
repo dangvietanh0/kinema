@@ -981,35 +981,81 @@ func _bone_paths() -> Dictionary:
 		if anim == null:
 			continue
 		for track_index in range(anim.get_track_count()):
-			if anim.track_get_type(track_index) != ROTATION:
+			var track_type := anim.track_get_type(track_index)
+			if track_type not in [POSITION, ROTATION, SCALE]:
 				continue
 			var path := str(anim.track_get_path(track_index))
-			if path.find("/Skeleton3D") < 0:
-				continue
 			var colon := path.find(":")
 			if colon < 0:
 				continue
 			var node_path := path.substr(0, colon)
 			var bone := path.substr(colon + 1)
+			if bone in ["position", "rotation", "scale", ""]:
+				continue
+			# Bone tracks are recognised by their target, not by the node
+			# name: imported skeletons are often "Armature" or
+			# "GeneralSkeleton". The legacy "/Skeleton3D" prefix still works.
 			var marker := node_path.find("/Skeleton3D")
-			var rig_prefix := node_path.substr(0, marker)
-			var rig_node := _resolve_target_node(rig_prefix)
-			var skeleton: Skeleton3D = null
-			if rig_node is Skeleton3D:
-				skeleton = rig_node
-			elif rig_node != null:
-				skeleton = rig_node.find_child("Skeleton3D", true, false) as Skeleton3D
+			var rig_prefix := node_path.substr(0, marker) if marker >= 0 else node_path.get_slice("/", 0)
+			var skeleton: Skeleton3D = _resolve_target_node(node_path) as Skeleton3D
+			if skeleton == null:
+				var rig_node := _resolve_target_node(rig_prefix)
+				if rig_node is Skeleton3D:
+					skeleton = rig_node
+				elif rig_node != null:
+					skeleton = _skeleton_under(rig_node, _object_id_for_prefix(rig_prefix))
+			if skeleton == null and marker < 0:
+				continue
+			var entry: Dictionary = paths.get(path, {})
+			var channels: Array = entry.get("channels", [])
+			var channel := "rotation" if track_type == ROTATION else ("position" if track_type == POSITION else "scale")
+			if not channels.has(channel):
+				channels.append(channel)
 			var base := Quaternion.IDENTITY
+			var base_position := Vector3.ZERO
+			var base_scale := Vector3.ONE
 			if skeleton != null:
 				var bone_index := skeleton.find_bone(bone)
 				if bone_index >= 0:
-					base = skeleton.get_bone_rest(bone_index).basis.get_rotation_quaternion()
+					var rest := skeleton.get_bone_rest(bone_index)
+					base = rest.basis.get_rotation_quaternion()
+					base_position = rest.origin
+					base_scale = rest.basis.get_scale()
 			paths[path] = {
 				"rig_id": _object_id_for_prefix(rig_prefix),
 				"bone": bone,
 				"base": base,
+				"base_position": base_position,
+				"base_scale": base_scale,
+				"channels": channels,
 			}
+	# A bone animated on several channels shares one entry per path; spread
+	# the merged channel list so every path of that bone sees all of them.
+	var by_bone: Dictionary = {}
+	for path in paths.keys():
+		var key := "%s|%s" % [paths[path]["rig_id"], paths[path]["bone"]]
+		var merged: Array = by_bone.get(key, [])
+		for channel in paths[path]["channels"]:
+			if not merged.has(channel):
+				merged.append(channel)
+		by_bone[key] = merged
+	for path in paths.keys():
+		paths[path]["channels"] = by_bone["%s|%s" % [paths[path]["rig_id"], paths[path]["bone"]]]
 	return paths
+
+
+## The skeleton a rig object drives: the rig system knows the stored path; a
+## plain search by type is the fallback.
+func _skeleton_under(rig_node: Node, object_id: String) -> Skeleton3D:
+	if _document != null and _document.rig_system != null and _document.nodes.has(object_id):
+		var known: Skeleton3D = _document.rig_system.skeleton_for_object(object_id)
+		if known != null:
+			return known
+	var named := rig_node.find_child("Skeleton3D", true, false) as Skeleton3D
+	if named != null:
+		return named
+	var found := rig_node.find_children("*", "Skeleton3D", true, false)
+	return found[0] as Skeleton3D if not found.is_empty() else null
 
 
 func _merge_node_aliases(result: Dictionary) -> void:
@@ -1054,7 +1100,7 @@ func _apply_result(result: Dictionary) -> void:
 		if rig_node is Skeleton3D:
 			skeleton = rig_node
 		else:
-			skeleton = rig_node.find_child("Skeleton3D", true, false) as Skeleton3D
+			skeleton = _skeleton_under(rig_node, str(rig_id))
 		if skeleton == null:
 			continue
 		var rig_bones: Dictionary = bones[rig_id]
@@ -1064,6 +1110,10 @@ func _apply_result(result: Dictionary) -> void:
 				continue
 			var data: Dictionary = rig_bones[bone]
 			skeleton.set_bone_pose_rotation(bone_index, _as_quat(data.get("rotation", Quaternion.IDENTITY)))
+			if data.has("position"):
+				skeleton.set_bone_pose_position(bone_index, _as_vec3(data["position"]))
+			if data.has("scale"):
+				skeleton.set_bone_pose_scale(bone_index, _as_vec3(data["scale"]))
 
 
 func _resolve_target_node(key: String) -> Node:
@@ -1350,8 +1400,8 @@ func _remap_imported_track(
 		return {"ok": false, "reason": "node outside the document"}
 	var document_path := str(_document.get_path_to(target))
 	if target is Skeleton3D and subname not in ["position", "rotation", "scale"]:
-		if track_type != ROTATION:
-			return {"ok": false, "reason": "only bone rotation is supported"}
+		# Rotation, position (root motion, stretchy limbs) and scale bone
+		# tracks all play back; nothing a walk cycle needs is dropped.
 		var skeleton := target as Skeleton3D
 		if skeleton.find_bone(subname) < 0:
 			return {"ok": false, "reason": "missing bone"}

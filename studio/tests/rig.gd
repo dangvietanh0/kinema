@@ -15,6 +15,7 @@ const PosePanelScript = preload("res://src/ui/pose_panel.gd")
 const IkPanelScript = preload("res://src/ui/ik_panel.gd")
 const RigOverlayScript = preload("res://src/ui/rig_overlay.gd")
 const EditorAppScript = preload("res://src/app/editor.gd")
+const FeaturesScript = preload("res://src/core/features.gd")
 
 const CAPTURE_DIR := "/tmp/opencode/wave2-rig-captures"
 
@@ -64,6 +65,9 @@ func _ready() -> void:
 	if _capture_requested():
 		get_window().size = Vector2i(915, 412)
 	await get_tree().process_frame
+	# The authoring suites below exercise hand-built rigs; the 0.4.2 build lock
+	# is checked on its own at the end.
+	FeaturesScript.rig_authoring = true
 	await _test_model()
 	await _test_skinning()
 	await _test_undo()
@@ -90,6 +94,8 @@ func _ready() -> void:
 	await _test_rig_float()
 	await _test_viewport_modes()
 	await _test_extrude()
+	await _test_authoring_lock()
+	await _test_imported_detection()
 	if _capture_requested():
 		await _capture_visuals()
 	_finish()
@@ -2247,6 +2253,196 @@ func _test_octahedral_bones() -> void:
 	_check(overlay.bone_color(false) == Kit.TEXT_MUTED, "inactive bones use the muted color")
 	_check(overlay.edit_handle_radius() == 22.0, "the rest head and tail handles use a 22 dp touch radius")
 	overlay.queue_free()
+
+
+## 0.4.2 locks hand rig building for the whole build. Imported skeletons stay
+## poseable: Pose works, Edit/Add bone/Add rig/Bind are refused with a reason.
+func _test_authoring_lock() -> void:
+	print("RIG STEP: rig authoring lock")
+	FeaturesScript.rig_authoring = false
+	var doc = DocumentScript.new()
+	add_child(doc)
+	await get_tree().process_frame
+	var rigs = doc.rig_system
+	_check(rigs.authoring_locked(), "the 0.4.2 build locks rig authoring")
+	var rig_id := _make_chain_rig(doc)
+	_check(rigs.structure_locked(rig_id), "a hand rig's structure is locked while authoring is off")
+	_check(rigs.structure_lock_reason(rig_id).contains("locked"), "the lock states its reason")
+
+	var panel = RigPanelScript.new()
+	add_child(panel)
+	await get_tree().process_frame
+	panel.setup(doc)
+	panel.refresh()
+	_check(not panel._skin_section.visible, "the Skin (bind) section is hidden while locked")
+	var before: int = rigs.rig_ids().size()
+	panel._on_add_rig()
+	_check(rigs.rig_ids().size() == before, "Add rig from the panel is refused while locked")
+	_check(panel.bind_selected_mesh() == "", "binding is refused while locked")
+	var emitted := [false]
+	panel.import_model_requested.connect(func() -> void: emitted[0] = true)
+	panel._on_import_model_pressed()
+	_check(not emitted[0], "the rig panel import shortcut is off while locked")
+	var empty_doc = DocumentScript.new()
+	add_child(empty_doc)
+	await get_tree().process_frame
+	var empty_panel = RigPanelScript.new()
+	add_child(empty_panel)
+	await get_tree().process_frame
+	empty_panel.setup(empty_doc)
+	empty_panel.refresh()
+	_check(empty_panel.empty_state_visible() and not empty_panel.empty_add_button().visible
+		and not empty_panel.empty_import_button().visible,
+		"the empty state offers no Add rig or Import while locked")
+	_check(empty_panel.empty_text().contains("Import a model"), "the empty state explains how to get a skeleton")
+
+	var overlay = RigOverlayScript.new()
+	add_child(overlay)
+	await get_tree().process_frame
+	overlay.setup(doc, FakeView.new(), rigs)
+	overlay.set_rig(rig_id)
+	overlay.set_mode("edit")
+	_check(overlay.mode() == "pose", "the overlay refuses Edit while locked")
+	var bone_count: int = (rigs.get_rig(rig_id).get("bones", []) as Array).size()
+	var rest_before: Dictionary = (rigs.get_rig(rig_id).get("bones", []) as Array)[0].duplicate()
+	panel._apply_rest()
+	_check((rigs.get_rig(rig_id).get("bones", []) as Array).size() == bone_count
+		and str((rigs.get_rig(rig_id).get("bones", []) as Array)[0]) == str(rest_before),
+		"rest fields do not write while locked")
+	# Posing keeps working on a locked rig.
+	var first := str((rigs.get_rig(rig_id).get("bones", []) as Array)[0].get("name", ""))
+	var posed: bool = rigs.set_bone_pose(rig_id, first, {"r": Quaternion(Vector3.FORWARD, 0.4)})
+	_check(posed, "posing a bone still works while authoring is locked")
+
+	for node in [overlay, empty_panel, empty_doc, panel, doc]:
+		node.queue_free()
+	await get_tree().process_frame
+	FeaturesScript.rig_authoring = true
+
+
+## 0.4.2 import detection: the skeleton that skins the mesh wins over helper
+## skeletons, broken rests are repaired, bone lengths follow +Y children and
+## the rig's own scale, huge assemblies are not turned into joint rigs, and
+## bone tracks play position as well as rotation whatever the skeleton node
+## is called.
+func _test_imported_detection() -> void:
+	print("RIG STEP: imported skeleton detection")
+	var root := Node3D.new()
+	root.name = "Root"
+	var helper := Skeleton3D.new()
+	helper.name = "Helper"
+	root.add_child(helper)
+	for i in 6:
+		helper.add_bone("H%d" % i)
+	var arm := Skeleton3D.new()
+	arm.name = "Armature"
+	root.add_child(arm)
+	arm.add_bone("Hips")
+	arm.add_bone("Spine")
+	arm.add_bone("Side")
+	arm.add_bone("Head")
+	arm.set_bone_parent(1, 0)
+	arm.set_bone_parent(2, 0)
+	arm.set_bone_parent(3, 1)
+	arm.set_bone_rest(0, Transform3D(Basis.IDENTITY, Vector3.ZERO))
+	arm.set_bone_rest(1, Transform3D(Basis.IDENTITY, Vector3(0, 0.5, 0)))
+	arm.set_bone_rest(2, Transform3D(Basis.IDENTITY, Vector3(0.2, 0.05, 0)))
+	arm.set_bone_rest(3, Transform3D(Basis.IDENTITY, Vector3(0, 0.3, 0)))
+	var mi := MeshInstance3D.new()
+	mi.name = "Body"
+	mi.mesh = BoxMesh.new()
+	mi.skin = Skin.new()
+	root.add_child(mi)
+	mi.skeleton = NodePath("../Armature")
+	add_child(root)
+	var rs = RigSystemScript.new()
+	_check(rs._find_skeleton(root) == arm, "the skeleton that skins a mesh wins over a bigger helper skeleton")
+	var lengths: Array = RigSystemScript.imported_bone_lengths(arm)
+	_check(_close(float(lengths[0]), 0.5, 0.001), "a bone's tail is the child along its +Y axis, not the children's average")
+	_check(_close(float(lengths[1]), 0.3, 0.001), "a single child sets the tail")
+	_check(float(lengths[3]) > 0.0 and float(lengths[3]) <= 0.5 + 0.0001, "a leaf length is bounded by the rig's typical bone")
+	# A centimetre-unit rig keeps proportional leaf lengths instead of 0.4 m.
+	var cm := Skeleton3D.new()
+	cm.add_bone("A")
+	cm.add_bone("B")
+	cm.add_bone("C")
+	cm.set_bone_parent(1, 0)
+	cm.set_bone_parent(2, 1)
+	cm.set_bone_rest(1, Transform3D(Basis.IDENTITY, Vector3(0, 40, 0)))
+	cm.set_bone_rest(2, Transform3D(Basis.IDENTITY, Vector3(0, 30, 0)))
+	var cm_lengths: Array = RigSystemScript.imported_bone_lengths(cm)
+	_check(float(cm_lengths[2]) > 2.0 and float(cm_lengths[2]) <= 35.0, "leaf lengths follow the rig's own units")
+	cm.free()
+
+	var nan_rest := Transform3D(Basis.IDENTITY, Vector3(NAN, 0, 0))
+	_check(RigSystemScript.sanitized_rest(nan_rest).origin == Vector3.ZERO, "a NaN rest origin is repaired")
+	var flat := Transform3D(Basis(Vector3.RIGHT, Vector3.UP, Vector3.ZERO), Vector3(0, 1, 0))
+	var fixed: Transform3D = RigSystemScript.sanitized_rest(flat)
+	_check(absf(fixed.basis.determinant() - 1.0) < 0.001 and fixed.origin == Vector3(0, 1, 0),
+		"a collapsed rest basis becomes an orthonormal frame")
+	var good := Transform3D(Basis(Vector3.UP, 0.3), Vector3(1, 2, 3))
+	_check(RigSystemScript.sanitized_rest(good) == good, "a healthy rest is left exactly as it was")
+	root.queue_free()
+
+	# A large node assembly is not a puppet.
+	var doc := _new_doc("Detection")
+	var big := Node3D.new()
+	var model := Node3D.new()
+	model.name = "Model"
+	big.add_child(model)
+	var cursor: Node3D = model
+	for i in range(RigSystemScript.MAX_JOINT_PROXY_BONES + 20):
+		var part := Node3D.new()
+		part.name = "Part%d" % i
+		part.position = Vector3(0, 0.01, 0)
+		(cursor if i % 3 == 0 else model).add_child(part)
+		if i % 3 == 0:
+			cursor = part
+	doc.add_child(big)
+	_check(not doc.rig_system._adopt_hierarchical_joint_skeleton("big", big),
+		"a hierarchy over %d nodes is not turned into a joint rig" % RigSystemScript.MAX_JOINT_PROXY_BONES)
+	big.queue_free()
+
+	# Bone tracks are found by target type, and position plays back.
+	DirAccess.make_dir_recursive_absolute(_tmp_dir.path_join("models"))
+	var glb := _tmp_dir.path_join("models/rigged_track.glb")
+	_check(_write_rigged_glb(glb), "the rigged fixture for track playback is written")
+	var id: String = doc.add_imported("models/rigged_track.glb", "Walker")
+	var node: Node3D = doc.nodes.get(id)
+	var skel: Skeleton3D = doc.rig_system.skeleton_for_object(id)
+	_check(skel != null, "the walker skeleton resolves")
+	if skel != null:
+		skel.name = "Armature"
+		_check(doc.rig_system.skeleton_for_object(id) == skel, "a skeleton not called Skeleton3D still resolves")
+		var anims = doc.animation_system
+		var clip_id: String = anims.create_clip("Walk", 2.0)
+		var anim: Animation = anims.animation_for(clip_id)
+		var path := "%s/%s:Hips" % [str(node.name), str(node.get_path_to(skel))]
+		var rt := anim.add_track(Animation.TYPE_ROTATION_3D)
+		anim.track_set_path(rt, NodePath(path))
+		anim.rotation_track_insert_key(rt, 0.0, Quaternion.IDENTITY)
+		anim.rotation_track_insert_key(rt, 2.0, Quaternion(Vector3.UP, 1.0))
+		var pt := anim.add_track(Animation.TYPE_POSITION_3D)
+		anim.track_set_path(pt, NodePath(path))
+		anim.position_track_insert_key(pt, 0.0, Vector3.ZERO)
+		anim.position_track_insert_key(pt, 2.0, Vector3(0, 0, 2))
+		var layer_id: String = anims.active_layer_id()
+		if layer_id == "":
+			layer_id = anims.add_layer("Base")
+		anims.add_strip(layer_id, clip_id, 0.0)
+		var result: Dictionary = anims.evaluate(1.0)
+		var hips: Dictionary = result.get("bones", {}).get(id, {}).get("Hips", {})
+		_check(not hips.is_empty(), "a bone track on an 'Armature' skeleton is recognised")
+		_check(hips.has("position") and (hips["position"] as Vector3).distance_to(Vector3(0, 0, 1)) < 0.01,
+			"a bone position track (root motion) samples at half time")
+		anims._apply_result(result)
+		var hips_index := skel.find_bone("Hips")
+		_check(skel.get_bone_pose_position(hips_index).distance_to(Vector3(0, 0, 1)) < 0.01,
+			"the bone position track moves the bone")
+		_check(skel.get_bone_pose_rotation(hips_index).angle_to(Quaternion(Vector3.UP, 0.5)) < 0.02,
+			"the bone rotation track still plays")
+	doc.queue_free()
+	await get_tree().process_frame
 
 
 func _test_rig_toolbar() -> void:

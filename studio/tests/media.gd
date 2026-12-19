@@ -414,6 +414,36 @@ func _test_gif() -> void:
 	var nominal := 100.0 / 24.0
 	_check(absf(average - nominal) <= nominal * 0.005, "GIF average delay is within 0.5% of nominal over a full second")
 
+	# 0.4.2: the LZW stream decodes back to the exact indices. 96×96 noise
+	# needs thousands of codes, so the code-width growth and the 4095 clear
+	# are both exercised (the pre-0.4.2 encoder failed here).
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	var noise := PackedByteArray()
+	noise.resize(96 * 96)
+	for i in range(noise.size()):
+		noise[i] = rng.randi_range(0, 255) if i % 7 != 0 else 3
+	var lzw: PackedByteArray = GifEncoder._lzw_encode(noise, 8)
+	_check(_lzw_decode(lzw, 8) == noise, "GIF LZW round-trips 9216 noisy indices exactly")
+	var flat := PackedByteArray()
+	flat.resize(20000)
+	flat.fill(17)
+	_check(_lzw_decode(GifEncoder._lzw_encode(flat, 8), 8) == flat, "GIF LZW round-trips a long run")
+	# Colour mapping: a frame made only of palette-exact colours decodes to them.
+	var swatch := Image.create(64, 36, false, Image.FORMAT_RGBA8)
+	var swatch_colors := [Color8(255, 0, 0), Color8(0, 255, 0), Color8(0, 0, 255), Color8(255, 255, 255)]
+	for y in range(36):
+		for x in range(64):
+			swatch.set_pixel(x, y, swatch_colors[(x / 16) % 4])
+	var swatch_gif := GifEncoder.encode([swatch], 12, false)
+	var decoded := _decode_first_gif_frame(swatch_gif)
+	var exact := decoded.size() == 64 * 36
+	for y in range(36):
+		for x in range(64):
+			if exact and decoded[y * 64 + x] != swatch_colors[(x / 16) % 4]:
+				exact = false
+	_check(exact, "GIF pixels decode back to their exact colours")
+
 
 func _parse_gif(bytes: PackedByteArray) -> Dictionary:
 	var frames := 0
@@ -471,6 +501,84 @@ func _skip_sub_blocks(bytes: PackedByteArray, index: int) -> int:
 	return index
 
 
+## Reference GIF LZW decoder (spec order: an entry is added after each code
+## but the first, and the width grows when the next free code reaches 2^w).
+func _lzw_decode(data: PackedByteArray, min_code_size: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	var clear_code := 1 << min_code_size
+	var end_code := clear_code + 1
+	var code_size := min_code_size + 1
+	var table: Array = []
+	var reset := func() -> void:
+		table.clear()
+		for i in range(clear_code):
+			table.append(PackedByteArray([i]))
+		table.append(PackedByteArray())
+		table.append(PackedByteArray())
+	reset.call()
+	var bit := 0
+	var previous := PackedByteArray()
+	var have_previous := false
+	while bit + code_size <= data.size() * 8:
+		var code := 0
+		for b in range(code_size):
+			var pos := bit + b
+			if (data[pos >> 3] >> (pos & 7)) & 1:
+				code |= 1 << b
+		bit += code_size
+		if code == clear_code:
+			reset.call()
+			code_size = min_code_size + 1
+			have_previous = false
+			continue
+		if code == end_code:
+			break
+		var entry: PackedByteArray
+		if code < table.size():
+			entry = table[code]
+		elif code == table.size() and have_previous:
+			entry = previous.duplicate()
+			entry.append(previous[0])
+		else:
+			return PackedByteArray()
+		out.append_array(entry)
+		if have_previous and table.size() < 4096:
+			var added := previous.duplicate()
+			added.append(entry[0])
+			table.append(added)
+		previous = entry
+		have_previous = true
+		if table.size() == (1 << code_size) and code_size < 12:
+			code_size += 1
+	return out
+
+
+## First frame of a GIF from this encoder as colours (global palette, one
+## image descriptor, no local table).
+func _decode_first_gif_frame(gif: PackedByteArray) -> Array:
+	var palette: Array = []
+	for i in range(256):
+		palette.append(Color8(gif[13 + i * 3], gif[14 + i * 3], gif[15 + i * 3]))
+	var at := _index_of(gif, PackedByteArray([0x2C]))
+	if at < 0:
+		return []
+	var width := gif.decode_u16(at + 5)
+	var height := gif.decode_u16(at + 7)
+	var p := at + 10
+	var min_code := gif[p]
+	p += 1
+	var data := PackedByteArray()
+	while p < gif.size() and gif[p] != 0:
+		var size := gif[p]
+		data.append_array(gif.slice(p + 1, p + 1 + size))
+		p += size + 1
+	var indices := _lzw_decode(data, min_code)
+	var colors: Array = []
+	for i in range(mini(indices.size(), width * height)):
+		colors.append(palette[indices[i]])
+	return colors
+
+
 func _index_of(haystack: PackedByteArray, needle: PackedByteArray) -> int:
 	if needle.is_empty() or haystack.size() < needle.size():
 		return -1
@@ -489,8 +597,11 @@ func _index_of(haystack: PackedByteArray, needle: PackedByteArray) -> int:
 # Sequence renderer and camera export
 # -------------------------------------------------------------------------
 
+var _max_fps_before := 0
+
 func _test_render_and_camera() -> void:
 	print("MEDIA STEP: sequence renderer and camera export")
+	_max_fps_before = Engine.max_fps
 	var view := FakeView.new()
 	add_child(view)
 	var renderer = SequenceRenderer.new()
@@ -571,6 +682,64 @@ func _test_render_and_camera() -> void:
 		image.load(exact_dir.path_join("frame_0001.png"))
 		_check(image.get_width() == size.x and image.get_height() == size.y, "PNG is exactly %dx%d with no crop or letterbox" % [size.x, size.y])
 
+	# 0.4.2 frame formats: "memory" keeps Images and writes nothing (GIF);
+	# "raw" writes exact RGBA8 frames for the streaming MP4 encoder.
+	var memory_dir := FIXTURE_DIR.path_join("render_memory")
+	var memory: Dictionary = await renderer.render({
+		"width": 40, "height": 24, "fps": 12, "start": 0.0, "frame_count": 3,
+		"output_dir": memory_dir, "frame_format": "memory",
+	})
+	_check(bool(memory.get("ok", false)) and (memory.get("images", []) as Array).size() == 3,
+		"memory frames come back as three Images")
+	_check(not DirAccess.dir_exists_absolute(memory_dir), "memory frames write no folder")
+	var raw_dir := FIXTURE_DIR.path_join("render_raw")
+	DirAccess.make_dir_recursive_absolute(raw_dir)
+	var raw: Dictionary = await renderer.render({
+		"width": 40, "height": 24, "fps": 12, "start": 0.0, "frame_count": 2,
+		"output_dir": raw_dir, "use_output_dir": true, "frame_format": "raw",
+	})
+	var raw_files := _files(raw_dir)
+	_check(bool(raw.get("ok", false)) and raw_files.has("frame_0001.rgba") and raw_files.has("frame_0002.rgba"),
+		"raw frames are written into the encoder's folder as frame_0001.rgba")
+	_check(FileAccess.get_file_as_bytes(raw_dir.path_join("frame_0001.rgba")).size() == 40 * 24 * 4,
+		"a raw frame is exactly width × height × 4 bytes")
+	var leftovers := false
+	for name in raw_files:
+		if str(name).ends_with(".part"):
+			leftovers = true
+	_check(not leftovers, "raw frames are renamed into place, never left half-written")
+	# Back-pressure: with nothing consuming, the renderer waits once it is
+	# max_pending frames ahead; a consumer deleting frames releases it.
+	var bp_dir := FIXTURE_DIR.path_join("render_backpressure")
+	DirAccess.make_dir_recursive_absolute(bp_dir)
+	var consumed := {"count": 0}
+	var consumer := func() -> void:
+		for i in range(5):
+			var path := bp_dir.path_join("frame_%04d.rgba" % (i + 1))
+			while not FileAccess.file_exists(path):
+				await get_tree().process_frame
+			await get_tree().create_timer(0.05).timeout
+			DirAccess.remove_absolute(path)
+			consumed["count"] = int(consumed["count"]) + 1
+	consumer.call()
+	var bp: Dictionary = await renderer.render({
+		"width": 16, "height": 16, "fps": 12, "start": 0.0, "frame_count": 5,
+		"output_dir": bp_dir, "use_output_dir": true, "frame_format": "raw", "max_pending": 2,
+	})
+	_check(bool(bp.get("ok", false)) and int(consumed["count"]) >= 3,
+		"the raw renderer waits for its consumer instead of running ahead (%d consumed)" % int(consumed["count"]))
+	_check(int(renderer.last_stats.get("wait_ms", 0)) > 0, "the renderer reports time spent waiting for the encoder")
+	# Document-time renders seek through the caller and leave the playhead alone.
+	var seeks: Array = []
+	var seek_dir := FIXTURE_DIR.path_join("render_seek")
+	var seeked: Dictionary = await renderer.render({
+		"width": 16, "height": 16, "fps": 10, "start": 0.0, "frame_count": 3,
+		"output_dir": seek_dir, "seek": func(t: float) -> void: seeks.append(t), "restore_transport": false,
+	})
+	_check(bool(seeked.get("ok", false)) and seeks.size() == 3 and is_equal_approx(float(seeks[2]), 0.2),
+		"a seek override receives every frame time")
+	_check(Engine.max_fps == _max_fps_before, "the export frame cap is restored afterwards")
+
 	var camera_id: String = _doc.add_camera(Vector3(1.0, 2.0, 3.0))
 	_doc.set_object_transform(camera_id, Vector3(1.0, 2.0, 3.0), Quaternion(Vector3.UP, 0.5), Vector3.ONE, false)
 	_doc.set_camera_fov(camera_id, 46.0)
@@ -628,7 +797,7 @@ class FakeView:
 	extends Node
 	var sizes: Array[Vector2i] = []
 
-	func capture_with_camera(size: Vector2i, _msaa: int, _xform: Transform3D, _fov: float, _transparent_bg := false) -> Image:
+	func capture_with_camera(size: Vector2i, _msaa: int, _xform: Transform3D, _fov: float, _transparent_bg := false, _attributes: CameraAttributes = null) -> Image:
 		sizes.append(size)
 		var image := Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
 		image.fill(Color(0.2, 0.2, 0.2, 1.0))

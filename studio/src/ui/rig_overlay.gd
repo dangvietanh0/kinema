@@ -272,7 +272,11 @@ func bone_at(screen: Vector2) -> String:
 
 
 func _imported() -> bool:
-	if rig_system == null or _rig_id == "":
+	if rig_system == null:
+		return false
+	if rig_system.has_method("authoring_locked") and rig_system.authoring_locked():
+		return true
+	if _rig_id == "":
 		return false
 	return bool(rig_system.get_rig(_rig_id).get("imported", false))
 

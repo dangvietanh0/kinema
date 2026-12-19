@@ -46,6 +46,13 @@ static func evaluate(
 				"rotation": _as_quat(info.get("base", Quaternion.IDENTITY)),
 				"weight": 0.0,
 			}
+		# Position/scale start from the bone rest only when a clip animates
+		# them, so rotation-only rigs keep their posed translation untouched.
+		var channels: Array = info.get("channels", ["rotation"])
+		if channels.has("position") and not bones[rig_id][bone].has("position"):
+			bones[rig_id][bone]["position"] = _as_vec3(info.get("base_position", Vector3.ZERO))
+		if channels.has("scale") and not bones[rig_id][bone].has("scale"):
+			bones[rig_id][bone]["scale"] = _as_vec3(info.get("base_scale", Vector3.ONE))
 	for layer in _active_layers(layers):
 		var contributions: Dictionary = _collect_layer(clips, layer, time, bone_paths, clip_curves, node_to_id, object_loops)
 		_apply_layer(objects, bones, contributions, layer, base_poses, bone_paths)
@@ -202,6 +209,10 @@ static func _track_target(path: String) -> Dictionary:
 			"rig_prefix": node_path.substr(0, bone_marker),
 			"bone": sub,
 		}
+	# A subname that is not a transform channel names a bone, whatever the
+	# imported skeleton node is called ("Armature", "GeneralSkeleton", ...).
+	if sub != "" and sub not in ["position", "rotation", "scale"]:
+		return {"kind": "bone", "rig_prefix": node_path.get_slice("/", 0), "bone": sub}
 	return {"kind": "object", "target": node_path, "channel": sub}
 
 
@@ -230,12 +241,16 @@ static func _add_object_sample(
 	target_data[channel] = entry
 
 
+## Accumulates one bone channel sample. Rotation keeps the historic flat
+## `{value, weight}` entry; position and scale ride alongside under their
+## channel name so rotation-only consumers are unaffected.
 static func _add_bone_sample(
 	bones: Dictionary,
 	rig_id: String,
 	bone: String,
-	value: Quaternion,
-	raw: float
+	value: Variant,
+	raw: float,
+	channel: String = "rotation"
 ) -> void:
 	if rig_id == "" or bone == "":
 		return
@@ -243,11 +258,24 @@ static func _add_bone_sample(
 		bones[rig_id] = {}
 	var rig: Dictionary = bones[rig_id]
 	var entry: Dictionary = rig.get(bone, {})
-	if entry.is_empty():
-		rig[bone] = {"value": value, "weight": raw}
+	if channel != "rotation":
+		var sub: Dictionary = entry.get(channel, {})
+		if sub.is_empty():
+			entry[channel] = {"value": value, "weight": raw}
+		else:
+			var sub_total := float(sub.get("weight", 0.0)) + raw
+			sub["value"] = (sub["value"] as Vector3).lerp(value as Vector3, raw / maxf(0.000001, sub_total))
+			sub["weight"] = sub_total
+			entry[channel] = sub
+		rig[bone] = entry
+		return
+	if not entry.has("value"):
+		entry["value"] = value as Quaternion
+		entry["weight"] = raw
+		rig[bone] = entry
 		return
 	var total := float(entry.get("weight", 0.0)) + raw
-	entry["value"] = (entry["value"] as Quaternion).slerp(value, raw / maxf(0.000001, total))
+	entry["value"] = (entry["value"] as Quaternion).slerp(value as Quaternion, raw / maxf(0.000001, total))
 	entry["weight"] = total
 	rig[bone] = entry
 
@@ -346,12 +374,10 @@ static func _collect_layer(
 			if value == null:
 				continue
 			if str(target.get("kind", "")) == "bone":
-				if track_type != ROTATION:
-					continue
 				var info: Dictionary = bone_paths.get(path, {})
 				var rig_id := str(info.get("rig_id", target.get("rig_prefix", "")))
 				var bone := str(info.get("bone", target.get("bone", "")))
-				_add_bone_sample(bones, rig_id, bone, value as Quaternion, raw)
+				_add_bone_sample(bones, rig_id, bone, value, raw, _channel_for(track_type))
 			else:
 				var channel := str(target.get("channel", ""))
 				if channel != _channel_for(track_type):
@@ -412,16 +438,7 @@ static func _sample_curved_track(
 			matched.get("params", {})
 		)
 	if track_type == ROTATION:
-		var q0: Quaternion = _as_quat(v0)
-		var q1: Quaternion = _as_quat(v1)
-		var delta := (q1 * q0.inverse()).normalized()
-		var angle := 2.0 * acos(clampf(delta.w, -1.0, 1.0))
-		if angle > PI:
-			angle -= TAU
-		var axis := Vector3(delta.x, delta.y, delta.z)
-		if axis.length_squared() < 0.0000001:
-			return q0
-		return (Quaternion(axis.normalized(), angle * eased) * q0).normalized()
+		return SpeedCurveScript.eased_rotation(_as_quat(v0), _as_quat(v1), eased)
 	return _as_vec3(v0).lerp(_as_vec3(v1), eased)
 
 
@@ -509,17 +526,42 @@ static func _apply_layer(
 				rig[bone] = {"rotation": Quaternion.IDENTITY, "weight": 0.0}
 			var acc: Dictionary = rig[bone]
 			var entry: Dictionary = bone_data[bone]
-			var weight := layer_weight * minf(1.0, float(entry.get("weight", 0.0)))
-			if weight <= 0.0:
-				continue
-			var value: Quaternion = entry.get("value", Quaternion.IDENTITY)
+			var info: Dictionary = {}
 			if blend == "additive":
-				var info: Dictionary = {}
 				for path in bone_paths.keys():
 					var candidate: Dictionary = bone_paths[path]
 					if str(candidate.get("rig_id", "")) == rig_id and str(candidate.get("bone", "")) == bone:
 						info = candidate
 						break
+			for vec_channel in ["position", "scale"]:
+				var sub: Dictionary = entry.get(vec_channel, {})
+				if sub.is_empty():
+					continue
+				var sub_weight := layer_weight * minf(1.0, float(sub.get("weight", 0.0)))
+				if sub_weight <= 0.0:
+					continue
+				var fallback: Vector3 = Vector3.ONE if vec_channel == "scale" else Vector3.ZERO
+				var base_key: String = "base_" + str(vec_channel)
+				var current := _as_vec3(acc.get(vec_channel, info.get(base_key, fallback)))
+				var sample := sub["value"] as Vector3
+				if blend == "additive":
+					var base_vec := _as_vec3(info.get(base_key, fallback))
+					if vec_channel == "position":
+						acc[vec_channel] = current + (sample - base_vec) * sub_weight
+					else:
+						var ratio := Vector3(sample.x / _safe(base_vec.x), sample.y / _safe(base_vec.y), sample.z / _safe(base_vec.z))
+						acc[vec_channel] = current * Vector3.ONE.lerp(ratio, sub_weight)
+				else:
+					acc[vec_channel] = current.lerp(sample, sub_weight)
+				acc["weight"] = maxf(float(acc.get("weight", 0.0)), effective)
+			if not entry.has("value"):
+				rig[bone] = acc
+				continue
+			var weight := layer_weight * minf(1.0, float(entry.get("weight", 0.0)))
+			if weight <= 0.0:
+				continue
+			var value: Quaternion = entry.get("value", Quaternion.IDENTITY)
+			if blend == "additive":
 				var base_rotation := _as_quat(info.get("base", Quaternion.IDENTITY))
 				var relative := value * base_rotation.inverse()
 				var delta := Quaternion.IDENTITY.slerp(relative.normalized(), weight)

@@ -10,6 +10,12 @@ const HUD_BG := Color(0.063, 0.063, 0.063, 0.90)
 const DRAFT_SCALE := 0.72
 const DRAFT_CAP := 1400
 const DRAFT_IDLE_DELAY := 0.45
+## Mesh LOD aggressiveness (screen-space error in pixels) in the editing
+## preview and while a gesture runs. Real-Time Render and exports keep the
+## Gfx value. Imports get automatic LODs, so a dense model drops to a coarser
+## level as soon as the extra triangles stop being visible.
+const PREVIEW_LOD_THRESHOLD := 4.0
+const DRAFT_LOD_THRESHOLD := 8.0
 ## The passive readout samples at 4 Hz, never once per frame.
 const FPS_SAMPLE_INTERVAL := 0.25
 
@@ -21,22 +27,24 @@ const HELPER_WHITE_SELECTED := Color(1.0, 1.0, 1.0, 0.92)
 const HELPER_WHITE_IDLE := Color(1.0, 1.0, 1.0, 0.28)
 const LIGHT_HELPER_TYPES := ["directional", "omni", "spot", "area"]
 ## A camera's display frustum is legible, not the document's 500 m far plane.
-## Symbolic helpers (camera frustum, sun ring and arrow, area direction) have a
-## fixed on-screen size in UI pixels: they are scaled by the world size of a
-## pixel at the object (depth, FOV, orthographic size), so zoom, field of view
-## and projection never stretch or shrink them. Their 3D direction and the
-## camera's real FOV and aspect are kept. Range helpers (omni sphere, spot
-## cone, area panel) are drawn at their real world size.
-const FRUSTUM_DISPLAY_PX := 72.0
+## Since 0.4.2 every helper is a fixed object in the world, like the scene's
+## own geometry: the camera frustum, sun ring and arrow and area arrow have a
+## fixed size in metres, so zooming, the field of view and the projection
+## change them exactly as they change the objects around them, and nothing
+## grows relative to the scene when the view zooms out (0.4.0 kept them at a
+## fixed pixel size). Their 3D direction and the camera's real FOV and aspect
+## are kept. Range helpers (omni sphere, spot cone, area panel) are drawn at
+## their real world size. The sizes match the 0.4.0 look at the default view.
+const FRUSTUM_DEPTH_M := 0.9
 ## Camera helper proportions in camera-local space.
 const CAMERA_LENS_DEPTH := 0.24
 const CAMERA_NEAR_RATIO := 0.18
 ## Sun helper geometry.
-const SUN_RING_PX := 12.0
+const SUN_RING_M := 0.15
 const SUN_RING_SEGMENTS := 32
-const SUN_ARROW_PX := 84.0
-const AREA_ARROW_PX := 60.0
-const ARROW_HEAD_PX := 11.0
+const SUN_ARROW_M := 1.0
+const AREA_ARROW_M := 0.75
+const ARROW_HEAD_M := 0.14
 ## Omni range sphere: single billboard silhouette ring + optional ground circle.
 const OMNI_RING_SEGMENTS := 48
 const LOCATOR_EDGE_MARGIN := 28.0
@@ -57,6 +65,7 @@ signal joystick_toggled(enabled: bool)
 signal modeling_selection_changed(mode: String, indices: Array)
 
 const DocumentScript = preload("res://src/core/document.gd")
+const CameraDofScript = preload("res://src/core/camera_dof.gd")
 const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 const TransformGizmo3DScript = preload("res://src/viewport/transform_gizmo_3d.gd")
 const NavGizmoScript = preload("res://src/ui/components/nav_gizmo.gd")
@@ -126,6 +135,8 @@ var _render_markers_were_hidden := true
 ## only camera that moves; the document camera node stays inactive.
 var look_through := false
 var _look_camera_id := ""
+var _look_dof_signature: Array = []
+var _dof_quality := -1
 var _look_saved: Dictionary = {}
 var _exit_camera_button: Button = null
 var _joystick_enabled := false
@@ -340,6 +351,10 @@ func _sync_viewport_shading() -> void:
 		_preview_headlight.visible = _capture_probe_depth <= 0
 		_preview_headlight.light_energy = 0.90
 		_preview_headlight.light_cull_mask = Gfx.EDITOR_LAYER if full_render else 0xFFFFF
+		# The editing preview is matte: no specular highlight from the
+		# headlight and (below) no environment reflections, so a glossy
+		# material reads as its colour and shape, not as a shiny render.
+		_preview_headlight.light_specular = 0.5 if full_render else 0.0
 	_sync_preview_lights(full_render)
 	if _render_chip != null:
 		_render_chip.visible = render_mode and not look_through and _capture_probe_depth <= 0
@@ -378,7 +393,7 @@ func _sync_viewport_shading() -> void:
 			_viewport.positional_shadow_atlas_size = Gfx.shadow_atlas_for(int(Gfx.safe_forward_plus_profile()["shadow_quality"]))
 		_viewport.use_debanding = false
 		_viewport.use_occlusion_culling = Gfx.uses_occlusion_culling_for(OS.get_name(), Gfx.risk_enabled) if Gfx != null else false
-		_viewport.mesh_lod_threshold = 1.6
+		_viewport.mesh_lod_threshold = DRAFT_LOD_THRESHOLD if _draft_active else PREVIEW_LOD_THRESHOLD
 	if _env_node != null and _env_node.environment != null:
 		var env := _env_node.environment
 		env.ssao_enabled = false
@@ -419,7 +434,10 @@ func apply_world_lighting(full_render: bool) -> void:
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = Color(0.84, 0.87, 0.92)
 		env.ambient_light_energy = 0.62
-		env.reflected_light_source = Environment.REFLECTION_SOURCE_BG
+		# Matte workbench: no sky/radiance reflections in the preview (they
+		# were the faint gloss on every material, and the radiance lookup is
+		# per-pixel work the preview does not need).
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 		return
 	if dark:
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
@@ -1007,6 +1025,7 @@ func _process(delta: float) -> void:
 		# The editor camera is a copy of the document camera. Orbit state must
 		# never overwrite it, and no editing chrome is rebuilt here; playback
 		# still drives its own updates through playback_changed.
+		_follow_look_camera()
 		if _redraw_needed:
 			_redraw_needed = false
 			queue_redraw()
@@ -1371,6 +1390,7 @@ func _apply_draft_state() -> void:
 	if _viewport != null:
 		_viewport.msaa_3d = Viewport.MSAA_DISABLED
 		_viewport.scaling_3d_scale = minf(Gfx.scale_3d, 0.75)
+		_viewport.mesh_lod_threshold = DRAFT_LOD_THRESHOLD
 	if _env_node != null and _env_node.environment != null:
 		var env := _env_node.environment
 		env.ssao_enabled = false
@@ -2495,21 +2515,15 @@ func frustum_corners(fov_deg: float, aspect: float, depth: float) -> Array[Vecto
 func helper_world_per_pixel(point: Vector3) -> float:
 	return DocumentScript.world_per_pixel(_camera, point, size.y)
 
-## The frustum's display depth: FRUSTUM_DISPLAY_PX on screen at the camera's
-## position, whatever the zoom, FOV or projection of the editor view.
-func camera_display_depth(id: String) -> float:
-	var node: Node3D = doc.nodes.get(id) if doc != null else null
-	if node == null or _camera == null:
-		return 2.0
-	return FRUSTUM_DISPLAY_PX * helper_world_per_pixel(node.global_position)
+## The frustum's display depth in metres: fixed in the world, whatever the
+## zoom, FOV or projection of the editor view.
+func camera_display_depth(_id: String = "") -> float:
+	return FRUSTUM_DEPTH_M
 
-## The camera marker's lens offset in world units. The marker mesh has the
-## same fixed screen size, so the frustum apex stays on its lens.
-func camera_lens_depth(id: String) -> float:
-	var node: Node3D = doc.nodes.get(id) if doc != null else null
-	if node == null or _camera == null:
-		return CAMERA_LENS_DEPTH
-	return CAMERA_LENS_DEPTH * DocumentScript.MARKER_UNIT_PX * helper_world_per_pixel(node.global_position)
+## The camera marker's lens offset in metres. The marker mesh has the same
+## fixed world scale, so the frustum apex stays on its lens.
+func camera_lens_depth(_id: String = "") -> float:
+	return CAMERA_LENS_DEPTH * DocumentScript.MARKER_WORLD_SCALE
 
 ## The near-plane display depth: a fixed fraction of the far display depth,
 ## always in front of the lens and behind the far plane.
@@ -2647,8 +2661,8 @@ func _light_hit(id: String) -> Dictionary:
 		return {"visible": false, "point": Vector3.ZERO}
 	return light_ground_hit(node.global_position, _light_direction(node))
 
-## The displayed end of a light's direction arrow: SUN_ARROW_PX on screen
-## along the light's real -Z axis. A sun has no position, so the arrow states
+## The displayed end of a light's direction arrow: SUN_ARROW_M (area:
+## AREA_ARROW_M) metres along the light's real -Z axis. A sun has no position, so the arrow states
 ## a direction only and never pretends to reach a ground point.
 func arrow_endpoint(id: String) -> Vector3:
 	if doc == null:
@@ -2660,14 +2674,15 @@ func arrow_endpoint(id: String) -> Vector3:
 	if node == null:
 		return Vector3.ZERO
 	var origin := node.global_position
-	var px := AREA_ARROW_PX if str(obj.get("light_type", "")) == "area" else SUN_ARROW_PX
-	return origin + _light_direction(node) * (px * helper_world_per_pixel(origin))
+	var length := AREA_ARROW_M if str(obj.get("light_type", "")) == "area" else SUN_ARROW_M
+	return origin + _light_direction(node) * length
 
 ## Kept for callers: direction helpers no longer draw a ground mark.
 func light_ground_ring_visible(_id: String) -> bool:
 	return false
 
-## A screen-facing arrowhead of ARROW_HEAD_PX at `end`, pointing from `start`.
+## An arrowhead ARROW_HEAD_M long at `end`, pointing from `start`. Its wings
+## open sideways to the view so it never collapses to a line.
 func _append_arrow_head(out: Array, start: Vector3, end: Vector3) -> void:
 	if _camera == null or start.distance_to(end) < 0.00001:
 		return
@@ -2679,9 +2694,8 @@ func _append_arrow_head(out: Array, start: Vector3, end: Vector3) -> void:
 	if side.length() < 0.001:
 		return
 	side = side.normalized()
-	var wpp := helper_world_per_pixel(end)
-	var back := end - shaft * (ARROW_HEAD_PX * wpp)
-	var half := ARROW_HEAD_PX * 0.5 * wpp
+	var back := end - shaft * ARROW_HEAD_M
+	var half := ARROW_HEAD_M * 0.5
 	_append_projected(out, end, back + side * half)
 	_append_projected(out, end, back - side * half)
 
@@ -2706,7 +2720,7 @@ func directional_helper_segments(id: String) -> Array:
 	var up := basis.y.normalized()
 	# The ring lies in the light's own plane (perpendicular to its direction),
 	# so its foreshortening shows the direction too.
-	var radius := SUN_RING_PX * helper_world_per_pixel(origin)
+	var radius := SUN_RING_M
 	var ring: Array = []
 	for index in range(SUN_RING_SEGMENTS + 1):
 		var angle := TAU * float(index) / float(SUN_RING_SEGMENTS)
@@ -3222,6 +3236,68 @@ func _copy_camera_view(obj: Dictionary, node: Node3D) -> void:
 	var doc_camera := node.get_node_or_null("Camera") as Camera3D
 	if doc_camera != null:
 		doc_camera.current = false
+	_apply_look_dof(obj)
+
+
+## Depth of field while looking through a document camera. The blur radius is
+## sized for the viewport's render height, so the preview frames the same
+## picture an export of any resolution will. A new attributes resource is
+## only made when the lens, focus or render height actually changed.
+func _apply_look_dof(obj: Dictionary) -> void:
+	if _camera == null:
+		return
+	var height := float(_viewport.size.y) if _viewport != null else float(size.y)
+	var focus := CameraDofScript.focus_distance(obj, _camera.global_transform, doc) if bool(obj.get("dof_enabled", false)) else 0.0
+	var signature := [bool(obj.get("dof_enabled", false)), snappedf(focus, 0.001),
+		float(obj.get("dof_fstop", 2.8)), _camera.fov, height]
+	if signature == _look_dof_signature:
+		return
+	_look_dof_signature = signature
+	_camera.attributes = CameraDofScript.attributes_for(obj, _camera.global_transform, _camera.fov, height, doc)
+	_redraw_needed = true
+
+
+## Keep the look-through view on its document camera: an animated or
+## re-parented camera, a focus object moving under playback, or an inspector
+## change to the lens all update the copy. Cheap when nothing moved.
+func _follow_look_camera() -> void:
+	if doc == null or _look_camera_id == "" or _pilot_edit_open:
+		return
+	var obj := doc.get_object(_look_camera_id)
+	if not _camera_target_is_live(obj, _look_camera_id):
+		return
+	var node: Node3D = doc.nodes.get(_look_camera_id)
+	var fov := clampf(float(obj.get("camera_fov", 45.0)), 12.0, 100.0)
+	if not node.global_transform.is_equal_approx(_camera.global_transform) or not is_equal_approx(fov, _camera.fov):
+		_camera.global_transform = node.global_transform
+		_camera.fov = fov
+		_redraw_needed = true
+	_apply_look_dof(obj)
+	if _redraw_needed and _viewport != null and _viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+		_repaint()
+
+
+## Capture-time DOF for a document camera at an explicit frame height (null
+## when the camera has DOF off or `camera_id` is not a camera).
+func dof_attributes_for(camera_id: String, xform: Transform3D, fov: float, frame_height: int) -> CameraAttributesPractical:
+	if doc == null or camera_id == "":
+		return null
+	var obj := doc.get_object(camera_id)
+	if str(obj.get("kind", "")) != "camera":
+		return null
+	return CameraDofScript.attributes_for(obj, xform, fov, float(frame_height), doc)
+
+
+## Exports use the best bokeh the renderer offers; the interactive view uses
+## a cheaper one so looking through a DOF camera stays smooth on phones.
+func _set_dof_quality(export: bool) -> void:
+	var quality := RenderingServer.DOF_BLUR_QUALITY_HIGH if export else (
+		RenderingServer.DOF_BLUR_QUALITY_LOW if OS.has_feature("mobile") else RenderingServer.DOF_BLUR_QUALITY_MEDIUM)
+	if quality == _dof_quality:
+		return
+	_dof_quality = quality
+	RenderingServer.camera_attributes_set_dof_blur_quality(quality, export)
+	RenderingServer.camera_attributes_set_dof_blur_bokeh_shape(RenderingServer.DOF_BOKEH_CIRCLE)
 
 
 ## Enter the document camera's real view. The editor camera copies the node's
@@ -3252,6 +3328,7 @@ func enter_look_through(camera_id: String) -> bool:
 	}
 	look_through = true
 	_look_camera_id = camera_id
+	_set_dof_quality(false)
 	_copy_camera_view(obj, node)
 	_sync_fps_visibility()
 	_grid_on = false
@@ -3298,6 +3375,8 @@ func exit_look_through() -> void:
 	var saved := _look_saved
 	_look_saved = {}
 	_look_camera_id = ""
+	_camera.attributes = null
+	_look_dof_signature = []
 	if not saved.is_empty():
 		target = saved.get("target", target)
 		yaw = float(saved.get("yaw", yaw))
@@ -3658,6 +3737,8 @@ func _pause_main_viewport_for_capture() -> void:
 func _restore_main_viewport_after_capture() -> void:
 	if _viewport == null or _capture_probe_depth > 0:
 		return
+	if _dof_quality != -1:
+		_set_dof_quality(false)
 	if _interactive or _playback_active or (render_mode and doc != null and doc.is_playing):
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	else:
@@ -3718,11 +3799,14 @@ func begin_capture_probe(probe_size: Vector2i, msaa: int, transparent_bg: bool =
 	return true
 
 
-func capture_probe_frame(xform: Transform3D, fov: float) -> Image:
+func capture_probe_frame(xform: Transform3D, fov: float, attributes: CameraAttributes = null) -> Image:
 	if _reuse_probe == null or _reuse_probe_cam == null:
 		return null
 	_reuse_probe_cam.fov = fov
 	_reuse_probe_cam.global_transform = xform
+	_reuse_probe_cam.attributes = attributes
+	if attributes != null:
+		_set_dof_quality(true)
 	_sync_sky_clock(true)
 	if not _reuse_probe_warmed:
 		_reuse_probe_warmed = true
@@ -3810,6 +3894,10 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 	shot_camera.near = _camera.near
 	shot_camera.far = _camera.far
 	shot_camera.global_transform = _camera.global_transform
+	if look_through and _look_camera_id != "":
+		shot_camera.attributes = dof_attributes_for(_look_camera_id, _camera.global_transform, _camera.fov, probe.size.y)
+		if shot_camera.attributes != null:
+			_set_dof_quality(true)
 	shot_camera.current = true
 	probe.add_child(shot_camera)
 	add_child(probe)
@@ -3841,7 +3929,7 @@ func capture_still(long_edge: int = 1920, msaa: int = Viewport.MSAA_4X) -> Image
 
 ## Render one frame from an explicit camera at an exact pixel size. Used by the
 ## sequence renderer, GIF and MP4 exporters; never crops or letterboxes.
-func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: float, transparent_bg := false) -> Image:
+func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: float, transparent_bg := false, attributes: CameraAttributes = null) -> Image:
 	if _viewport == null or _camera == null:
 		return null
 	if size.x < 2 or size.y < 2:
@@ -3876,6 +3964,9 @@ func capture_with_camera(size: Vector2i, msaa: int, xform: Transform3D, fov: flo
 	shot_camera.near = _camera.near
 	shot_camera.far = _camera.far
 	shot_camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	shot_camera.attributes = attributes
+	if attributes != null:
+		_set_dof_quality(true)
 	probe.add_child(shot_camera)
 	shot_camera.global_transform = xform
 	shot_camera.current = true

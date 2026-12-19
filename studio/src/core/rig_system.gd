@@ -10,8 +10,15 @@ const Skinning = preload("res://src/core/skinning.gd")
 const IkSolver = preload("res://src/core/ik_solver.gd")
 const PoseLibrary = preload("res://src/core/pose_library.gd")
 const ObjImporterScript = preload("res://src/core/obj_importer.gd")
+const Features = preload("res://src/core/features.gd")
 
 const DEFAULT_BONE_LENGTH := 0.4
+## A node hierarchy larger than this is a scene/CAD assembly, not a puppet:
+## turning thousands of parts into proxy bones only costs frame time.
+const MAX_JOINT_PROXY_BONES := 256
+## A child counts as "the" tail when its head lies within ~45° of the
+## bone's +Y axis (the glTF/Godot bone direction).
+const TAIL_ALIGN_MIN_DOT := 0.7
 const MAX_BIND_VERTICES := Skinning.MAX_VERTICES
 
 var _document = null
@@ -337,6 +344,29 @@ func delete_rig(object_id: String) -> bool:
 	_end()
 	_emit_rigs()
 	return true
+
+
+## True while hand authoring is off for the whole build.
+func authoring_locked() -> bool:
+	return not Features.rig_authoring
+
+
+## The bone structure and rest pose of this rig may not change: either the
+## skeleton came with an imported asset or rig building is locked in this
+## build. Posing, IK and keys are never affected.
+func structure_locked(rig_id: String) -> bool:
+	if authoring_locked():
+		return true
+	return bool(get_rig(rig_id).get("imported", false))
+
+
+## The sentence shown where a structure edit is refused.
+func structure_lock_reason(rig_id: String) -> String:
+	if authoring_locked():
+		return Features.RIG_LOCK_MESSAGE
+	if bool(get_rig(rig_id).get("imported", false)):
+		return "Imported rig: bone structure is locked. Pose and IK remain editable."
+	return ""
 
 
 func rig_ids() -> PackedStringArray:
@@ -1766,45 +1796,18 @@ func adopt_imported_skeleton(object_id: String, node: Node) -> bool:
 	if bone_count <= 0:
 		return _adopt_hierarchical_joint_skeleton(object_id, node)
 
-	# Compute accurate bone lengths in skeleton global-rest space (not mixing
-	# local rest origin with global rest origin).
-	var global_origins: Array[Vector3] = []
-	for i in range(bone_count):
-		global_origins.append(skeleton.get_bone_global_rest(i).origin)
-	var raw_lengths: Array[float] = []
-	raw_lengths.resize(bone_count)
-	for i in range(bone_count):
-		var origin := global_origins[i]
-		var child_sum := Vector3.ZERO
-		var child_hits := 0
-		for child in range(bone_count):
-			if skeleton.get_bone_parent(child) == i:
-				var d := origin.distance_to(global_origins[child])
-				if d > 0.0001:
-					child_sum += global_origins[child]
-					child_hits += 1
-		if child_hits > 0:
-			raw_lengths[i] = maxf(origin.distance_to(child_sum / float(child_hits)), 0.0001)
-		else:
-			raw_lengths[i] = -1.0
-
+	_sanitize_skeleton_rests(skeleton)
+	var lengths := imported_bone_lengths(skeleton)
 	var bones: Array = []
 	for i in range(bone_count):
 		var rest := skeleton.get_bone_rest(i)
-		var parent := skeleton.get_bone_parent(i)
-		var length := raw_lengths[i]
-		if length <= 0.0:
-			if parent >= 0 and raw_lengths[parent] > 0.0:
-				length = clampf(raw_lengths[parent] * 0.45, 0.02, 0.40)
-			else:
-				length = DEFAULT_BONE_LENGTH
 		bones.append({
 			"name": skeleton.get_bone_name(i),
-			"parent": parent,
+			"parent": skeleton.get_bone_parent(i),
 			"p": rest.origin,
 			"r": rest.basis.get_rotation_quaternion().normalized(),
 			"s": rest.basis.get_scale(),
-			"length": length,
+			"length": lengths[i],
 			"influence_scale": 1.0,
 		})
 	if bones.is_empty():
@@ -1847,8 +1850,11 @@ func _adopt_hierarchical_joint_skeleton(object_id: String, node: Node) -> bool:
 		if ((e as Dictionary).get("node", null) as Node3D).position.length() > 0.001:
 			non_zero_offsets += 1
 	# Require at least a real 2-level articulated joint chain (avoid turning a
-	# single flat mesh or single-level multi-part prop into a fake rig).
+	# single flat mesh or single-level multi-part prop into a fake rig), and
+	# refuse huge scene/CAD assemblies: they are parts, not joints.
 	if entries.size() < 2 or max_depth < 2 or non_zero_offsets == 0:
+		return false
+	if entries.size() > MAX_JOINT_PROXY_BONES:
 		return false
 
 	var skeleton := Skeleton3D.new()
@@ -1924,6 +1930,8 @@ func _adopt_hierarchical_joint_skeleton(object_id: String, node: Node) -> bool:
 
 func _collect_joint_nodes(cur: Node3D, root: Node3D, parent_idx: int, depth: int, out: Array) -> void:
 	for child in cur.get_children():
+		if out.size() > MAX_JOINT_PROXY_BONES:
+			return
 		if not (child is Node3D) or child is Skeleton3D or child is Light3D or child is Camera3D:
 			continue
 		var cnode := child as Node3D
@@ -1982,26 +1990,158 @@ func _sync_joint_proxy_nodes(rig: Dictionary, skeleton: Skeleton3D) -> void:
 		jnode.scale = skeleton.get_bone_pose_scale(i)
 
 
+## The skeleton that really deforms the model. Exporters often leave extra
+## skeletons behind (a helper armature, an unused copy per mesh); the one most
+## skinned meshes point at wins, bone count breaks ties, tree order breaks
+## the rest so the choice is stable across reloads.
 func _find_skeleton(node: Node) -> Skeleton3D:
 	if node == null:
 		return null
-	var best: Skeleton3D = null
-	var best_count := 0
+	var skeletons: Array[Skeleton3D] = []
+	var meshes: Array[MeshInstance3D] = []
 	var stack: Array[Node] = [node]
 	while not stack.is_empty():
 		var cur: Node = stack.pop_back()
 		if cur is Skeleton3D:
-			var skel := cur as Skeleton3D
-			var cnt := skel.get_bone_count()
-			if cnt > best_count:
-				best = skel
-				best_count = cnt
-			elif best == null:
-				best = skel
+			skeletons.append(cur as Skeleton3D)
+		elif cur is MeshInstance3D:
+			meshes.append(cur as MeshInstance3D)
 		var children := cur.get_children()
 		for i in range(children.size() - 1, -1, -1):
 			stack.append(children[i])
+	if skeletons.is_empty():
+		return null
+	if skeletons.size() == 1:
+		return skeletons[0]
+	var users: Dictionary = {}
+	for mi in meshes:
+		if mi.skin == null or mi.skeleton.is_empty():
+			continue
+		var target := mi.get_node_or_null(mi.skeleton) as Skeleton3D
+		if target != null:
+			users[target] = int(users.get(target, 0)) + 1
+	var best: Skeleton3D = null
+	var best_users := -1
+	var best_count := -1
+	for skel in skeletons:
+		var u := int(users.get(skel, 0))
+		var cnt := skel.get_bone_count()
+		if u > best_users or (u == best_users and cnt > best_count):
+			best = skel
+			best_users = u
+			best_count = cnt
 	return best
+
+
+## Imported rests can carry NaN/Inf or a collapsed (zero-scale) basis from a
+## broken exporter. Such a bone poisons every child's global transform, so
+## it is repaired in place: non-finite parts reset, a degenerate basis keeps
+## its rotation with unit scale.
+func _sanitize_skeleton_rests(skeleton: Skeleton3D) -> int:
+	var fixed := 0
+	for i in range(skeleton.get_bone_count()):
+		var rest := skeleton.get_bone_rest(i)
+		var clean := sanitized_rest(rest)
+		if clean != rest:
+			skeleton.set_bone_rest(i, clean)
+			skeleton.set_bone_pose(i, clean)
+			fixed += 1
+	return fixed
+
+
+static func sanitized_rest(rest: Transform3D) -> Transform3D:
+	var origin := rest.origin
+	if not (is_finite(origin.x) and is_finite(origin.y) and is_finite(origin.z)):
+		origin = Vector3.ZERO
+	var b := rest.basis
+	var finite := true
+	for axis in [b.x, b.y, b.z]:
+		var v := axis as Vector3
+		if not (is_finite(v.x) and is_finite(v.y) and is_finite(v.z)):
+			finite = false
+	if not finite:
+		return Transform3D(Basis.IDENTITY, origin)
+	if absf(b.determinant()) < 1e-12:
+		var axes := [b.x, b.y, b.z]
+		var usable := 0
+		for v in axes:
+			if (v as Vector3).length_squared() > 1e-12:
+				usable += 1
+		if usable < 2:
+			return Transform3D(Basis.IDENTITY, origin)
+		# Rebuild an orthonormal frame from the two strongest axes.
+		var y := (b.y if b.y.length_squared() > 1e-12 else b.z.cross(b.x)).normalized()
+		var x_src := b.x if b.x.length_squared() > 1e-12 else y.cross(b.z)
+		var z := x_src.cross(y).normalized()
+		if z.length_squared() < 1e-12:
+			return Transform3D(Basis.IDENTITY, origin)
+		var x := y.cross(z).normalized()
+		return Transform3D(Basis(x, y, z), origin)
+	return Transform3D(b, origin)
+
+
+## Display length of each imported bone, in skeleton space. The tail is the
+## child that continues the bone along its +Y axis; with no aligned child it
+## is the centroid of the children; a leaf takes a share of its parent's
+## length, bounded by the rig's own typical bone so a centimetre-unit FBX and
+## a metre-unit glTF both read correctly.
+static func imported_bone_lengths(skeleton: Skeleton3D) -> Array[float]:
+	var count := skeleton.get_bone_count()
+	var globals: Array[Transform3D] = []
+	globals.resize(count)
+	var children: Array = []
+	children.resize(count)
+	for i in range(count):
+		globals[i] = skeleton.get_bone_global_rest(i)
+		children[i] = []
+	for i in range(count):
+		var parent := skeleton.get_bone_parent(i)
+		if parent >= 0 and parent < count:
+			(children[parent] as Array).append(i)
+	var lengths: Array[float] = []
+	lengths.resize(count)
+	var known: Array[float] = []
+	for i in range(count):
+		lengths[i] = -1.0
+		var origin := globals[i].origin
+		var axis := globals[i].basis.y
+		axis = axis.normalized() if axis.length_squared() > 1e-12 else Vector3.UP
+		var best_dot := -2.0
+		var best_len := -1.0
+		var sum := Vector3.ZERO
+		var hits := 0
+		for c in children[i]:
+			var offset: Vector3 = globals[c].origin - origin
+			var d := offset.length()
+			if d <= 1e-5:
+				continue
+			sum += globals[c].origin
+			hits += 1
+			var dot := offset.dot(axis) / d
+			if dot > best_dot:
+				best_dot = dot
+				best_len = d
+		if hits == 0:
+			continue
+		if hits == 1 or best_dot >= TAIL_ALIGN_MIN_DOT:
+			lengths[i] = best_len
+		else:
+			lengths[i] = maxf(origin.distance_to(sum / float(hits)), 1e-4)
+		known.append(lengths[i])
+	var typical := DEFAULT_BONE_LENGTH
+	if not known.is_empty():
+		var sorted := known.duplicate()
+		sorted.sort()
+		typical = sorted[sorted.size() / 2]
+	for i in range(count):
+		if lengths[i] > 0.0:
+			continue
+		var parent := skeleton.get_bone_parent(i)
+		var guess := typical * 0.5
+		if parent >= 0 and parent < count and lengths[parent] > 0.0:
+			guess = lengths[parent] * 0.45
+		lengths[i] = clampf(guess, typical * 0.08, typical)
+	return lengths
 
 
 # -------------------------------------------------------------------------

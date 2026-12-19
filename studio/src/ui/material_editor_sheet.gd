@@ -11,6 +11,7 @@ signal color_requested(property: String, current: Color)
 const NumberFieldScript = preload("res://src/ui/num_field.gd")
 const ScrubBarScript = preload("res://src/ui/scrub_bar.gd")
 const ShaderNodeEditorScript = preload("res://src/ui/shader_node_editor.gd")
+const ImportJobScript = preload("res://src/core/import_job.gd")
 
 const TEXTURE_FILTER := "*.png, *.jpg, *.jpeg, *.webp;Images"
 const MAP_LABELS := {
@@ -47,6 +48,10 @@ var _name_edit: LineEdit
 var _duplicate_button: Button
 var _delete_button: Button
 var _error_label: Label
+var _import_row: VBoxContainer
+var _import_bar: ProgressBar
+var _import_stage: Label
+var _texture_job = null
 var _view_mode := "nodes"
 var _nodes_tab_btn: Button
 var _maps_tab_btn: Button
@@ -307,6 +312,20 @@ func _build() -> void:
 	_error_label = Kit.label("", 10, Kit.WARNING)
 	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_error_label)
+	_import_row = VBoxContainer.new()
+	_import_row.name = "TextureImportProgress"
+	_import_row.add_theme_constant_override("separation", 2)
+	_import_row.visible = _texture_job != null
+	_import_stage = Kit.label("Importing texture…", 10, Kit.TEXT_MUTED)
+	_import_row.add_child(_import_stage)
+	_import_bar = ProgressBar.new()
+	_import_bar.min_value = 0.0
+	_import_bar.max_value = 1.0
+	_import_bar.step = 0.001
+	_import_bar.show_percentage = false
+	_import_bar.custom_minimum_size = Vector2(0, 8)
+	_import_row.add_child(_import_bar)
+	add_child(_import_row)
 
 	_refresh_locks()
 	_refresh_warnings()
@@ -509,7 +528,7 @@ func _pick_shader_uniform_texture(uname: String) -> void:
 		func(status: bool, paths: PackedStringArray, _index: int) -> void:
 			if status and not paths.is_empty() and _doc != null and _ms != null:
 				var fallback := str(_record.get("name", "Shader")) + " " + uname
-				var result: Dictionary = Store.import_texture(paths[0], str(_doc.project_dir), fallback)
+				var result: Dictionary = await _import_texture_threaded(paths[0], fallback)
 				if bool(result.get("ok", false)):
 					_set_shader_param(uname, str(result.get("rel_path", "")))
 					_build()
@@ -548,7 +567,7 @@ func _on_node_texture_pick(node_id: String, slot_key: String) -> void:
 		func(status: bool, paths: PackedStringArray, _index: int) -> void:
 			if status and not paths.is_empty() and _doc != null and _ms != null:
 				var fallback := str(_record.get("name", "Material")) + " Node Texture"
-				var result: Dictionary = Store.import_texture(paths[0], str(_doc.project_dir), fallback)
+				var result: Dictionary = await _import_texture_threaded(paths[0], fallback)
 				if bool(result.get("ok", false)) and _node_editor != null:
 					var rel := str(result.get("rel_path", ""))
 					_node_editor.call("set_node_param", node_id, "path", rel)
@@ -796,17 +815,44 @@ func _pick_map(slot: String) -> void:
 		"Import texture", "", "", false, DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, filters,
 		func(status: bool, paths: PackedStringArray, _index: int) -> void:
 			if status and not paths.is_empty():
-				import_texture_file(paths[0], slot)
+				import_texture_file(paths[0], slot, true)
 	)
 	if error != OK:
 		_set_error("The file picker could not be opened")
 
 
-func import_texture_file(uri: String, slot: String) -> bool:
+## Decodes, resizes and copies a picked texture on a worker thread while an
+## inline bar in this sheet shows progress. One texture import at a time.
+func _import_texture_threaded(uri: String, fallback: String) -> Dictionary:
+	if _texture_job != null:
+		return {"ok": false, "error": "Another texture is still importing."}
+	var project_dir := str(_doc.project_dir)
+	var job = ImportJobScript.new()
+	_texture_job = job
+	job.start(func(j) -> Dictionary: return Store.import_texture(uri, project_dir, fallback, j))
+	while not job.is_done():
+		var snap: Dictionary = job.snapshot()
+		if is_instance_valid(_import_row):
+			_import_row.visible = true
+			_import_bar.value = float(snap.get("fraction", 0.0))
+			_import_stage.text = "%s · %d%%" % [str(snap.get("stage", "Importing texture")), int(_import_bar.value * 100.0)]
+		await get_tree().process_frame
+	var result: Dictionary = job.finish()
+	_texture_job = null
+	if is_instance_valid(_import_row):
+		_import_row.visible = false
+	return result
+
+
+func import_texture_file(uri: String, slot: String, threaded: bool = false) -> bool:
 	if _doc == null or _ms == null or _id == "":
 		return false
 	var fallback := str(_record.get("name", "Material")) + " " + str(MAP_LABELS.get(slot, slot))
-	var result: Dictionary = Store.import_texture(uri, str(_doc.project_dir), fallback)
+	var result: Dictionary
+	if threaded and is_inside_tree():
+		result = await _import_texture_threaded(uri, fallback)
+	else:
+		result = Store.import_texture(uri, str(_doc.project_dir), fallback)
 	if not bool(result.get("ok", false)):
 		_set_error(str(result.get("error", "The texture could not be imported.")))
 		return false

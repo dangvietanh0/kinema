@@ -245,9 +245,11 @@ static func _evaluate_parametric(id: String, t: float, params: Dictionary) -> fl
 
 
 static func cubic_ease(t: float, x1: float, y1: float, x2: float, y2: float) -> float:
-	## The cubic Bézier through (0,0), (x1,y1), (x2,y2), (1,1): solve x(s) = t
-	## with Newton and fall back to bisection, then evaluate y(s). x handles are
-	## clamped to [0,1] so x(s) stays monotonic; y handles keep real overshoot.
+	## The cubic Bézier through (0,0), (x1,y1), (x2,y2), (1,1) read as y(x):
+	## solve x(s) = t for the curve parameter, then evaluate y(s). x handles
+	## are clamped to [0,1], which makes x(s) monotone non-decreasing, so the
+	## curve is a function of time and the solution is unique. y handles keep
+	## real overshoot.
 	var target := clampf(t, 0.0, 1.0)
 	if target <= 0.0:
 		return 0.0
@@ -257,30 +259,79 @@ static func cubic_ease(t: float, x1: float, y1: float, x2: float, y2: float) -> 
 	x2 = clampf(x2, 0.0, 1.0)
 	y1 = clampf(y1, -2.0, 3.0)
 	y2 = clampf(y2, -2.0, 3.0)
-	var s := target
-	for _i in range(8):
-		var x := _cubic_bezier(s, x1, x2)
-		var dx := _cubic_bezier_derivative(s, x1, x2)
-		if absf(dx) < 0.000001:
-			break
-		var next := s - (x - target) / dx
-		if next < 0.0 or next > 1.0:
-			break
-		s = next
-		if absf(x - target) < 0.0000001:
-			break
+	return _cubic_bezier(cubic_solve_x(target, x1, x2), y1, y2)
+
+
+static func cubic_solve_x(x: float, x1: float, x2: float) -> float:
+	## Curve parameter s in [0,1] with x(s) = x, for x control points in [0,1].
+	## Safeguarded Newton: each Newton step is kept only if it stays inside
+	## the current bracket [lo, hi] (which always contains the root, because
+	## x(s) is monotone); otherwise the step bisects. Converges quadratically
+	## near the root, never diverges, and reaches 1e-12 in a handful of steps.
+	var target := clampf(x, 0.0, 1.0)
+	if target <= 0.0:
+		return 0.0
+	if target >= 1.0:
+		return 1.0
+	# Power basis: x(s) = ((a s + b) s + c) s.
+	var c := 3.0 * x1
+	var b := 3.0 * (x2 - x1) - c
+	var a := 1.0 - c - b
 	var lo := 0.0
 	var hi := 1.0
-	for _i in range(32):
-		var x := _cubic_bezier(s, x1, x2)
-		if absf(x - target) < 0.0000001:
-			break
-		if x < target:
+	var s := target
+	for _i in range(48):
+		var fx := ((a * s + b) * s + c) * s - target
+		if absf(fx) <= 1e-12:
+			return s
+		if fx < 0.0:
 			lo = s
 		else:
 			hi = s
-		s = (lo + hi) * 0.5
-	return _cubic_bezier(s, y1, y2)
+		var d := (3.0 * a * s + 2.0 * b) * s + c
+		var next := -1.0
+		if absf(d) > 1e-12:
+			next = s - fx / d
+		if not (next > lo and next < hi):
+			next = 0.5 * (lo + hi)
+		s = next
+		if hi - lo <= 1e-14:
+			break
+	return s
+
+
+static func cubic_ease_slope(t: float, x1: float, y1: float, x2: float, y2: float) -> float:
+	## dy/dx of the eased curve at t, analytically: y'(s) / x'(s). Where x'(s)
+	## vanishes (a handle lying on the time axis at an endpoint) the slope is
+	## the limit of the derivative ratio, taken one step inside the segment.
+	x1 = clampf(x1, 0.0, 1.0)
+	x2 = clampf(x2, 0.0, 1.0)
+	y1 = clampf(y1, -2.0, 3.0)
+	y2 = clampf(y2, -2.0, 3.0)
+	var s := cubic_solve_x(clampf(t, 0.0, 1.0), x1, x2)
+	var dx := _cubic_bezier_derivative(s, x1, x2)
+	if absf(dx) < 1e-9:
+		s = clampf(s, 1e-4, 1.0 - 1e-4)
+		dx = _cubic_bezier_derivative(s, x1, x2)
+		if absf(dx) < 1e-12:
+			return 0.0
+	return _cubic_bezier_derivative(s, y1, y2) / dx
+
+
+static func cubic_points(x1: float, y1: float, x2: float, y2: float, count: int = 64) -> PackedVector2Array:
+	## The exact Bézier, sampled by curve parameter: points (x(s), y(s)). Steep
+	## parts get as many points as flat ones, unlike sampling y at even x.
+	x1 = clampf(x1, 0.0, 1.0)
+	x2 = clampf(x2, 0.0, 1.0)
+	y1 = clampf(y1, -2.0, 3.0)
+	y2 = clampf(y2, -2.0, 3.0)
+	var n := maxi(count, 2)
+	var out := PackedVector2Array()
+	out.resize(n)
+	for i in range(n):
+		var u := float(i) / float(n - 1)
+		out[i] = Vector2(_cubic_bezier(u, x1, x2), _cubic_bezier(u, y1, y2))
+	return out
 
 
 static func _cubic_bezier(s: float, a: float, b: float) -> float:
@@ -291,6 +342,35 @@ static func _cubic_bezier(s: float, a: float, b: float) -> float:
 static func _cubic_bezier_derivative(s: float, a: float, b: float) -> float:
 	var inv := 1.0 - s
 	return 3.0 * inv * inv * a + 6.0 * inv * s * (b - a) + 3.0 * s * s * (1.0 - b)
+
+
+## Rotation from q0 towards q1 by an eased fraction along the shortest arc.
+## The fraction may leave [0,1] (back, elastic, overshooting handles): the
+## rotation then continues past q1 or before q0 about the same axis, at the
+## same angular rate, which plain slerp clamping cannot do. The angle comes
+## from atan2, which stays accurate for tiny and near-half-turn rotations
+## where acos(w) loses precision.
+static func eased_rotation(q0: Quaternion, q1: Quaternion, fraction: float) -> Quaternion:
+	var a := q0.normalized()
+	var b := q1.normalized()
+	var delta := (b * a.inverse()).normalized()
+	if delta.w < 0.0:
+		delta = -delta
+	var v := Vector3(delta.x, delta.y, delta.z)
+	var sin_half := v.length()
+	if sin_half < 1e-9:
+		return a.slerp(b, clampf(fraction, 0.0, 1.0)) if fraction != 0.0 else a
+	var angle := 2.0 * atan2(sin_half, delta.w)
+	return (Quaternion(v / sin_half, angle * fraction) * a).normalized()
+
+
+## Damped oscillators (elastic, spring) do not land exactly on 1 at t = 1, so
+## the value would jump on the last frame. Remove the residual with a
+## smoothstep weight: w(0) = w'(0) = w'(1) = 0 and w(1) = 1, so the curve
+## starts and ends exactly where it should and keeps its own slopes there.
+static func _settle(value: float, t: float, residual: float) -> float:
+	var w := t * t * (3.0 - 2.0 * t)
+	return value - residual * w
 
 
 static func _bounce_out(t: float) -> float:
@@ -347,7 +427,8 @@ static func _elastic_out(t: float) -> float:
 		return 0.0
 	if t >= 1.0:
 		return 1.0
-	return pow(2.0, -10.0 * t) * sin((t - 0.075) * TAU / 0.3) + 1.0
+	var residual := pow(2.0, -10.0) * sin((1.0 - 0.075) * TAU / 0.3)
+	return _settle(pow(2.0, -10.0 * t) * sin((t - 0.075) * TAU / 0.3) + 1.0, t, residual)
 
 
 static func _elastic_out_param(t: float, amplitude: float, period: float, damping: float) -> float:
@@ -359,7 +440,8 @@ static func _elastic_out_param(t: float, amplitude: float, period: float, dampin
 	var p := clampf(period, 0.1, 1.0)
 	var d := clampf(damping, 2.0, 20.0)
 	var s := (p / TAU) * asin(1.0 / a)
-	return a * pow(2.0, -d * t) * sin((t - s) * TAU / p) + 1.0
+	var residual := a * pow(2.0, -d) * sin((1.0 - s) * TAU / p)
+	return _settle(a * pow(2.0, -d * t) * sin((t - s) * TAU / p) + 1.0, t, residual)
 
 
 static func _elastic_in(t: float) -> float:
@@ -412,7 +494,8 @@ static func _spring(t: float) -> float:
 		return 0.0
 	if t >= 1.0:
 		return 1.0
-	return 1.0 - exp(-6.0 * t) * cos(10.0 * PI * t)
+	var residual := -exp(-6.0) * cos(10.0 * PI)
+	return _settle(1.0 - exp(-6.0 * t) * cos(10.0 * PI * t), t, residual)
 
 
 static func _spring_param(t: float, damping: float, frequency: float, velocity: float) -> float:
@@ -423,7 +506,8 @@ static func _spring_param(t: float, damping: float, frequency: float, velocity: 
 	var d := clampf(damping, 1.0, 16.0)
 	var f := clampf(frequency, 1.0, 12.0)
 	var v := clampf(velocity, -2.0, 2.0)
-	return 1.0 - exp(-d * t) * (cos(TAU * f * t) - v * sin(TAU * f * t))
+	var residual := -exp(-d) * (cos(TAU * f) - v * sin(TAU * f))
+	return _settle(1.0 - exp(-d * t) * (cos(TAU * f * t) - v * sin(TAU * f * t)), t, residual)
 
 
 static func _sine_in(t: float) -> float:
@@ -454,14 +538,17 @@ static func _expo_in_param(t: float, power: float) -> float:
 	if t <= 0.0:
 		return 0.0
 	var p := clampf(power, 4.0, 16.0)
-	return pow(2.0, p * t - p)
+	# 2^(p(t-1)) starts at 2^-p, not 0: rescale so both ends are exact.
+	var floor_value := pow(2.0, -p)
+	return (pow(2.0, p * t - p) - floor_value) / (1.0 - floor_value)
 
 
 static func _expo_out_param(t: float, power: float) -> float:
 	if t >= 1.0:
 		return 1.0
 	var p := clampf(power, 4.0, 16.0)
-	return 1.0 - pow(2.0, -p * t)
+	var floor_value := pow(2.0, -p)
+	return (1.0 - pow(2.0, -p * t)) / (1.0 - floor_value)
 
 
 static func _expo_in_out_param(t: float, power: float) -> float:
@@ -469,7 +556,6 @@ static func _expo_in_out_param(t: float, power: float) -> float:
 		return 0.0
 	if t >= 1.0:
 		return 1.0
-	var p := clampf(power, 4.0, 16.0)
 	if t < 0.5:
-		return pow(2.0, 2.0 * p * t - p) * 0.5
-	return (2.0 - pow(2.0, -2.0 * p * t + p)) * 0.5
+		return _expo_in_param(2.0 * t, power) * 0.5
+	return 0.5 + _expo_out_param(2.0 * t - 1.0, power) * 0.5

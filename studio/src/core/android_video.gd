@@ -116,6 +116,14 @@ func needs_legacy_write_permission() -> bool:
 	return needed is bool and needed
 
 
+## The encoder can take raw RGBA frames while the renderer is still running.
+## Older Java backends lack the key and keep the PNG-then-encode path.
+func supports_streaming() -> bool:
+	if not available():
+		return false
+	return bool(capabilities().get("streaming_raw", false))
+
+
 func capabilities() -> Dictionary:
 	if not available():
 		return {
@@ -274,6 +282,8 @@ func build_manifest(options: Dictionary) -> Dictionary:
 		"audioBitrate": maxi(8000, int(options.get("audio_bitrate", options.get("audioBitrate", 192000)))),
 		"frameDir": raw_frame_dir,
 		"framePattern": str(options.get("frame_pattern", options.get("framePattern", DEFAULT_PATTERN))),
+		"frameFormat": str(options.get("frame_format", options.get("frameFormat", "png"))),
+		"streaming": bool(options.get("streaming", false)),
 		"frameCount": count,
 		"audio": audio_out,
 	}

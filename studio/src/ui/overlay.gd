@@ -57,6 +57,10 @@ var _drag_active := false
 var _drag_total := 0.0
 var _foot_padding_top := 8
 var _foot_padding_bottom := 0
+var _progress_bar: ProgressBar
+var _progress_stage: Label
+var _progress_percent: Label
+var _progress_serial := -1
 
 
 func _ready() -> void:
@@ -429,6 +433,71 @@ func _submit_prompt() -> void:
 		_prompt_submit.call(value)
 
 
+## A blocking progress sheet for imports and other long file work. It cannot
+## be dismissed by the backdrop, the handle or Back; only Cancel (when given)
+## or `close_progress()` closes it.
+func show_progress(title: String, subtitle: String = "", on_cancel: Callable = Callable()) -> void:
+	var body := VBoxContainer.new()
+	body.name = "ProgressBody"
+	body.add_theme_constant_override("separation", 8)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	body.add_child(row)
+	_progress_stage = Kit.label("Starting…", Kit.TYPE_BODY, Kit.TEXT)
+	_progress_stage.name = "ProgressStage"
+	_progress_stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_progress_stage.clip_text = true
+	row.add_child(_progress_stage)
+	_progress_percent = Kit.mono_label("0%", Kit.TYPE_CAPTION, Kit.TEXT_MUTED)
+	_progress_percent.name = "ProgressPercent"
+	row.add_child(_progress_percent)
+	_progress_bar = ProgressBar.new()
+	_progress_bar.name = "ImportProgress"
+	_progress_bar.min_value = 0.0
+	_progress_bar.max_value = 1.0
+	_progress_bar.step = 0.001
+	_progress_bar.show_percentage = false
+	_progress_bar.custom_minimum_size = Vector2(0, 10)
+	body.add_child(_progress_bar)
+	var actions: Array = []
+	if on_cancel.is_valid():
+		actions.append({"text": "Cancel", "compact": true, "callback": on_cancel})
+	show_sheet(title, subtitle, body, actions, {"locked": true})
+	_progress_serial = _modal_serial
+
+
+func set_progress(fraction: float, stage: String = "") -> void:
+	if not progress_visible():
+		return
+	var f := clampf(fraction, 0.0, 1.0)
+	_progress_bar.value = f
+	_progress_percent.text = "%d%%" % int(floor(f * 100.0))
+	if stage != "":
+		_progress_stage.text = stage
+
+
+func progress_visible() -> bool:
+	return _modal_open and _progress_serial == _modal_serial and is_instance_valid(_progress_bar)
+
+
+func progress_value() -> float:
+	return _progress_bar.value if progress_visible() else 0.0
+
+
+func progress_stage() -> String:
+	return _progress_stage.text if progress_visible() else ""
+
+
+func close_progress() -> void:
+	if progress_visible():
+		close_modal(true)
+	_progress_serial = -1
+
+
+func _locked() -> bool:
+	return _modal_open and bool(_options.get("locked", false))
+
+
 func toast(message: String, icon_name: String = "check", tone: Color = Kit.SUCCESS) -> void:
 	_toast_serial += 1
 	var serial := _toast_serial
@@ -575,7 +644,7 @@ func _fit_to_viewport() -> void:
 func _on_handle_input(event: InputEvent) -> void:
 	# Only a deliberate downward drag on the handle dismisses the sheet. The
 	# header, body and footer below it never dismiss anything.
-	if Kit.is_emulated_mouse(event):
+	if Kit.is_emulated_mouse(event) or _locked():
 		return
 	if event is InputEventScreenTouch:
 		_drag_active = event.pressed
@@ -602,7 +671,7 @@ func _on_handle_input(event: InputEvent) -> void:
 
 
 func _on_backdrop_input(event: InputEvent) -> void:
-	if Kit.is_emulated_mouse(event):
+	if Kit.is_emulated_mouse(event) or _locked():
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		close_modal()
@@ -612,6 +681,10 @@ func _on_backdrop_input(event: InputEvent) -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not _modal_open:
+		return
+	if _locked():
+		if event.is_action_pressed("ui_cancel"):
+			get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("ui_cancel"):
 		close_modal()

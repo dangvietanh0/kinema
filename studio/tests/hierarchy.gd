@@ -632,6 +632,38 @@ func _test_outliner_drag_parent() -> void:
 	doc.undo()
 	await get_tree().process_frame
 	_check(str(doc.get_object(box).get("parent_id", "")) == empty, "undo restores the previous parent")
+
+	# 0.4.2: the edge of a row drops beside it (same parent), which drags a
+	# child out of its parent one level; the middle still drops into it.
+	await get_tree().process_frame
+	var box_row2: Control = _root_row(outliner, box)
+	var empty_row2: Control = _root_row(outliner, empty)
+	_check(str(doc.get_object(lamp).get("parent_id", "")) == box, "the light starts inside the mesh")
+	if box_row2 != null and empty_row2 != null:
+		var box_rect := box_row2.get_global_rect()
+		var top_edge := Vector2(box_rect.get_center().x, box_rect.position.y + 2.0)
+		_check(outliner.start_drag(lamp), "the child row can be picked up")
+		outliner.update_drag(top_edge)
+		_check(outliner.drag_mode() == "beside" and outliner.drag_target() == empty,
+			"the top edge of the parent's row targets the parent's parent")
+		var ghost_text := ((outliner._drag_ghost.get_child(0)) as Label).text
+		_check(ghost_text.contains("into " + str(doc.get_object(empty).get("name", ""))),
+			"the drag ghost says where the drop goes (%s)" % ghost_text)
+		outliner.update_drag(box_rect.get_center())
+		_check(outliner.drag_mode() == "into" and outliner.drag_target() == box,
+			"the middle of a row still targets the row itself")
+		outliner.update_drag(top_edge)
+		_check(outliner._finish_drag(top_edge), "dropping on the edge moves the child out one level")
+		_check(str(doc.get_object(lamp).get("parent_id", "")) == empty, "the light is now beside the mesh, inside its parent")
+		await get_tree().process_frame
+		var empty_rect := _root_row(outliner, empty).get_global_rect()
+		var bottom_edge := Vector2(empty_rect.get_center().x, empty_rect.end.y - 2.0)
+		_check(outliner.start_drag(lamp), "the light can be picked up again")
+		outliner.update_drag(bottom_edge)
+		_check(outliner.drag_mode() == "beside" and outliner.drag_target() == "",
+			"the edge of a top-level row targets the top level")
+		_check(outliner._finish_drag(bottom_edge) and str(doc.get_object(lamp).get("parent_id", "")) == "",
+			"dragging out of a top-level parent ungroups to the top level")
 	outliner.get_parent().queue_free()
 	await _free_doc(doc)
 

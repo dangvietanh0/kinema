@@ -22,6 +22,7 @@ const ClothSystemScript = preload("res://src/core/cloth_system.gd")
 const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 
 const DocumentScript = preload("res://src/core/document.gd")
+const CameraDofScript = preload("res://src/core/camera_dof.gd")
 var doc: DocumentScript = null
 
 var _scroll: ScrollContainer
@@ -42,6 +43,7 @@ var _fields: Dictionary = {"position": [], "rotation": [], "scale": []}
 var _scrubs: Dictionary = {}
 var _scrub_values: Dictionary = {}
 var _color_button: Button
+var _dof_hint: Label
 var _key_buttons: Dictionary = {}
 var _swatch_value := Color(0.6, 0.6, 0.6)
 var _field_drag := false
@@ -279,6 +281,9 @@ func _on_keyframes_changed(id: String) -> void:
 		return
 	_refresh_keys()
 
+func _rebuild_soon() -> void:
+	_rebuild.call_deferred()
+
 func _rebuild() -> void:
 	if _content == null:
 		return
@@ -298,6 +303,7 @@ func _rebuild() -> void:
 	_scrub_values.clear()
 	_key_buttons.clear()
 	_color_button = null
+	_dof_hint = null
 	_name_edit = null
 	_object_material_label = null
 	_object_edit = null
@@ -1258,6 +1264,7 @@ func _build_text(obj: Dictionary) -> void:
 func _build_camera(obj: Dictionary) -> void:
 	_content.add_child(Kit.section_label("Camera"))
 	_add_scrub("Field of view", "camera_fov", 12.0, 100.0)
+	_build_camera_dof(obj)
 	# A real view action replaces the old "layout reference only" hint. The
 	# viewport header and editor connect this through one signal.
 	var look: Button = Kit.text_button("Look through", "camera", true)
@@ -1265,6 +1272,88 @@ func _build_camera(obj: Dictionary) -> void:
 	look.tooltip_text = "Look through this camera without making it the scene camera"
 	look.pressed.connect(func() -> void: look_through_requested.emit(str(obj.get("id", ""))))
 	_content.add_child(look)
+
+func _build_camera_dof(obj: Dictionary) -> void:
+	var dof_on := bool(obj.get("dof_enabled", false))
+	var toggle := CheckButton.new()
+	toggle.name = "DofToggle"
+	toggle.text = "Depth of field"
+	toggle.focus_mode = Control.FOCUS_NONE
+	toggle.custom_minimum_size.y = 44.0
+	toggle.button_pressed = dof_on
+	toggle.tooltip_text = "Blur what is in front of and behind the focus distance, like a real lens. Seen when looking through this camera and in renders."
+	toggle.toggled.connect(func(on: bool) -> void:
+		if _updating or doc == null or _built_for == "":
+			return
+		doc.begin_edit("Depth of field")
+		doc.set_camera_property(_built_for, "dof_enabled", on)
+		doc.end_edit()
+		_rebuild_soon()
+	)
+	_content.add_child(toggle)
+	if not dof_on:
+		return
+	var id := str(obj.get("id", ""))
+	var choices: Array = [""]
+	var labels: Array = ["Distance"]
+	for other in doc.objects:
+		var oid := str(other.get("id", ""))
+		if oid == id or oid == "":
+			continue
+		var okind := str(other.get("kind", ""))
+		if okind in ["camera", "light"]:
+			continue
+		choices.append(oid)
+		labels.append(str(other.get("name", oid)))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_content.add_child(row)
+	var lbl := Kit.label("Focus on", 11, Kit.TEXT_MUTED)
+	lbl.custom_minimum_size.x = 68.0
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(lbl)
+	var opt := OptionButton.new()
+	opt.name = "DofFocusTarget"
+	opt.custom_minimum_size.y = 44.0
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.focus_mode = Control.FOCUS_NONE
+	for i in range(labels.size()):
+		opt.add_item(str(labels[i]), i)
+	var sel := choices.find(str(obj.get("dof_focus_target", "")))
+	opt.select(maxi(sel, 0))
+	opt.item_selected.connect(func(idx: int) -> void:
+		if doc == null or _built_for == "" or idx < 0 or idx >= choices.size():
+			return
+		doc.begin_edit("Focus target")
+		doc.set_camera_property(_built_for, "dof_focus_target", str(choices[idx]))
+		doc.end_edit()
+		_rebuild_soon()
+	)
+	row.add_child(opt)
+	if str(obj.get("dof_focus_target", "")) == "" or sel < 0:
+		_add_scrub("Focus distance (m)", "dof_focus_distance", 0.1, 50.0)
+	_add_scrub("Aperture (f-stop)", "dof_fstop", 0.95, 22.0)
+	_dof_hint = Kit.label("", 10, Kit.TEXT_DIM)
+	_dof_hint.name = "DofHint"
+	_dof_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_content.add_child(_dof_hint)
+	_update_dof_hint()
+
+## Lens summary under the DOF controls: the focal length the field of view
+## implies and the near/far limits of acceptable sharpness.
+func _update_dof_hint() -> void:
+	if _dof_hint == null or not is_instance_valid(_dof_hint) or doc == null or _built_for == "":
+		return
+	var obj := doc.get_object(_built_for)
+	var fov := float(obj.get("camera_fov", 45.0))
+	var focal := CameraDofScript.focal_length_mm(fov)
+	if str(obj.get("dof_focus_target", "")) != "":
+		_dof_hint.text = "%.0f mm lens · focus follows the object" % focal
+		return
+	var limits := CameraDofScript.focus_limits(float(obj.get("dof_focus_distance", 3.0)),
+		float(obj.get("dof_fstop", 2.8)), fov)
+	var far_text := "∞" if float(limits["far"]) == INF else "%.2f m" % float(limits["far"])
+	_dof_hint.text = "%.0f mm lens · sharp %.2f m – %s" % [focal, float(limits["near"]), far_text]
 
 func _build_import(obj: Dictionary) -> void:
 	_content.add_child(Kit.section_label("Model"))
@@ -1433,6 +1522,8 @@ func _refresh_values() -> void:
 		"text_depth": float(obj.get("text_depth", 0.14)),
 		"text_outline": float(obj.get("text_outline", 4)),
 		"camera_fov": float(obj.get("camera_fov", 45.0)),
+		"dof_focus_distance": float(obj.get("dof_focus_distance", 3.0)),
+		"dof_fstop": float(obj.get("dof_fstop", 2.8)),
 	}
 	for property in _scrubs:
 		var bar = _scrubs[property]
@@ -1501,6 +1592,10 @@ func _on_scrub_changed(value: float, property: String) -> void:
 		return
 	if property == "camera_fov":
 		doc.set_camera_fov(_built_for, value)
+		_update_dof_hint()
+	elif property.begins_with("dof_"):
+		doc.set_camera_property(_built_for, property, value)
+		_update_dof_hint()
 	elif property.begins_with("light_"):
 		doc.set_light_property(_built_for, property, value)
 	elif property.begins_with("text_"):

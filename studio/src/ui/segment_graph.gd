@@ -31,6 +31,8 @@ const PRESET_BAR_H := 52.0
 const RESET_LANE := 48.0
 const PAD_X := 16.0
 const BOTTOM_GUTTER := 28.0
+## Path integration steps per frame for the speed summary.
+const SPEED_SUBSTEPS := 4.0
 
 const PRESET_DEFS := [
 	{"id": "linear", "label": "Linear", "family": "cubic", "x1": 1.0 / 3.0, "y1": 1.0 / 3.0, "x2": 2.0 / 3.0, "y2": 2.0 / 3.0},
@@ -512,6 +514,11 @@ func edit_ease_available() -> bool:
 	return _tab != TAB_EASE
 
 
+## Average and peak speed over the selected segment (or the whole clip).
+## Average is the true path length over elapsed time, not a mean of frame
+## samples: the path is integrated at several sub-steps per frame, which
+## converges to the arc length of the motion, overshoot included. Peak is
+## the largest instantaneous speed met along the way.
 func speed_summary() -> Dictionary:
 	var span := _active_span()
 	var start := 0.0
@@ -521,30 +528,31 @@ func speed_summary() -> Dictionary:
 		end = float(span.get("end", end))
 	if doc == null or _object_id == "" or end <= start:
 		return {"average": 0.0, "peak": 0.0}
-	var dt := 1.0 / maxf(1.0, float(doc.fps))
-	var total := 0.0
+	var fps := maxf(1.0, float(doc.fps))
+	var steps := clampi(int(ceil((end - start) * fps * SPEED_SUBSTEPS)), 8, 4096)
+	var dt := (end - start) / float(steps)
+	var length := 0.0
 	var peak := 0.0
-	var samples := 0
-	var t := start
-	while t < end - 0.0000001:
-		var next := minf(t + dt, end)
-		var speed := _speed_between(t, next)
-		if is_finite(speed):
-			total += speed
-			peak = maxf(peak, speed)
-			samples += 1
-		t = next
-	if samples == 0:
-		return {"average": 0.0, "peak": 0.0}
-	return {"average": total / float(samples), "peak": peak}
+	var previous: Variant = _sample(start)
+	for i in range(1, steps + 1):
+		var current: Variant = _sample(start + dt * float(i))
+		var distance := _distance(previous, current)
+		if is_finite(distance):
+			length += distance
+			peak = maxf(peak, distance / dt)
+		previous = current
+	return {"average": length / (end - start), "peak": peak}
 
 
+## Instantaneous speed: a central difference over a quarter frame, which is
+## second-order accurate and has no half-frame lag, falling back to a
+## one-sided difference at the clip ends.
 func _speed_at(time: float) -> float:
 	if doc == null:
 		return 0.0
-	var dt := 1.0 / maxf(1.0, float(doc.fps))
-	var t0 := clampf(time, 0.0, doc.duration)
-	var t1 := minf(t0 + dt, doc.duration)
+	var h := 0.25 / maxf(1.0, float(doc.fps))
+	var t0 := clampf(time - h, 0.0, doc.duration)
+	var t1 := clampf(time + h, 0.0, doc.duration)
 	return _speed_between(t0, t1)
 
 
@@ -552,20 +560,22 @@ func _speed_between(t0: float, t1: float) -> float:
 	var span := t1 - t0
 	if span <= 0.0000001:
 		return 0.0
-	var a: Variant = _sample(t0)
-	var b: Variant = _sample(t1)
+	var speed := _distance(_sample(t0), _sample(t1)) / span
+	return speed if is_finite(speed) else 0.0
+
+
+## Distance between two sampled values: metres for vectors, the rotation
+## angle for quaternions (shortest arc, q and -q are the same rotation,
+## measured with atan2 so tiny steps stay exact).
+func _distance(a: Variant, b: Variant) -> float:
 	if a == null or b == null:
 		return 0.0
-	var speed := 0.0
 	if a is Quaternion and b is Quaternion:
-		var q0 := (a as Quaternion).normalized()
-		var q1 := (b as Quaternion).normalized()
-		speed = 2.0 * acos(clampf(q0.dot(q1), -1.0, 1.0)) / span
-	elif a is Vector3 and b is Vector3:
-		speed = ((b as Vector3) - (a as Vector3)).length() / span
-	else:
-		speed = absf(float(b) - float(a)) / span
-	return speed if is_finite(speed) else 0.0
+		var d := ((b as Quaternion).normalized() * (a as Quaternion).normalized().inverse())
+		return 2.0 * atan2(Vector3(d.x, d.y, d.z).length(), absf(d.w))
+	if a is Vector3 and b is Vector3:
+		return ((b as Vector3) - (a as Vector3)).length()
+	return absf(float(b) - float(a))
 
 
 func add_key_at_playhead() -> bool:
@@ -1582,13 +1592,13 @@ func _draw_curve(keys: Array) -> void:
 		var start := float(span.get("start", 0.0))
 		var end := float(span.get("end", 0.0))
 		var values := _ease_segment_values(span)
+		# Draw the exact Bézier by curve parameter, so steep and overshooting
+		# handles render as the same curve playback evaluates.
 		var points := PackedVector2Array()
-		for i in range(64):
-			var u := float(i) / 63.0
-			var t := lerpf(start, end, u)
-			var eased := SpeedCurveScript.cubic_ease(u, float(handles["x1"]), float(handles["y1"]),
-				float(handles["x2"]), float(handles["y2"]))
-			var value := lerpf(values.x, values.y, eased)
+		for p in SpeedCurveScript.cubic_points(float(handles["x1"]), float(handles["y1"]),
+				float(handles["x2"]), float(handles["y2"]), 96):
+			var t := lerpf(start, end, p.x)
+			var value := lerpf(values.x, values.y, p.y)
 			points.append(Vector2(_time_to_x(t, plot), _value_to_y(value)))
 		if points.size() >= 2:
 			draw_polyline(points, Kit.TIME_BRIGHT, 2.2, true)

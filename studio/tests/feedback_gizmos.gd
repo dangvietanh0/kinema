@@ -246,21 +246,21 @@ func _test_camera_helper() -> void:
 	var close_far: float = _view.camera_display_depth(_cam_id)
 	_check(close_near > _view.camera_lens_depth(_cam_id),
 		"the near plane stays in front of the lens at the closest zoom")
-	# 0.4.0: the frustum has a fixed on-screen depth, whatever the zoom.
-	_check(is_equal_approx(close_far / _view.helper_world_per_pixel(node.global_position), 72.0),
-		"the frustum display depth is a fixed 72 px at the closest zoom")
+	# 0.4.2: the frustum is a fixed object in the world, whatever the zoom.
+	_check(is_equal_approx(close_far, _view.FRUSTUM_DEPTH_M),
+		"the frustum display depth is a fixed %.2f m at the closest zoom" % _view.FRUSTUM_DEPTH_M)
 	_check(close_near < close_far,
 		"the near plane stays behind the far display plane at the closest zoom")
 	_view.distance = saved_distance
 	_view._apply_orbit_camera()
 	await _refresh()
-	_check(is_equal_approx(_view.camera_display_depth(_cam_id) / _view.helper_world_per_pixel(node.global_position), 72.0),
-		"the frustum display depth is the same 72 px at the normal zoom")
+	_check(is_equal_approx(_view.camera_display_depth(_cam_id), close_far),
+		"the frustum has the same world depth at the normal zoom")
 	var saved_fov: float = _view._camera.fov
 	_view._camera.fov = 90.0
-	var wide_px: float = _view.camera_display_depth(_cam_id) / _view.helper_world_per_pixel(node.global_position)
+	var wide_depth: float = _view.camera_display_depth(_cam_id)
 	_view._camera.fov = saved_fov
-	_check(is_equal_approx(wide_px, 72.0), "a wider editor FOV does not stretch the frustum helper")
+	_check(is_equal_approx(wide_depth, close_far), "a wider editor FOV does not resize the frustum in the world")
 	var far_corners: Array = _view.frustum_corners(fov, aspect, far_depth)
 	_check(_corners_present(far_corners, xform, segments),
 		"the far-plane rectangle is projected from the real FOV and stage aspect")
@@ -357,7 +357,8 @@ func _test_directional_helper() -> void:
 	_check(not _view.light_ground_ring_visible(_light_id),
 		"a sun draws no ground mark: it has a direction, not a position")
 	var down_count := segments.size()
-	# 0.4.0: ring and arrow keep their screen size at every zoom.
+	# 0.4.2: ring and arrow are fixed in the world: zooming out shrinks them
+	# on screen exactly like the scene around them.
 	var arrow_px := origin_screen.distance_to(end_screen)
 	var saved_zoom: float = _view.distance
 	_view.distance = saved_zoom * 2.5
@@ -374,10 +375,12 @@ func _test_directional_helper() -> void:
 	_view.distance = saved_zoom
 	_view._apply_orbit_camera()
 	await _refresh()
-	_check(arrow_px > 10.0 and absf(far_arrow_px - arrow_px) <= arrow_px * 0.12,
-		"the sun arrow keeps its screen length when zooming out (%.1f px vs %.1f px)" % [arrow_px, far_arrow_px])
-	_check(ring_radius > 4.0 and absf(far_ring - ring_radius) <= ring_radius * 0.12,
-		"the sun ring keeps its screen radius when zooming out (%.1f px vs %.1f px)" % [ring_radius, far_ring])
+	_check(arrow_px > 10.0 and far_arrow_px < arrow_px * 0.7,
+		"the sun arrow shrinks with the scene when zooming out (%.1f px -> %.1f px)" % [arrow_px, far_arrow_px])
+	_check(ring_radius > 2.0 and far_ring < ring_radius * 0.7,
+		"the sun ring shrinks with the scene when zooming out (%.1f px -> %.1f px)" % [ring_radius, far_ring])
+	_check(is_equal_approx((_view.arrow_endpoint(_light_id) - origin).length(), _view.SUN_ARROW_M),
+		"the sun arrow is a fixed %.2f m in the world" % _view.SUN_ARROW_M)
 
 	# Point the light away from the ground: the helper is the same shape.
 	var up_rotation := Quaternion(Vector3.RIGHT, deg_to_rad(90.0))
@@ -393,14 +396,10 @@ func _test_directional_helper() -> void:
 	_check(up_end.is_finite() and (up_end - origin).normalized().distance_to(
 		(-_doc.nodes.get(_light_id).global_transform.basis.z).normalized()) <= 0.01,
 		"the upward arrow stays finite and follows the real -Z direction")
-	# The endpoint clamp is an on-screen bound, not just a world length: at the
-	# normal 10 m orbit an upward shaft must not end beyond the stage frame.
-	# 0.4.0: the arrow is a fixed 84 px (minus foreshortening), so it never
-	# runs across the stage however far the view is zoomed in or out.
-	# A tip that points toward the camera is drawn a little larger: that is
-	# true perspective on a fixed world length, not zoom scaling.
-	_check(_screen(up_end).distance_to(_screen(origin)) <= 84.0 * 1.25,
-		"the arrow is about 84 px long on screen at the normal orbit distance (%.1f px)" % _screen(up_end).distance_to(_screen(origin)))
+	# A fixed world length stays a compact helper at the normal orbit.
+	_check(is_equal_approx((up_end - origin).length(), _view.SUN_ARROW_M)
+			and _screen(up_end).distance_to(_screen(origin)) <= 160.0,
+		"the upward arrow is the same world length and compact on screen (%.1f px)" % _screen(up_end).distance_to(_screen(origin)))
 
 	# A visible ring/spoke/shaft is a hittable line.
 	await _only_visible([_light_id])

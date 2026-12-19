@@ -23,7 +23,7 @@ extends Node
 ## become the reason the app breaks.
 
 const SCHEMA := 1
-const APP_VERSION := "0.4.1"
+const APP_VERSION := "0.4.2"
 const ROOT := "user://diagnostics"
 const SESSION_ROOT := "user://diagnostics/sessions"
 const REPORT_ROOT := "user://diagnostics/reports"

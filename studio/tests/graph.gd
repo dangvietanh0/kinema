@@ -114,6 +114,61 @@ func _test_cubic_math() -> void:
 	_check(monotonic, "x handles clamped to [0,1] keep the curve monotonic in t")
 	_check(is_finite(SpeedCurveScript.cubic_ease(0.5, -5.0, -3.0, 5.0, 4.0)),
 		"out-of-range handles still return a finite value")
+	_test_curve_precision()
+
+
+## 0.4.2: the solver, slopes, endpoints and rotation interpolation are exact.
+func _test_curve_precision() -> void:
+	# The solved parameter reproduces x to 1e-10 for hard handles, including
+	# handles on the time axis where x'(0) = 0 and plain Newton stalls.
+	var worst := 0.0
+	for handles in [[0.42, 0.58], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0], [1.0, 1.0], [0.9, 0.1]]:
+		for i in range(1, 200):
+			var x := float(i) / 200.0
+			var s: float = SpeedCurveScript.cubic_solve_x(x, handles[0], handles[1])
+			var xs: float = SpeedCurveScript._cubic_bezier(s, handles[0], handles[1])
+			worst = maxf(worst, absf(xs - x))
+	_check(worst < 1e-10, "cubic_solve_x inverts x(s) to 1e-10 (worst " + str(worst) + ")")
+	# CSS ease (0.25, 0.1, 0.25, 1) at x = 0.5 is 0.8024033877399112.
+	_check(absf(SpeedCurveScript.cubic_ease(0.5, 0.25, 0.1, 0.25, 1.0) - 0.8024033877399112) < 1e-9,
+		"cubic_ease matches the reference CSS ease value")
+	# The analytic slope agrees with a central difference.
+	var slope_ok := true
+	for t in [0.1, 0.3, 0.5, 0.7, 0.9]:
+		var h := 1e-5
+		var numeric := (SpeedCurveScript.cubic_ease(t + h, 0.42, 0.0, 0.58, 1.0) - SpeedCurveScript.cubic_ease(t - h, 0.42, 0.0, 0.58, 1.0)) / (2.0 * h)
+		if absf(numeric - SpeedCurveScript.cubic_ease_slope(t, 0.42, 0.0, 0.58, 1.0)) > 1e-4:
+			slope_ok = false
+	_check(slope_ok, "cubic_ease_slope is the analytic derivative of the eased curve")
+	_check(absf(SpeedCurveScript.cubic_ease_slope(0.5, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0) - 1.0) < 1e-9,
+		"linear handles have slope 1 everywhere")
+	var pts: PackedVector2Array = SpeedCurveScript.cubic_points(0.0, 1.5, 1.0, -0.5, 32)
+	_check(pts.size() == 32 and pts[0] == Vector2.ZERO and pts[31] == Vector2.ONE,
+		"the drawn Bézier runs from (0,0) to (1,1) by curve parameter")
+	# Damped presets land exactly on 1: no jump on the last frame.
+	var continuous := true
+	for id in ["elastic_out", "elastic_in", "elastic_in_out", "spring", "expo_in", "expo_out", "expo_in_out"]:
+		var near_end: float = SpeedCurveScript.evaluate(id, 0.9999)
+		var near_start: float = SpeedCurveScript.evaluate(id, 0.0001)
+		if absf(near_end - 1.0) > 0.002 or absf(near_start) > 0.002:
+			continuous = false
+			print("GRAPH NOTE: %s ends at %.5f / %.5f" % [id, near_start, near_end])
+	_check(continuous, "elastic, spring and expo presets are continuous at both ends")
+	var spring_custom: float = SpeedCurveScript.evaluate("spring", 0.9999, {"damping": 2.0, "frequency": 3.3, "velocity": 1.0})
+	_check(absf(spring_custom - 1.0) < 0.005, "a lightly damped custom spring still settles on 1 (%.5f)" % spring_custom)
+	# Eased rotation: shortest arc, exact endpoints, overshoot continues the arc.
+	var q0 := Quaternion.IDENTITY
+	var q1 := Quaternion(Vector3.UP, deg_to_rad(90.0))
+	_check(SpeedCurveScript.eased_rotation(q0, q1, 1.0).is_equal_approx(q1), "eased rotation reaches the end key")
+	var over: Quaternion = SpeedCurveScript.eased_rotation(q0, q1, 1.2)
+	_check(absf(rad_to_deg(over.get_angle()) - 108.0) < 0.01, "rotation overshoot continues past the end key (108°)")
+	var flipped: Quaternion = SpeedCurveScript.eased_rotation(q0, -q1, 0.5)
+	_check(absf(rad_to_deg(flipped.get_angle()) - 45.0) < 0.01, "a sign-flipped key still takes the short way")
+	var tiny := Quaternion(Vector3.RIGHT, 1e-5)
+	var tiny_mid: Quaternion = SpeedCurveScript.eased_rotation(q0, tiny, 0.5)
+	# Quaternion is single precision: read the half angle from the vector part.
+	var tiny_angle := 2.0 * Vector3(tiny_mid.x, tiny_mid.y, tiny_mid.z).length()
+	_check(absf(tiny_angle - 5e-6) < 1e-8, "tiny rotations interpolate instead of snapping")
 
 
 func _test_cubic_bake() -> void:

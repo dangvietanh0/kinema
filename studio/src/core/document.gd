@@ -56,6 +56,7 @@ const PhysicsSystemScript = preload("res://src/core/physics_system.gd")
 const ParticleSystemScript = preload("res://src/core/particle_system.gd")
 const ClothSystemScript = preload("res://src/core/cloth_system.gd")
 const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
+const CameraDofScript = preload("res://src/core/camera_dof.gd")
 const VideoCompositorScript = preload("res://src/core/video_compositor.gd")
 const TRACK_TYPES := {
 	"position": Animation.TYPE_POSITION_3D,
@@ -85,7 +86,11 @@ var snap := true
 const MARKER_EMISSION := 0.3
 ## On-screen size of one marker-mesh unit, in UI pixels. Markers keep this
 ## size at every zoom level, field of view and in orthographic views.
-const MARKER_UNIT_PX := 44.0
+## World scale of camera and light markers. Markers are fixed objects in the
+## world (0.4.2): they shrink and grow with the scene when the view zooms,
+## instead of keeping a pixel size and covering the scene when zoomed out.
+## 0.55 matches the 0.4.0 size at the default view.
+const MARKER_WORLD_SCALE := 0.55
 const SKY_MODES := ["none", "studio", "procedural", "hdri"]
 var sky_mode := "none"
 var sky_hdri_path := ""
@@ -433,6 +438,7 @@ func _apply_data(data: Dictionary) -> void:
 			_next_id = maxi(_next_id, int(obj["id"]) + 1)
 
 	_create_animation()
+	_preparse_imports()
 	for obj in objects:
 		_spawn_object(obj)
 	_apply_object_hierarchy()
@@ -511,6 +517,7 @@ func _normalize_object(raw: Dictionary) -> Dictionary:
 	obj["text_billboard"] = clampi(int(raw.get("text_billboard", 0)), 0, 2)
 	obj["text_outline"] = clampi(int(raw.get("text_outline", 4)), 0, 24)
 	obj["camera_fov"] = float(raw.get("camera_fov", 45.0))
+	CameraDofScript.normalize(raw, obj)
 	obj["model"] = str(raw.get("model", ""))
 	obj["part_visibility"] = _normalize_part_visibility(raw.get("part_visibility", {}))
 	obj["part_transforms"] = _normalize_part_transforms(raw.get("part_transforms", {}))
@@ -629,6 +636,10 @@ func _base_object(id: String, p_name: String, kind: String) -> Dictionary:
 		"text_billboard": 0,
 		"text_outline": 4,
 		"camera_fov": 45.0,
+		"dof_enabled": false,
+		"dof_focus_distance": 3.0,
+		"dof_fstop": 2.8,
+		"dof_focus_target": "",
 		"model": "",
 		"part_visibility": {},
 		"part_transforms": {},
@@ -1143,11 +1154,32 @@ func _sync_sun_sky_mode() -> void:
 		else:
 			light.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 
+## A project with several imported models parses them in parallel on the
+## worker pool before spawning; each spawn then claims its parsed scene.
+func _preparse_imports() -> void:
+	if project_dir == "" or not is_instance_valid(Store):
+		return
+	var paths := PackedStringArray()
+	for obj in objects:
+		if str(obj.get("kind", "")) != "import":
+			continue
+		var rel := str(obj.get("model", ""))
+		if rel != "":
+			paths.append(project_dir.path_join(rel))
+	if paths.size() >= 2:
+		Store.preparse_models(paths)
+
+
 func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 	var rel := str(obj.get("model", ""))
 	var path := project_dir.path_join(rel) if rel != "" else ""
 	var generated: Node = null
-	if path != "" and FileAccess.file_exists(path):
+	# The import (or the parallel pre-parse) already parsed this file once;
+	# claim that scene instead of parsing it again.
+	if path != "" and is_instance_valid(Store):
+		generated = Store.take_parsed(path)
+	var claimed := generated != null
+	if generated == null and path != "" and FileAccess.file_exists(path):
 		var ext := path.get_extension().to_lower()
 		if ext == "obj":
 			generated = ObjImporter.new().build(path)
@@ -1173,6 +1205,8 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 		node.add_child(board)
 		push_warning("Prodot Studio: could not load imported model '%s'." % rel)
 		return
+	if not claimed and not (path.get_extension().to_lower() in ["tscn", "scn"]):
+		Store.add_mesh_lods(generated)
 	_sanitize_imported_cameras(generated)
 	generated.name = "Model"
 	node.add_child(generated)
@@ -2492,6 +2526,19 @@ func set_camera_fov(id: String, fov: float) -> void:
 	dirty_changed.emit(true)
 	object_changed.emit(id)
 
+## Camera lens settings (depth of field). Values are clamped by the same
+## rules as loading, so the inspector cannot store out-of-range numbers.
+func set_camera_property(id: String, property: String, value: Variant) -> void:
+	var obj := get_object(id)
+	if obj.is_empty() or not property.begins_with("dof_"):
+		return
+	var raw := obj.duplicate()
+	raw[property] = value
+	CameraDofScript.normalize(raw, obj)
+	_dirty = true
+	dirty_changed.emit(true)
+	object_changed.emit(id)
+
 func set_light_property(id: String, property: String, value: Variant) -> void:
 	var obj := get_object(id)
 	if obj.is_empty():
@@ -3574,17 +3621,7 @@ func convert_segment_to_cubic(id: String, channel: String, start: float, end: fl
 
 func _curve_value(channel: String, v0: Variant, v1: Variant, fraction: float) -> Variant:
 	if channel == "rotation":
-		var q0: Quaternion = _as_quat(v0).normalized()
-		var q1: Quaternion = _as_quat(v1).normalized()
-		var delta := q1 * q0.inverse()
-		delta = delta.normalized()
-		var angle := 2.0 * acos(clampf(delta.w, -1.0, 1.0))
-		if angle > PI:
-			angle -= TAU
-		var axis := Vector3(delta.x, delta.y, delta.z)
-		if axis.length_squared() < 0.0000001:
-			return q0
-		return (Quaternion(axis.normalized(), angle * fraction) * q0).normalized()
+		return SpeedCurve.eased_rotation(_as_quat(v0), _as_quat(v1), fraction)
 	if channel == "position" or channel == "scale":
 		var a: Vector3 = _as_vec3(v0)
 		var b: Vector3 = _as_vec3(v1)
@@ -4676,12 +4713,11 @@ static func world_per_pixel(view: Camera3D, point: Vector3, ui_height: float) ->
 	var depth := maxf(view.near, (point - view.global_position).dot(forward))
 	return 2.0 * depth * tan(deg_to_rad(view.fov) * 0.5) / height
 
-func update_marker_scales(view: Camera3D, ui_height: float = 0.0) -> void:
-	# Camera and light markers are world-space gizmos with a fixed on-screen
-	# size: their scale follows the projected size of a pixel at the marker
-	# (depth, field of view, orthographic size), never the zoom distance, so
-	# they neither grow nor shrink when the view changes. Markers behind the
-	# editor camera are hidden so a nearby one cannot clip across the view.
+func update_marker_scales(view: Camera3D, _ui_height: float = 0.0) -> void:
+	# Camera and light markers are fixed objects in the world: one scale,
+	# MARKER_WORLD_SCALE, whatever the zoom, field of view or projection, so
+	# they keep their size relative to the scene. Markers behind the editor
+	# camera or too close to it are hidden so one cannot clip across the view.
 	if view == null:
 		return
 	var cam_pos := view.global_position
@@ -4700,8 +4736,7 @@ func update_marker_scales(view: Camera3D, ui_height: float = 0.0) -> void:
 		# A gizmo is a locator, not a miniature object: keep it large enough to
 		# read as a camera or light instead of a speck, and let the selection
 		# brighten it so the outliner and the viewport agree.
-		var target_scale := Vector3.ONE * maxf(0.0001,
-			MARKER_UNIT_PX * world_per_pixel(view, node.global_position, ui_height))
+		var target_scale := Vector3.ONE * MARKER_WORLD_SCALE
 		if not marker.scale.is_equal_approx(target_scale):
 			marker.scale = target_scale
 		var bright := str(id) == selected_id

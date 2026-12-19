@@ -42,6 +42,8 @@ const PoseLibrary = preload("res://src/core/pose_library.gd")
 const ScrubBarScript = preload("res://src/ui/scrub_bar.gd")
 const RigPanelScript = preload("res://src/ui/rig_panel.gd")
 const RigOverlayScript = preload("res://src/ui/rig_overlay.gd")
+const Features = preload("res://src/core/features.gd")
+const ImportJobScript = preload("res://src/core/import_job.gd")
 const VideoReferenceOverlayScript = preload("res://src/ui/video_reference_overlay.gd")
 const MediaExportSheetScript = preload("res://src/ui/media_export_sheet.gd")
 const MediaImportSheetScript = preload("res://src/ui/media_import_sheet.gd")
@@ -149,6 +151,10 @@ var _view: Control
 var _perf_overlay: PanelContainer
 var _rig_overlay: Control
 var _rig_mode := false
+## The import currently running behind the progress sheet, if any.
+var _import_job = null
+## Tests run imports inline; the app runs them on a worker thread.
+var import_threaded := true
 var _video_overlay: Control
 var _timeline: VBoxContainer
 var _duration_confirm_pending := -1.0
@@ -1383,12 +1389,17 @@ func _sync_contextual_tools(force := false) -> void:
 		_contextual_strip.call("set_action_active", "edit", mode == "edit")
 		_contextual_strip.call("set_action_active", "rig_rotate", transform_mode == "rotate")
 		_contextual_strip.call("set_action_active", "rig_move", transform_mode == "move")
-		var edit_enabled := rig_id != "" and not imported and has_skeleton
+		var locked: bool = doc != null and doc.rig_system != null and doc.rig_system.authoring_locked()
+		var edit_enabled := rig_id != "" and not imported and has_skeleton and not locked
 		var edit_reason := "Imported skeleton: rest editing is locked." if imported else "There is no rig in this project."
+		if locked:
+			edit_reason = Features.RIG_LOCK_MESSAGE
 		_contextual_strip.call("set_action_enabled", "edit", edit_enabled, edit_reason)
 		for rid in ["rig_rotate", "rig_move", "rig_axis", "rig_add", "rig_reset", "rig_done"]:
 			_contextual_strip.call("set_action_enabled", rid, rig_id != "", "There is no rig in this project.")
-		if imported:
+		if locked:
+			_contextual_strip.call("set_action_enabled", "rig_add", false, Features.RIG_LOCK_MESSAGE)
+		elif imported:
 			_contextual_strip.call("set_action_enabled", "rig_add", false,
 				"Imported rig: bone structure is locked. Pose and IK remain editable.")
 		var axis_btn: Button = _contextual_strip.call("action_button", "rig_axis")
@@ -2658,7 +2669,7 @@ func _on_rig_add_bone() -> void:
 	if rig_id == "":
 		return
 	var rig: Dictionary = doc.rig_system.get_rig(rig_id)
-	if rig.is_empty() or bool(rig.get("imported", false)):
+	if rig.is_empty() or doc.rig_system.structure_locked(rig_id):
 		return
 	var created: String = doc.rig_system.extrude_bone(rig_id, str(rig.get("active_bone", "")))
 	if created == "":
@@ -2696,7 +2707,7 @@ func _sync_rig_overlay() -> void:
 				_rig_overlay.set_rig(active)
 		elif not _rig_mode:
 			_rig_overlay.set_rig("")
-		if imported and _rig_overlay.mode() == "edit":
+		if (imported or (doc != null and doc.rig_system.authoring_locked())) and _rig_overlay.mode() == "edit":
 			_rig_overlay.set_mode("pose")
 		_rig_overlay.set_enabled(engaged and bool(Prefs.get_value("rig.show_overlay", true)))
 	if _rig_panel != null and _rig_overlay != null:
@@ -4252,7 +4263,8 @@ func _open_add_sheet() -> void:
 	scene_grid.add_child(_sheet_button("Omni light", "circle-dot", _add_omni_light))
 	scene_grid.add_child(_sheet_button("Spot light", "cone", _add_spot_light))
 	scene_grid.add_child(_sheet_button("Area light", "lightbulb", _add_area_light))
-	scene_grid.add_child(_sheet_button("Rig", "bone", _add_rig))
+	if Features.rig_authoring:
+		scene_grid.add_child(_sheet_button("Rig", "bone", _add_rig))
 	scene_grid.add_child(_sheet_button("Group", "folder", _add_group))
 	scene_grid.add_child(_sheet_button("Editable Mesh", "box", _add_editable_mesh))
 	scene_grid.add_child(_sheet_button("Particle System", "sparkles", _add_particle))
@@ -4390,6 +4402,9 @@ func _add_text(is_3d: bool) -> void:
 func _add_rig() -> void:
 	if doc == null:
 		return
+	if not Features.rig_authoring:
+		_overlay.toast(Features.RIG_LOCK_MESSAGE, "lock", Kit.WARNING)
+		return
 	doc.rig_system.create_rig("Rig", _spawn_point())
 	_overlay.toast("Rig added", "check", Kit.SUCCESS)
 	_focus_selection()
@@ -4415,7 +4430,8 @@ func _on_media_import_audio(uri: String) -> void:
 	if doc == null:
 		return
 	var media = doc.media_system
-	var result: Dictionary = media.import_audio(uri)
+	var result: Dictionary = await _with_main_thread_progress("Importing audio", _short_name(uri),
+		"Copying and decoding audio", 3.0, func() -> Dictionary: return media.import_audio(uri))
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The audio could not be imported")), "triangle-alert", Kit.DANGER)
 		return
@@ -4436,7 +4452,9 @@ func _on_media_import_video(uri: String, options: Dictionary) -> void:
 		proxy[key] = options[key]
 	# Sheet options already carry the proxy the user confirmed; the Prefs
 	# values above only seed the defaults for a plain import.
-	var result: Dictionary = doc.media_system.import_video_reference(uri, proxy)
+	var media = doc.media_system
+	var result: Dictionary = await _with_main_thread_progress("Importing video reference", _short_name(uri),
+		"Extracting proxy frames", 12.0, func() -> Dictionary: return await media.import_video_reference(uri, proxy))
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The video reference could not be imported")), "triangle-alert", Kit.DANGER)
 		return
@@ -4534,11 +4552,99 @@ func _on_rig_adopted(_object_id: String, bone_count: int) -> void:
 	_overlay.toast(rig_adopted_toast(bone_count), "user-round", Kit.SUCCESS)
 
 
+## Runs `work.call(job) -> Dictionary` on a worker thread behind a progress
+## sheet and returns its result. Only one import runs at a time; a second
+## request while one is running returns a refusal instead of queueing.
+func run_import_job(title: String, subtitle: String, work: Callable, cancellable: bool = true) -> Dictionary:
+	if _import_job != null:
+		return {"ok": false, "busy": true, "error": "Another import is still running."}
+	var job = ImportJobScript.new()
+	_import_job = job
+	if _overlay != null:
+		_overlay.show_progress(title, subtitle, (func() -> void: job.cancel()) if cancellable else Callable())
+	job.start(work, import_threaded)
+	while not job.is_done():
+		var snap: Dictionary = job.snapshot()
+		if _overlay != null:
+			_overlay.set_progress(float(snap.get("fraction", 0.0)), str(snap.get("stage", "")))
+		await get_tree().process_frame
+	var result: Dictionary = job.finish()
+	if _overlay != null:
+		_overlay.set_progress(1.0, "Done")
+		_overlay.close_progress()
+	_import_job = null
+	if job.is_cancelled() and bool(result.get("ok", false)):
+		# The work finished after Cancel: undo what it wrote.
+		_discard_import_result(result)
+		return {"ok": false, "cancelled": true, "error": "Import cancelled."}
+	return result
+
+
+## Progress sheet for work that must stay on the main thread (the Android
+## MediaCodec bridge, the audio library). The sheet is drawn before the work
+## starts and the bar creeps toward 95 % while it runs.
+func _with_main_thread_progress(title: String, subtitle: String, stage: String,
+		expected_seconds: float, work: Callable) -> Dictionary:
+	if _import_job != null:
+		return {"ok": false, "busy": true, "error": "Another import is still running."}
+	var job = ImportJobScript.new()
+	_import_job = job
+	job.report(stage, 0.03, 0.95, expected_seconds)
+	if _overlay != null:
+		_overlay.show_progress(title, subtitle)
+		_overlay.set_progress(0.03, stage)
+	var state := {"done": false}
+	_animate_progress(job, state)
+	# Two frames so the sheet is on screen before blocking work starts.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var result: Variant = await work.call()
+	state["done"] = true
+	if _overlay != null:
+		_overlay.close_progress()
+	_import_job = null
+	return result if result is Dictionary else {"ok": false, "error": "The import stopped unexpectedly."}
+
+
+func _animate_progress(job, state: Dictionary) -> void:
+	while not bool(state.get("done", false)) and is_inside_tree():
+		var snap: Dictionary = job.snapshot()
+		if _overlay != null:
+			_overlay.set_progress(float(snap.get("fraction", 0.0)), str(snap.get("stage", "")))
+		await get_tree().process_frame
+
+
+func import_running() -> bool:
+	return _import_job != null
+
+
+func _discard_import_result(result: Dictionary) -> void:
+	var rel := str(result.get("rel_path", ""))
+	if rel == "" or doc == null or doc.project_dir == "":
+		return
+	var abs_path: String = doc.project_dir.path_join(rel)
+	var parsed: Node = Store.take_parsed(abs_path)
+	if parsed != null:
+		parsed.free()
+	# Folder-based imports (OBJ, glTF, tscn) own their folder under models/.
+	var parts := rel.split("/")
+	if parts.size() >= 3:
+		var folder: String = doc.project_dir.path_join(parts[0]).path_join(parts[1])
+		Store._remove_dir_recursive(folder)
+	elif FileAccess.file_exists(abs_path):
+		DirAccess.remove_absolute(abs_path)
+
+
 func _on_model_selected(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
 	if not status or paths.is_empty() or doc == null:
 		return
 	var uri := paths[0]
-	var result: Dictionary = Store.import_model(uri, doc.project_dir, "Model")
+	var project_dir: String = doc.project_dir
+	var result: Dictionary = await run_import_job("Importing model", _short_name(uri),
+		func(job) -> Dictionary: return Store.import_model(uri, project_dir, "Model", job))
+	if bool(result.get("cancelled", false)):
+		_overlay.toast("Import cancelled", "x", Kit.WARNING)
+		return
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The model could not be imported")), "triangle-alert", Kit.DANGER)
 		return
@@ -4558,6 +4664,13 @@ func _on_model_selected(status: bool, paths: PackedStringArray, _filter_index: i
 		_overlay.toast("Imported " + str(result.get("name", "model")) + " · " + detail,
 			"package-open", Kit.SUCCESS)
 	_focus_selection()
+
+func _short_name(uri: String) -> String:
+	var name := uri.uri_decode().get_file()
+	if name.length() > 48:
+		name = name.substr(0, 45) + "…"
+	return name
+
 
 func _open_import_sheet() -> void:
 	# The import options live in the file picker flow until the dedicated
@@ -4585,15 +4698,25 @@ func _pick_sky_hdri() -> void:
 func _on_sky_hdri_selected(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
 	if not status or paths.is_empty():
 		return
-	import_sky_hdri_file(str(paths[0]))
+	import_sky_hdri_file(str(paths[0]), true)
 
 
-func import_sky_hdri_file(uri: String) -> bool:
+## `threaded` runs the copy and decode behind the progress sheet (the picker
+## path); the synchronous form stays for scripted callers.
+func import_sky_hdri_file(uri: String, threaded: bool = false) -> bool:
 	if doc == null:
 		return false
 	if doc.project_dir == "":
 		_save_project(false)
-	var result: Dictionary = Store.import_sky_hdri(uri, doc.project_dir, "Sky")
+	var project_dir: String = doc.project_dir
+	var result: Dictionary
+	if threaded:
+		result = await run_import_job("Importing sky HDRI", _short_name(uri),
+			func(job) -> Dictionary: return Store.import_sky_hdri(uri, project_dir, "Sky", job))
+		if bool(result.get("cancelled", false)):
+			return false
+	else:
+		result = Store.import_sky_hdri(uri, project_dir, "Sky")
 	if not bool(result.get("ok", false)):
 		if _overlay != null:
 			_overlay.toast(str(result.get("error", "The sky HDRI could not be imported")), "triangle-alert", Kit.DANGER)
@@ -4788,6 +4911,16 @@ func _export_cancelled() -> Callable:
 	return func() -> bool:
 		return _media_cancel
 
+## A fresh folder the streaming MP4 encoder watches for raw frames.
+func _mp4_stream_dir() -> String:
+	var base := "user://renders/mp4_" + Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "_")
+	var path := base
+	var serial := 2
+	while DirAccess.dir_exists_absolute(path):
+		path = "%s_%d" % [base, serial]
+		serial += 1
+	return path
+
 func _export_png_sequence(options: Dictionary) -> void:
 	var renderer := SequenceRendererScript.new()
 	renderer.setup(doc, _view)
@@ -4838,30 +4971,14 @@ func _export_gif(options: Dictionary) -> void:
 		"start": float(options.get("start", 0.0)),
 		"end": float(options.get("end", doc.sequence_duration())),
 	}
+	# GIF frames stay in memory: writing PNGs only to decode them again was
+	# most of the old GIF export time.
+	frame_options["frame_format"] = "memory"
 	var result: Dictionary = await renderer.render(frame_options, _export_progress("frames"), _export_cancelled())
-	var frames_dir := str(result.get("frames_dir", ""))
 	if not bool(result.get("ok", false)):
-		if frames_dir != "":
-			_clean_dir(frames_dir)
 		_export_failed(str(result.get("error", "The GIF frames could not be rendered.")))
 		return
-	var frames: Array = []
-	var dir := DirAccess.open(frames_dir)
-	if dir != null:
-		var names: Array = []
-		dir.list_dir_begin()
-		var file := dir.get_next()
-		while file != "":
-			if file.ends_with(".png"):
-				names.append(file)
-			file = dir.get_next()
-		dir.list_dir_end()
-		names.sort()
-		for file_name in names:
-			var image := Image.new()
-			if image.load(frames_dir.path_join(file_name)) == OK:
-				frames.append(image)
-	_clean_dir(frames_dir)
+	var frames: Array = result.get("images", [])
 	if _media_cancel:
 		_export_failed("Export cancelled.")
 		return
@@ -4891,9 +5008,10 @@ func _export_gif(options: Dictionary) -> void:
 ## `msaa` uses the Godot viewport index: 2× = 1, 4× = 2. The sheet always
 ## sends it; the default keeps older callers on the previous 4× behaviour.
 static func mp4_frame_options(options: Dictionary, fallback_end: float) -> Dictionary:
+	# H.264 4:2:0 needs even sizes; render them so raw frames match exactly.
 	return {
-		"width": int(options.get("width", 1280)),
-		"height": int(options.get("height", 720)),
+		"width": maxi(2, int(options.get("width", 1280)) & ~1),
+		"height": maxi(2, int(options.get("height", 720)) & ~1),
 		"fps": int(options.get("fps", 24)),
 		"start": float(options.get("start", 0.0)),
 		"end": float(options.get("end", fallback_end)),
@@ -4922,38 +5040,85 @@ func _export_mp4(options: Dictionary) -> void:
 	var renderer := SequenceRendererScript.new()
 	renderer.setup(doc, _view)
 	var frame_options: Dictionary = mp4_frame_options(options, doc.sequence_duration())
-	var result: Dictionary = await renderer.render(frame_options, _export_progress("frames"), _export_cancelled())
-	var frames_dir := str(result.get("frames_dir", ""))
-	if not bool(result.get("ok", false)):
-		if frames_dir != "":
-			_clean_dir(frames_dir)
-		var mp4_frame_err := str(result.get("error", "")).strip_edges()
-		_export_failed(mp4_frame_err if mp4_frame_err != "" else "The MP4 frames could not be rendered.")
-		return
 	var audio: Array = []
 	if bool(options.get("include_audio", true)):
 		for track in doc.media_system.audio_tracks():
 			if not bool(track.get("muted", false)):
 				audio.append(track)
 	var manifest_input: Dictionary = mp4_manifest_options(options)
+	manifest_input["width"] = int(frame_options["width"])
+	manifest_input["height"] = int(frame_options["height"])
 	manifest_input["project_dir"] = ProjectSettings.globalize_path(doc.project_dir) if doc.project_dir != "" else ""
-	manifest_input["frame_count"] = int(result.get("frame_count", 0))
-	manifest_input["frame_dir"] = ProjectSettings.globalize_path(frames_dir)
 	manifest_input["audio"] = audio
-	var manifest: Dictionary = backend.build_manifest(manifest_input)
 	var raw_mp4_out := str(options.get("output_path", ""))
 	var output := "user://export.mp4" if raw_mp4_out.strip_edges() == "" else RenderExport.resolve_writable_path(raw_mp4_out, "mp4", "prodot_export")
 	var resolved_output := ProjectSettings.globalize_path(output)
 	if not _ensure_output_dir(resolved_output):
-		_clean_dir(frames_dir)
 		_export_failed("The MP4 output folder could not be created: %s" % resolved_output.get_base_dir())
 		return
-	var started: Dictionary = backend.encode(manifest, resolved_output)
-	if not bool(started.get("ok", false)):
-		_clean_dir(frames_dir)
-		var start_err := str(started.get("error", "")).strip_edges()
-		_export_failed(start_err if start_err != "" else AndroidVideo.REASON)
-		return
+	var result: Dictionary = {}
+	var frames_dir := ""
+	if backend.supports_streaming():
+		# Streamed: the encoder starts first and converts each raw frame while
+		# the next one renders, deleting it once encoded. Rendering and
+		# encoding overlap, nothing is PNG-compressed or decoded, and the disk
+		# never holds more than a few frames.
+		frames_dir = _mp4_stream_dir()
+		if DirAccess.make_dir_recursive_absolute(frames_dir) != OK:
+			_export_failed("Could not create the render folder: %s" % frames_dir)
+			return
+		manifest_input["frame_count"] = SequenceRendererScript.frame_count_for(frame_options)
+		manifest_input["frame_dir"] = ProjectSettings.globalize_path(frames_dir)
+		manifest_input["frame_pattern"] = SequenceRendererScript.RAW_PATTERN
+		manifest_input["frame_format"] = "rgba"
+		manifest_input["streaming"] = true
+		var stream_started: Dictionary = backend.encode(backend.build_manifest(manifest_input), resolved_output)
+		if not bool(stream_started.get("ok", false)):
+			_clean_dir(frames_dir)
+			var stream_err := str(stream_started.get("error", "")).strip_edges()
+			_export_failed(stream_err if stream_err != "" else AndroidVideo.REASON)
+			return
+		frame_options["frame_format"] = "raw"
+		frame_options["output_dir"] = frames_dir
+		frame_options["use_output_dir"] = true
+		var encoder_error := {"text": ""}
+		var stop_render := func() -> bool:
+			if _media_cancel:
+				return true
+			var state: Dictionary = backend.poll()
+			if str(state.get("error", "")) != "":
+				encoder_error["text"] = str(state["error"])
+				return true
+			return false
+		var stream_progress := func(done: int, total: int) -> void:
+			if _media_export != null:
+				_media_export.set_progress("frames", done, total)
+		result = await renderer.render(frame_options, stream_progress, stop_render)
+		if not bool(result.get("ok", false)):
+			backend.cancel()
+			_clean_dir(frames_dir)
+			var stream_frame_err := str(encoder_error["text"]).strip_edges()
+			if stream_frame_err == "":
+				stream_frame_err = "Export cancelled." if _media_cancel else str(result.get("error", "")).strip_edges()
+			_export_failed(stream_frame_err if stream_frame_err != "" else "The MP4 frames could not be rendered.")
+			return
+	else:
+		result = await renderer.render(frame_options, _export_progress("frames"), _export_cancelled())
+		frames_dir = str(result.get("frames_dir", ""))
+		if not bool(result.get("ok", false)):
+			if frames_dir != "":
+				_clean_dir(frames_dir)
+			var mp4_frame_err := str(result.get("error", "")).strip_edges()
+			_export_failed(mp4_frame_err if mp4_frame_err != "" else "The MP4 frames could not be rendered.")
+			return
+		manifest_input["frame_count"] = int(result.get("frame_count", 0))
+		manifest_input["frame_dir"] = ProjectSettings.globalize_path(frames_dir)
+		var started: Dictionary = backend.encode(backend.build_manifest(manifest_input), resolved_output)
+		if not bool(started.get("ok", false)):
+			_clean_dir(frames_dir)
+			var start_err := str(started.get("error", "")).strip_edges()
+			_export_failed(start_err if start_err != "" else AndroidVideo.REASON)
+			return
 	var timeout_seconds := AndroidVideo.encode_timeout_seconds(int(result.get("frame_count", 0)))
 	var deadline_msec := Time.get_ticks_msec() + int(ceil(timeout_seconds * 1000.0))
 	while true:
@@ -5436,22 +5601,29 @@ func _render_sequence(with_dialog: bool = true) -> void:
 	var dir := RenderExport.sequence_dir()
 	DirAccess.make_dir_recursive_absolute(dir)
 	var started := Time.get_ticks_msec()
-	var failed := false
-	for i in range(count):
-		doc.seek(float(i) / float(fps))
-		await get_tree().process_frame
-		var image: Image = await _view.capture_still(_sequence_resolution, _sequence_msaa)
-		if image == null:
-			failed = true
-			break
-		var frame_path := dir.path_join(RenderExport.frame_name(i + 1))
-		if image.save_png(frame_path) != OK:
-			failed = true
-			break
-		_set_render_progress(
-			float(i + 1) / float(count),
-			"Frame %d of %d · %d px long edge" % [i + 1, count, _sequence_resolution]
-		)
+	# One reusable capture probe, PNGs compressed on worker threads while the
+	# next frame renders, and no frame cap: the shared sequence renderer. The
+	# frame keeps the preview's framing at the chosen long edge.
+	var base := _view.get_viewport_rect().size if _view._viewport == null else Vector2(_view._viewport.size)
+	var factor := clampf(float(_sequence_resolution) / maxf(maxf(base.x, base.y), 1.0), 0.1, 8.0)
+	var renderer := SequenceRendererScript.new()
+	renderer.setup(doc, _view)
+	var result: Dictionary = await renderer.render({
+		"width": maxi(2, roundi(base.x * factor)),
+		"height": maxi(2, roundi(base.y * factor)),
+		"fps": fps,
+		"start": 0.0,
+		"frame_count": count,
+		"output_dir": dir,
+		"use_output_dir": true,
+		"msaa": _sequence_msaa,
+		"seek": func(time: float) -> void: doc.seek(time),
+		"restore_transport": false,
+	}, func(done: int, total: int) -> void:
+		_set_render_progress(float(done) / float(total),
+			"Frame %d of %d · %d px long edge" % [done, total, _sequence_resolution])
+	)
+	var failed := not bool(result.get("ok", false))
 	doc.seek(saved_time)
 	if failed:
 		_remove_sequence_frames(dir)

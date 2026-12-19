@@ -10,6 +10,8 @@ signal changed
 
 const ROW_HEIGHT := 44.0
 const INDENT := 12.0
+## Above this many bones the tree shows a filter field (hands alone are 30).
+const SEARCH_MIN_BONES := 12
 
 var doc = null
 var rig_system = null
@@ -26,6 +28,9 @@ var _pending_delete := false
 var _add_button: Button
 var _rename_button: Button
 var _reparent_button: Button
+var _search: LineEdit
+var _filter := ""
+var _actions: HBoxContainer
 
 
 func _ready() -> void:
@@ -74,12 +79,21 @@ func _build() -> void:
 	_add_button.pressed.connect(_on_add)
 	header.add_child(_add_button)
 
+	_search = Kit.line_edit("Find bone")
+	_search.name = "BoneSearch"
+	_search.custom_minimum_size = Vector2(0, ROW_HEIGHT)
+	_search.clear_button_enabled = true
+	_search.visible = false
+	_search.text_changed.connect(_on_search_changed)
+	add_child(_search)
+
 	_list = VBoxContainer.new()
 	_list.add_theme_constant_override("separation", 2)
 	add_child(_list)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 4)
+	_actions = actions
 	add_child(actions)
 	_rename_button = Kit.text_button("Rename", "", false, true)
 	_rename_button.name = "RenameBoneButton"
@@ -149,18 +163,31 @@ func refresh() -> void:
 	var rig: Dictionary = rig_system.get_rig(_rig_id)
 	if rig.is_empty():
 		return
-	var imported := bool(rig.get("imported", false))
+	var imported: bool = rig_system.structure_locked(_rig_id)
 	_add_button.disabled = imported
 	_rename_button.disabled = imported
 	_reparent_button.disabled = imported
 	_delete_button.disabled = imported
-	if imported:
-		_message.text = "Imported rig: bone structure is locked. Pose and IK remain editable."
+	# With rig building locked for the build the structure controls are not
+	# offered at all; on an imported rig they stay visible but explain why.
+	var build_locked: bool = rig_system.has_method("authoring_locked") and rig_system.authoring_locked()
+	_add_button.visible = not build_locked
+	_actions.visible = not build_locked
+	if imported and not build_locked:
+		_message.text = rig_system.structure_lock_reason(_rig_id)
 	var bones: Array = rig.get("bones", [])
 	var active := str(rig.get("active_bone", ""))
+	_search.visible = bones.size() > SEARCH_MIN_BONES
+	if not _search.visible and _filter != "":
+		_filter = ""
+		_search.text = ""
+	var needle := _filter.to_lower()
 	for i in range(bones.size()):
 		var bone: Dictionary = bones[i]
-		var depth := _depth_of(bones, i)
+		var full_name := str(bone.get("name", ""))
+		if needle != "" and not full_name.to_lower().contains(needle) and full_name != active:
+			continue
+		var depth := 0 if needle != "" else _depth_of(bones, i)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 0)
 		_list.add_child(row)
@@ -168,7 +195,8 @@ func refresh() -> void:
 		indent.custom_minimum_size = Vector2(indent_for_depth(depth), ROW_HEIGHT)
 		indent.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(indent)
-		var button := Kit.text_button(str(bone.get("name", "")), "", false, false)
+		var button := Kit.text_button(display_name(full_name), "", false, false)
+		button.tooltip_text = full_name
 		button.name = "BoneRow"
 		button.custom_minimum_size = Vector2(0, ROW_HEIGHT)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -180,6 +208,27 @@ func refresh() -> void:
 		button.pressed.connect(_select_bone.bind(str(bone.get("name", ""))))
 		row.add_child(button)
 		_rows.append(button)
+
+
+## Exporter namespaces ("mixamorig:", "Armature|") are noise in a narrow
+## list; the row shows the short name and keeps the full one as metadata.
+static func display_name(full_name: String) -> String:
+	var cut := maxi(full_name.rfind(":"), full_name.rfind("|"))
+	if cut >= 0 and cut < full_name.length() - 1:
+		return full_name.substr(cut + 1)
+	return full_name
+
+
+func set_filter(text: String) -> void:
+	_filter = text.strip_edges()
+	if _search != null and _search.text != text:
+		_search.text = text
+	refresh()
+
+
+func _on_search_changed(text: String) -> void:
+	_filter = text.strip_edges()
+	refresh()
 
 
 func _depth_of(bones: Array, index: int) -> int:
@@ -204,10 +253,9 @@ func _select_bone(bone: String) -> void:
 func _imported_lock() -> bool:
 	if rig_system == null or _rig_id == "":
 		return false
-	var rig: Dictionary = rig_system.get_rig(_rig_id)
-	if not bool(rig.get("imported", false)):
+	if not rig_system.structure_locked(_rig_id):
 		return false
-	_message.text = "Imported rig: bone structure is locked. Pose and IK remain editable."
+	_message.text = rig_system.structure_lock_reason(_rig_id)
 	return true
 
 

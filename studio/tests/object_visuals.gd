@@ -718,20 +718,25 @@ func _test_editor_chrome_and_world() -> void:
 	_check(scene_bounds.size == Vector3.ZERO or fitted.y > scene_bounds.end.y or scene_bounds.end.y > 5.0,
 		"the live probe captures from above the scene's objects")
 
-	# Marker meshes keep their screen size: scale follows world-per-pixel.
+	# 0.4.2: marker meshes are fixed objects in the world: one scale at every
+	# zoom, so they shrink with the scene instead of covering it.
 	var cam_node: Node3D = _doc.nodes.get(_omni_id)
 	var saved_distance: float = _view.distance
 	var sizes: Array[float] = []
+	var screen_px: Array[float] = []
 	for d in [6.0, 18.0]:
 		_view.distance = d
 		_view._apply_orbit_camera()
 		_doc.update_marker_scales(_view._camera, _view.size.y)
 		var marker := cam_node.get_node("Marker") as Node3D
-		sizes.append(marker.scale.x / _view.helper_world_per_pixel(cam_node.global_position))
+		sizes.append(marker.scale.x)
+		screen_px.append(marker.scale.x / _view.helper_world_per_pixel(cam_node.global_position))
 	_view.distance = saved_distance
 	_view._apply_orbit_camera()
-	_check(_near(sizes[0], DocumentScript.MARKER_UNIT_PX, 0.01) and _near(sizes[1], DocumentScript.MARKER_UNIT_PX, 0.01),
-		"marker meshes keep a fixed screen size at every zoom (%s)" % str(sizes))
+	_check(_near(sizes[0], DocumentScript.MARKER_WORLD_SCALE, 0.0001) and _near(sizes[1], DocumentScript.MARKER_WORLD_SCALE, 0.0001),
+		"marker meshes keep one world scale at every zoom (%s)" % str(sizes))
+	_check(screen_px[1] < screen_px[0] * 0.6,
+		"a marker shrinks on screen with the scene when the view zooms out (%s px)" % str(screen_px))
 	var ortho := Camera3D.new()
 	ortho.projection = Camera3D.PROJECTION_ORTHOGONAL
 	ortho.size = 8.0
@@ -785,13 +790,13 @@ func _test_directional_light() -> void:
 	var hit: Dictionary = _view.light_ground_hit(node.global_position, direction)
 	_check(bool(hit.get("visible", false)), "the document directional light hits the ground")
 	_check(_v_near(hit.get("point", Vector3.ZERO), Vector3(0.0, 0.0, 2.0), SHORT_EPS), "the document light endpoint is the analytic ground point")
-	# 0.4.0: the sun arrow is a fixed 84 px along the real direction; it does
-	# not end on the ground point (a sun has no position).
+	# 0.4.2: the sun arrow is a fixed SUN_ARROW_M along the real direction; it
+	# does not end on the ground point (a sun has no position).
 	var end: Vector3 = _view.arrow_endpoint(_light_id)
 	_check((end - node.global_position).normalized().distance_to(direction) < 0.001,
 		"the arrow follows the light's real direction")
-	var px: float = (end - node.global_position).length() / _view.helper_world_per_pixel(node.global_position)
-	_check(_near(px, 84.0, 0.01), "the arrow is a fixed 84 px at the light (%.2f)" % px)
+	var arrow_m: float = (end - node.global_position).length()
+	_check(_near(arrow_m, _view.SUN_ARROW_M, 0.001), "the arrow is a fixed %.2f m in the world (%.3f)" % [_view.SUN_ARROW_M, arrow_m])
 	var segments: Array = _view.light_arrow_segments(_light_id)
 	_check(segments.size() >= 4, "the sun helper includes a disk ring, a shaft and a two-stroke arrowhead")
 	var origin_screen: Vector2 = _view.world_to_screen(node.global_position)

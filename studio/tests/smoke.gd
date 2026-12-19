@@ -1894,7 +1894,7 @@ func _ready() -> void:
 	var add_texts := {}
 	for button in _buttons_under(editor._overlay):
 		add_texts[button.text] = true
-	_check(add_texts.has("Rig"), "the Add sheet offers a rig")
+	_check(not add_texts.has("Rig"), "the Add sheet hides Rig while rig building is locked (0.4.2)")
 	_check(add_texts.has("Audio"), "the Add sheet offers an audio track")
 	_check(add_texts.has("Video reference"), "the Add sheet offers a video reference")
 	editor._overlay.close_modal()
@@ -2906,11 +2906,22 @@ func _ready() -> void:
 			var arrays := mesh_instance.mesh.surface_get_arrays(0)
 			var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
 			_check(normals.size() >= 3 and normals[0].length() > 0.9, "obj normals generated")
-			_check((arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() == 6, "obj quad triangulated")
+			# Two triangles share the quad's corners: 4 indexed vertices, 6 indices.
+			_check((arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).size() == 6, "obj quad triangulated")
+			_check((arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() == 4, "obj shared corners are one vertex each")
 		# Import success toast: OBJ stays one mesh; a glTF import names its
 		# part count so the hierarchy is discoverable from the confirmation.
+		# The picker path runs the import on a worker thread behind a locked
+		# progress sheet; the sheet closes and the toast appears when done.
 		editor._on_model_selected(true, PackedStringArray([fixture.path_join("sample.obj")]), 0)
+		_check(editor.import_running() and editor._overlay.progress_visible(),
+			"a model import shows the progress sheet while it runs")
+		var guard := 0
+		while editor.import_running() and guard < 600:
+			await get_tree().process_frame
+			guard += 1
 		await get_tree().process_frame
+		_check(not editor._overlay.progress_visible(), "the progress sheet closes when the import finishes")
 		_check(editor._overlay._toast_label.text.begins_with("Imported ") and
 			editor._overlay._toast_label.text.ends_with("· single mesh"),
 			"an OBJ import toast says single mesh")
@@ -2932,7 +2943,7 @@ func _ready() -> void:
 		await get_tree().process_frame
 		_check(toast_err == OK, "the toast GLB fixture is written")
 		if toast_err == OK:
-			editor._on_model_selected(true, PackedStringArray([toast_glb]), 0)
+			await editor._on_model_selected(true, PackedStringArray([toast_glb]), 0)
 			await get_tree().process_frame
 			_check(editor._overlay._toast_label.text.begins_with("Imported ") and
 				editor._overlay._toast_label.text.ends_with("· 1 hierarchy nodes"),

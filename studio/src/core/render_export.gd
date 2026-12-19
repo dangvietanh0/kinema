@@ -174,6 +174,10 @@ static func zip_directory_ex(source_dir: String, zip_path: String) -> Dictionary
 
 	var packer := ZIPPacker.new()
 	var open_err := packer.open(resolved_zip)
+	# PNG frames are already deflate-compressed: storing them is several times
+	# faster than compressing them again and the archive is no larger.
+	if open_err == OK:
+		packer.compression_level = 0
 	if open_err != OK:
 		return {"ok": false, "error": "Could not open ZIP archive %s (error %d)." % [resolved_zip.get_file(), open_err]}
 	var ok := true

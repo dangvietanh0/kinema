@@ -1,5 +1,148 @@
 # Changelog
 
+## 0.4.2 (versionCode 21)
+
+### Camera and light helpers are fixed in the world
+
+In 0.4.0 the camera frustum, the sun ring and arrow, the area arrow and the
+camera and light markers kept a fixed size in screen pixels. Relative to the
+scene they therefore still changed with the zoom: zoomed out, the objects
+shrank while the markers and the frustum kept their size, piled up and
+covered them.
+
+They are now fixed objects in the world, like the scene's geometry:
+
+- markers have one world scale (0.55);
+- the frustum is 0.9 m deep, with the camera's real FOV and stage aspect;
+- the sun ring has a 0.15 m radius, the sun arrow is 1 m long, the area
+  arrow 0.75 m and the arrowheads 0.14 m.
+
+Zoom, field of view and projection change them exactly as they change the
+objects around them. The sizes equal the 0.4.0 look at the default view
+distance. Tap targets stay in pixels (26 px around the origin), so a small,
+far helper is still easy to select. Range helpers (omni sphere, spot cone,
+area panel) were already drawn at their real size.
+
+### Rig building is locked for now
+
+`Features.rig_authoring` (src/core/features.gd) is off in this build. Adding
+a rig, adding or removing bones, binding a mesh, Edit mode and "Import model"
+from the Rig panel are hidden or refused with one message. Skeletons that
+come with an imported model can still be posed, keyed and animated.
+
+### Bones from imported models
+
+- When a model has several skeletons, the one that skins the most meshes is
+  used (then the one with the most bones), not simply the first found.
+- Bone rests are cleaned up on import: NaN or infinite values are repaired,
+  and a degenerate basis is replaced by an orthonormal one.
+- Bone lengths (for drawing and picking) point at the child that lies along
+  the bone's +Y axis, or at the only child, or at the centre of the children.
+  A leaf bone gets 0.45 of its parent's length, clamped between 8 % and 100 %
+  of the skeleton's median bone length. Centimetre-scale rigs no longer get
+  huge or zero-length leaves.
+- Imported position and scale bone tracks now play, blend and stay on export.
+  Before, only rotation was kept. Tracks of a skeleton that is not named
+  "Skeleton3D" are found by type.
+- Joint-node hierarchies with more than 256 nodes are not turned into a
+  proxy skeleton.
+- The bone list has a search field once there are more than 12 bones, and
+  shows names without their "namespace:" or "namespace|" prefix. The tooltip
+  keeps the full name.
+
+### Faster model import, with a progress bar
+
+- Imports run on a worker thread behind a progress sheet that shows the
+  stage, the percentage and a Cancel button. The UI keeps drawing. A
+  cancelled import leaves nothing behind. Textures, HDRIs, audio and video
+  imports show progress too.
+- GLB and FBX are copied in 4 MB chunks and parsed once. The parsed scene is
+  handed straight to the document, which no longer parses the file a second
+  time. 81 MB GLB: 1013 ms before, 489 ms now.
+- The OBJ reader was rewritten around packed arrays, run-based parsing and an
+  indexed SurfaceTool merge. 56 MB OBJ: 7.1 s before, 3.6 s now, and 2.1 M
+  vertices become 354 k shared vertices.
+- Meshes with 20 000 or more triangles get automatic LODs, built on several
+  cores. The viewport uses them in the preview.
+
+### Lighter viewport preview
+
+- The editing preview is matte: no sky reflections and no specular highlight
+  from the headlight, so glossy materials no longer shine while editing.
+- The preview picks mesh LODs more aggressively: a 4 px error budget, 8 px
+  while moving. Real-time render and exports keep full detail.
+
+### Depth of field
+
+Cameras have Depth of field: an on/off switch, a focus distance or an object
+to focus on, and an aperture (f/0.95 to f/22). The lens follows the
+thin-lens model:
+
+- The focal length comes from the field of view on a 24 mm-tall frame.
+- The near and far limits of sharpness use a 0.03 mm circle of confusion:
+  50 mm at f/2.8 focused at 3 m is sharp from 2.73 m to 3.33 m.
+- The blur size is a fraction of the frame, so a 720p preview and a 4K export
+  show the same picture.
+
+The inspector shows the lens and the sharp range. DOF shows when you look
+through the camera and in every render: still, PNG sequence, GIF and MP4.
+Exports use the highest bokeh quality. The orbit preview never blurs.
+
+### Motion graph math
+
+- The cubic ease solver is a safeguarded Newton solve. Newton steps are kept
+  inside a bracket that always contains the root, and bisection is used
+  otherwise. The worst error is under 1e-12, also for handles lying on the
+  time axis, where the old solver stalled. CSS `ease` at 0.5 returns
+  0.8024033877 exactly.
+- The handle curve is drawn by curve parameter, so it is the exact Bézier.
+  Steep and overshooting handles no longer look clipped.
+- Elastic, spring and expo presets start at exactly 0 and end at exactly 1,
+  so there is no jump on the first or last frame. The leftover offset is
+  removed with a smoothstep weight, which keeps each curve's own slopes at
+  both ends.
+- Rotation segments interpolate along the shortest arc. Overshoot continues
+  past the key at the same angular rate. The angle is measured with atan2,
+  so tiny rotations no longer snap and half turns stay accurate.
+- The speed graph uses a central difference over a quarter frame. Average
+  speed is the real path length over time, and rotation speed is the true
+  rotation angle.
+
+### Scene tree: drag in and out of parents
+
+- Long-press a row and drag it. Dropping on the middle of a row puts the
+  object inside that row. Dropping on a row's top or bottom edge puts it next
+  to that row, at the same level, so a child is dragged out of its parent by
+  dropping it on the edge of the parent's row. The top-level strip and the
+  empty space below the rows still clear the parent.
+- An edge drop draws an insertion line. The dragged label says where the
+  object will go ("Cube → into Group", "→ out to top level").
+- Fixed: on touch screens the list scrolled under the finger while dragging,
+  so the drop landed on the wrong row.
+
+### Faster renders and encoding
+
+- Exports turn off the frame cap and V-Sync while they render, then put them
+  back. Each captured frame takes a few engine frames, so the 60 fps cap
+  limited exports to about 20 frames per second, whatever the GPU could do.
+- PNG frames are compressed on worker threads while the next frame renders.
+  24 frames at 1080p: 1.63 s before, 0.46 s now on 4 cores. ZIP archives
+  store PNGs instead of compressing them a second time.
+- The Render panel's PNG sequence reuses one capture probe instead of
+  building a new one for every frame.
+- MP4: the encoder now starts before rendering and takes raw RGBA frames
+  while the next frame renders. Each frame is deleted once it is encoded, and
+  the renderer waits if it gets more than 6 frames ahead. No PNG is
+  compressed or decoded. RGB to YUV conversion runs on up to 4 cores. Older
+  backends still use the PNG path.
+- GIF: frames stay in memory, are reduced to RGB565 natively, and are mapped
+  to the palette through a lookup table. Mapping and LZW run in parallel for
+  each frame. 24 frames at 320 px: 62.7 s before, 1.9 s now.
+- Fixed: the GIF LZW encoder grew its code width one code too early. GIFs
+  larger than a few hundred codes did not decode in other programs. The
+  stream now follows the GIF decoder's order, and a reference decoder in the
+  tests checks it.
+
 ## 0.4.1 (versionCode 20)
 
 Fixes for the four problems found on the phone with 0.4.0. All four were

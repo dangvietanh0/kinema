@@ -711,6 +711,8 @@ func _apply_authored_styles() -> void:
 
 
 func _on_import_model_pressed() -> void:
+	if rig_system != null and rig_system.authoring_locked():
+		return
 	import_model_requested.emit()
 
 
@@ -748,6 +750,7 @@ func refresh() -> void:
 	_refreshing = true
 	var rig_ids: PackedStringArray = rig_system.rig_ids() if rig_system != null else PackedStringArray()
 	_empty_box.visible = rig_ids.is_empty()
+	_apply_authoring_lock()
 	_sections.visible = not rig_ids.is_empty()
 	if not rig_ids.is_empty():
 		var active: String = rig_system.active_rig_id()
@@ -762,6 +765,21 @@ func refresh() -> void:
 		_refresh_bind()
 		_refresh_keys()
 	_refreshing = false
+
+
+## Rig building locked for the build: no Add rig, no Import shortcut on the
+## empty state, no skin binding. Posing an imported skeleton is untouched.
+func _apply_authoring_lock() -> void:
+	var locked: bool = rig_system != null and rig_system.authoring_locked()
+	if _empty_add != null:
+		_empty_add.visible = not locked
+	if _empty_import != null:
+		_empty_import.visible = not locked
+	if _empty_label != null:
+		_empty_label.text = "No skeleton yet. Import a model that has bones to pose it here." \
+			if locked else "No rig on the selected object."
+	if _skin_section != null:
+		_skin_section.visible = not locked
 
 
 func _fill_rig_picker(rig_ids: PackedStringArray, active: String) -> void:
@@ -795,8 +813,11 @@ func _refresh_inspector() -> void:
 		return
 	var bone: Dictionary = bones[index]
 	_inspector_title.text = "Bone · %s" % bone_name
-	var imported := bool(rig.get("imported", false))
+	var imported: bool = rig_system.structure_locked(str(rig.get("object_id", "")))
 	_imported_note.visible = imported
+	if imported:
+		_imported_note.text = rig_system.structure_lock_reason(str(rig.get("object_id", ""))) \
+			if rig_system.authoring_locked() else "Imported skeleton: rest editing is locked. Pose and IK still work."
 	_updating = true
 	_px.set_value_silent((bone.get("p", Vector3.ZERO) as Vector3).x)
 	_py.set_value_silent((bone.get("p", Vector3.ZERO) as Vector3).y)
@@ -886,7 +907,7 @@ func _apply_rest() -> void:
 	if _updating:
 		return
 	var rig := _active_rig()
-	if rig.is_empty() or bool(rig.get("imported", false)):
+	if rig.is_empty() or rig_system.structure_locked(str(rig.get("object_id", ""))):
 		return
 	var bone_name := str(rig.get("active_bone", ""))
 	var rotation := Quaternion.from_euler(Vector3(
@@ -967,7 +988,7 @@ func _thousands(value: int) -> String:
 
 func bind_selected_mesh() -> String:
 	var rig := _active_rig()
-	if rig.is_empty() or _selected_mesh == "":
+	if rig.is_empty() or _selected_mesh == "" or rig_system.authoring_locked():
 		return ""
 	_active_job = rig_system.start_bind(str(rig.get("object_id", "")), _selected_mesh, {})
 	_bind_progress.value = 0
@@ -1077,7 +1098,7 @@ func _on_reset_all_poses() -> void:
 
 
 func _on_add_rig() -> void:
-	if rig_system == null:
+	if rig_system == null or rig_system.authoring_locked():
 		return
 	rig_system.create_rig("Rig", Vector3.ZERO)
 	refresh()
