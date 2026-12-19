@@ -10,6 +10,7 @@ const FRAME_PREFIX := "frame_"
 const FRAME_SUFFIX := ".png"
 const ANDROID_OUTPUT_SUBDIR := "Prodot Studio/rendered"
 const AndroidVideoScript = preload("res://src/core/android_video.gd")
+const StorageAccess = preload("res://src/core/storage_access.gd")
 
 
 static func default_output_root(platform: String = OS.get_name()) -> String:
@@ -40,10 +41,19 @@ static func resolve_writable_path(raw_path: String, ext: String, default_stem: S
 	# Bare filename or relative path -> route inside writable_output_root().
 	if not path.begins_with("user://") and not path.begins_with("res://") and not path.is_absolute_path():
 		path = writable_output_root().path_join(path)
-	elif AndroidVideoScript.is_android() and not path.begins_with("user://"):
-		# On Android scoped storage, arbitrary external paths cannot be opened
-		# directly by FileAccess/ZIPPacker; stage in user://renders first.
-		path = writable_output_root().path_join(path.get_file())
+	elif StorageAccess.is_android() and not path.begins_with("user://"):
+		var shared := StorageAccess.normalize(path)
+		if StorageAccess.is_shared_path(shared) and StorageAccess.has_all_files():
+			# All files access: write exactly where the user asked
+			# (/sdcard/Movies/shot.mp4); publish_file() then only registers
+			# it with the media scanner.
+			path = shared
+			DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+		else:
+			# Without it, shared paths cannot be opened by FileAccess or
+			# ZIPPacker; stage in user://renders and publish through
+			# MediaStore to Documents/Prodot Studio/rendered.
+			path = writable_output_root().path_join(path.get_file())
 	if clean_ext != "" and path.get_extension().to_lower() != clean_ext:
 		path = path.get_basename() + "." + clean_ext
 	return path
@@ -85,6 +95,10 @@ static func publish_file(local_path: String, kind: String = "", remove_staged_on
 		return {"ok": true, "published": false, "path": local_path, "public_path": ""}
 	var backend = AndroidVideoScript.new()
 	var mime := mime_for_path(abs_path, kind)
+	if StorageAccess.is_shared_path(abs_path) and FileAccess.file_exists(abs_path):
+		# Written straight into shared storage (All files access).
+		backend.scan_file(abs_path, mime)
+		return {"ok": true, "published": true, "path": abs_path, "public_path": abs_path, "uri": ""}
 	var display_name := abs_path.get_file()
 	var res: Dictionary = backend.publish_media(abs_path, display_name, mime, ANDROID_OUTPUT_SUBDIR)
 	if bool(res.get("ok", false)) and bool(res.get("published", false)):

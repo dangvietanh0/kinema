@@ -28,6 +28,7 @@ const MenuPanelScene = preload("res://src/ui/scenes/menu_panel.tscn")
 const TimelineHeaderScene = preload("res://src/ui/scenes/timeline_header.tscn")
 const TimelineScript = preload("res://src/ui/timeline.gd")
 const TrackingWorkspaceScript = preload("res://src/ui/tracking/tracking_workspace.gd")
+const StorageAccess = preload("res://src/core/storage_access.gd")
 const OverlayScript = preload("res://src/ui/overlay.gd")
 const WorkspaceBarScript = preload("res://src/ui/components/workspace_bar.gd")
 const ContextBarScript = preload("res://src/ui/components/context_bar.gd")
@@ -126,6 +127,10 @@ var _rig_float: PanelContainer
 var _render_float: PanelContainer
 ## Motion tracking (beta) workspace, created on first open.
 var _tracking_workspace: Control = null
+## Work to redo once the user comes back from the All files access settings
+## page with the permission on (an import of a /sdcard/... path).
+var _pending_storage_retry: Callable = Callable()
+var _storage_request_open := false
 var _timeline_panel: PanelContainer
 var _timeline_expanded := false
 var _instrumentation: PanelContainer
@@ -3150,6 +3155,50 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		if doc != null and doc.is_dirty():
 			_save_project(false, true)
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		if _storage_request_open:
+			_on_storage_access_return.call_deferred()
+
+
+## Asks for All files access (Android 11+) so ordinary paths such as
+## /sdcard/DCIM/Camera can be read and written. `retry` runs when the user
+## comes back with the permission on.
+func request_storage_access(retry: Callable = Callable()) -> void:
+	if StorageAccess.has_all_files(true):
+		if retry.is_valid():
+			retry.call()
+		return
+	if _overlay == null:
+		return
+	_overlay.confirm(StorageAccess.ACCESS_TITLE, StorageAccess.ACCESS_MESSAGE, "Open settings", func() -> void:
+		_pending_storage_retry = retry
+		_storage_request_open = true
+		Diag.note("storage", "all files access requested")
+		StorageAccess.request_access()
+	, false)
+
+
+func _on_storage_access_return() -> void:
+	if not _storage_request_open:
+		return
+	var granted := StorageAccess.has_all_files(true)
+	if not granted and StorageAccess.is_android() and int(StorageAccess.status().get("sdk", 30)) < 30:
+		# The legacy dialog answers after focus returns; wait for it.
+		await get_tree().create_timer(0.6).timeout
+		granted = StorageAccess.has_all_files(true)
+	_storage_request_open = false
+	var retry := _pending_storage_retry
+	_pending_storage_retry = Callable()
+	Diag.note("storage", "all files access %s" % ("granted" if granted else "still off"))
+	if _settings_panel != null and is_instance_valid(_settings_panel) and _settings_panel.has_method("_rebuild"):
+		_settings_panel.call("_rebuild")
+	if granted:
+		if _overlay != null:
+			_overlay.toast("All files access is on", "check", Kit.SUCCESS)
+		if retry.is_valid():
+			retry.call()
+	elif _overlay != null:
+		_overlay.toast("All files access is still off. Use Browse to pick files instead.", "triangle-alert", Kit.WARNING)
 
 # -------------------------------------------------------------------------
 # Responsive shell
@@ -4463,13 +4512,18 @@ func _add_audio_entry() -> void:
 func _add_video_reference_entry() -> void:
 	_open_media_import_sheet()
 
-func _open_media_import_sheet() -> void:
+func _open_media_import_sheet(folder: String = "") -> void:
 	if doc == null:
 		return
 	var sheet := MediaImportSheetScript.new()
 	sheet.setup(doc)
+	if folder != "":
+		sheet.open_video_folder(folder)
 	sheet.audio_import_requested.connect(_on_media_import_audio)
 	sheet.video_import_requested.connect(_on_media_import_video)
+	sheet.storage_access_requested.connect(func(path: String) -> void:
+		request_storage_access(func() -> void: _open_media_import_sheet(path))
+	)
 	_overlay.show_sheet("Add media", "Audio and video references are copied into the project folder.", sheet, [
 		{"text": "Close", "compact": true},
 	])
@@ -4477,9 +4531,15 @@ func _open_media_import_sheet() -> void:
 func _on_media_import_audio(uri: String) -> void:
 	if doc == null:
 		return
+	if StorageAccess.needs_access(uri):
+		request_storage_access(func() -> void: _on_media_import_audio(uri))
+		return
 	var media = doc.media_system
 	var result: Dictionary = await _with_main_thread_progress("Importing audio", _short_name(uri),
 		"Copying and decoding audio", 3.0, func() -> Dictionary: return media.import_audio(uri))
+	if bool(result.get("needs_access", false)):
+		request_storage_access(func() -> void: _on_media_import_audio(uri))
+		return
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The audio could not be imported")), "triangle-alert", Kit.DANGER)
 		return
@@ -4492,6 +4552,9 @@ func _on_media_import_audio(uri: String) -> void:
 func _on_media_import_video(uri: String, options: Dictionary) -> void:
 	if doc == null:
 		return
+	if StorageAccess.needs_access(uri):
+		request_storage_access(func() -> void: _on_media_import_video(uri, options))
+		return
 	var proxy: Dictionary = {
 		"fps": int(Prefs.get_value("media.proxy_fps", 12)),
 		"max_width": int(Prefs.get_value("media.proxy_max_width", 1280)),
@@ -4503,6 +4566,9 @@ func _on_media_import_video(uri: String, options: Dictionary) -> void:
 	var media = doc.media_system
 	var result: Dictionary = await _with_main_thread_progress("Importing video reference", _short_name(uri),
 		"Extracting proxy frames", 12.0, func() -> Dictionary: return await media.import_video_reference(uri, proxy))
+	if bool(result.get("needs_access", false)):
+		request_storage_access(func() -> void: _on_media_import_video(uri, options))
+		return
 	if not bool(result.get("ok", false)):
 		_overlay.toast(str(result.get("error", "The video reference could not be imported")), "triangle-alert", Kit.DANGER)
 		return

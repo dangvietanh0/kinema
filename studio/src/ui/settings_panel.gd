@@ -17,6 +17,7 @@ signal open_import_requested
 const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "beta", "diagnostics", "about"]
 const RenderExport = preload("res://src/core/render_export.gd")
 const Features = preload("res://src/core/features.gd")
+const StorageAccess = preload("res://src/core/storage_access.gd")
 const LABELS := {
 	"general": "General",
 	"editor": "Editor",
@@ -347,7 +348,7 @@ func _subtitle_for(category: String) -> String:
 		"graphics": return "Real engine features, with unsupported options disabled."
 		"performance": return "Preview policy and live engine monitors."
 		"render": return "Real PNG stills and PNG sequences. No video encoder."
-		"import": return "glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ."
+		"import": return "File access, glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ."
 		"media": return "Video reference proxies. MP4 needs the Android encoder."
 		"rig": return "Skeleton overlay, bone handles and rig display."
 		"beta": return "Early features that work but are still being refined."
@@ -1164,6 +1165,8 @@ func _estimate_size(frames: int) -> String:
 # -------------------------------------------------------------------------
 
 func _import(parent: Control) -> void:
+	_file_access(parent)
+	parent.add_child(Kit.vsep())
 	parent.add_child(Kit.section_label("Supported"))
 	_info_line(parent, "glTF / GLB", "Supported")
 	_info_line(parent, "FBX (ufbx)", "Supported (binary & ASCII runtime import)")
@@ -1252,6 +1255,32 @@ func _rig(parent: Control) -> void:
 	var note := Kit.label("The rig tab always stays available. With no rig in the project it shows an empty state instead of placeholder bones.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(note)
+
+
+## Shared storage: All files access lets imports read and exports write
+## ordinary paths such as /sdcard/DCIM/Camera directly.
+func _file_access(parent: Control) -> void:
+	parent.add_child(Kit.section_label("File access"))
+	if not StorageAccess.is_android():
+		_info_line(parent, "Files", "Every path can be read and written on this platform")
+		return
+	var st := StorageAccess.status(true)
+	var on := bool(st.get("allFiles", false))
+	_info_line(parent, "All files access", "On" if on else "Off")
+	var note := Kit.label("With All files access on, imports open typed paths such as /sdcard/DCIM/Camera/VID_0001.mp4 and folders, and exports save exactly where you type (for example /sdcard/Movies/shot.mp4). Without it, use the folder button (system picker) to import; exports go to Documents/Prodot Studio/rendered.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(note)
+	var allow := Kit.text_button("All files access is on" if on else "Allow all files access", "check" if on else "unlock", not on, true)
+	allow.name = "AllowAllFiles"
+	allow.disabled = on
+	allow.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	allow.pressed.connect(func() -> void:
+		if editor != null and editor.has_method("request_storage_access"):
+			editor.call("request_storage_access")
+		else:
+			StorageAccess.request_access()
+	)
+	parent.add_child(allow)
 
 
 # -------------------------------------------------------------------------

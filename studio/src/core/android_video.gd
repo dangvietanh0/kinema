@@ -107,6 +107,24 @@ func publish_media(source_path: String, display_name: String, mime_type: String,
 	return {"ok": false, "published": false, "error": "Unreadable storage bridge result."}
 
 
+## Shared-storage access state from ProdotStorage.storageStatus():
+## {ok, sdk, allFiles, read, write, root}. {} when the bridge is missing.
+func storage_status() -> Dictionary:
+	if not storage_available():
+		return {}
+	var parsed: Variant = JSON.parse_string(str(_storage.storageStatus()))
+	return parsed as Dictionary if parsed is Dictionary else {}
+
+
+## Registers a file written straight into shared storage with the media
+## scanner (Gallery, Files).
+func scan_file(path: String, mime_type: String) -> bool:
+	if not storage_available():
+		return false
+	var done: Variant = _storage.scanFile(path, mime_type)
+	return done is bool and done
+
+
 ## Android 9 and older write shared files directly and need the runtime
 ## WRITE_EXTERNAL_STORAGE grant; MediaStore (Android 10+) never does.
 func needs_legacy_write_permission() -> bool:

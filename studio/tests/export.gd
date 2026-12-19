@@ -510,8 +510,10 @@ func _test_render_output_routing() -> void:
 	_check(storage_java.contains("MediaStore") and storage_java.contains("Prodot Studio/rendered"),
 		"ProdotStorage.java implements MediaStore output under Prodot Studio/rendered")
 	var manifest := FileAccess.get_file_as_string("res://android/app/AndroidManifest.xml")
-	_check(manifest.contains("WRITE_EXTERNAL_STORAGE") and manifest.contains('maxSdkVersion="28"'),
-		"AndroidManifest declares legacy WRITE_EXTERNAL_STORAGE up to API 28")
+	_check(manifest.contains("WRITE_EXTERNAL_STORAGE") and manifest.contains('maxSdkVersion="29"'),
+		"AndroidManifest declares legacy WRITE_EXTERNAL_STORAGE up to API 29 (legacy storage on Android 10)")
+	_check(manifest.contains("MANAGE_EXTERNAL_STORAGE") and manifest.contains('requestLegacyExternalStorage="true"'),
+		"AndroidManifest declares All files access and legacy storage for Android 10")
 	_check(GlbExportScript.ROOT_NAME == "ProdotScene",
 		"GLB export root uses ProdotScene")
 	# Repeated object animation bakes sharp cycle boundary keys without backward interpolation.

@@ -91,6 +91,8 @@ static func import_file(uri: String, project_dir: String) -> Dictionary:
 	# extension.
 	var info := FileSniff.localize(uri, SUPPORTED_EXTENSIONS, "audio")
 	if not bool(info.get("ok", false)):
+		if bool(info.get("needs_access", false)):
+			return info
 		var why := str(info.get("error", ""))
 		if why == "This file could not be read.":
 			return {"ok": false, "error": "Could not read audio file: %s" % uri}

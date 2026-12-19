@@ -15,9 +15,18 @@
         android:glEsVersion="0x00030000"
         android:required="true" />
 
+    <!-- Shared storage. Android 11+ (API 30): "All files access" lets the
+         app read and write ordinary paths such as /sdcard/DCIM/Camera and
+         /storage/emulated/0/Movies directly; it is asked for from
+         Settings > Import > File access, or when an import or export needs
+         it. Android 10 and older use the legacy read/write grants. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -30,7 +39,7 @@
         android:appCategory="productivity"
         android:isGame="false"
         android:hasFragileUserData="true"
-        android:requestLegacyExternalStorage="false"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/GodotAppMainTheme"

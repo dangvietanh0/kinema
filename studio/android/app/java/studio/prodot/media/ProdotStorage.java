@@ -170,6 +170,65 @@ public final class ProdotStorage {
         out.flush();
     }
 
+    /**
+     * Shared-storage access state as JSON: {"sdk", "allFiles" (Android 11+
+     * All files access, or the legacy grants on Android 10 and older),
+     * "read", "write", "root"}. With allFiles the app reads and writes
+     * ordinary paths under /storage/emulated/0 directly.
+     */
+    public static String storageStatus() {
+        JSONObject out = new JSONObject();
+        try {
+            int sdk = Build.VERSION.SDK_INT;
+            Context context = resolveApplicationContext();
+            boolean read = false;
+            boolean write = false;
+            boolean all = false;
+            if (sdk >= Build.VERSION_CODES.R) {
+                all = Environment.isExternalStorageManager();
+                read = all;
+                write = all;
+            } else if (context != null) {
+                read = context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+                write = context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
+                all = read && write;
+            }
+            out.put("ok", true);
+            out.put("sdk", sdk);
+            out.put("allFiles", all);
+            out.put("read", read);
+            out.put("write", write);
+            out.put("root", Environment.getExternalStorageDirectory().getAbsolutePath());
+        } catch (Throwable error) {
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(error.getMessage()));
+            } catch (Exception ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Tells the media scanner about a file written straight into shared
+     * storage, so Gallery and Files list it at once.
+     */
+    public static boolean scanFile(String path, String mimeType) {
+        try {
+            Context context = resolveApplicationContext();
+            if (context == null || path == null || path.isEmpty()) {
+                return false;
+            }
+            String[] mimes = (mimeType == null || mimeType.isEmpty()) ? null : new String[] {mimeType};
+            MediaScannerConnection.scanFile(context, new String[] {path}, mimes, null);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static Context resolveApplicationContext() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");

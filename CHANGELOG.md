@@ -227,6 +227,43 @@ then open **Project menu → Motion tracking (beta)**. Off by default.
   desktop, several times that on a phone, so long clips with many Affine or
   Perspective tracks take a while (Loc is the fastest).
 
+### Typed storage paths and All files access
+
+Importing a video by typing `/sdcard/DCIM/Camera/clip.mp4` or
+`/storage/emulated/0/DCIM/...` failed with "Video file not found", even for a
+file that was there. On Android 11 and later, Godot reads paths in shared
+storage (outside Download and Documents) through MediaStore, and without a
+storage grant MediaStore only returns the app's own files, so the file
+looked missing.
+
+- **All files access** (`MANAGE_EXTERNAL_STORAGE`, legacy READ/WRITE on
+  Android 10 and older). When a typed path needs it, the app explains why
+  and opens the system page; on return it checks again and retries the
+  import. **Settings → Import → File access** shows the state and has the
+  same button.
+- **Paths are normalised** (`src/core/storage_access.gd`): `/sdcard`,
+  `/mnt/sdcard`, `/storage/self/primary` and similar map to
+  `/storage/emulated/0`; quotes, `file://`, double slashes and a trailing
+  slash are removed.
+- **Folders**: typing a folder (`/sdcard/DCIM/Camera`) opens a file browser
+  (`src/ui/components/path_browser.gd`) with folders first and files newest
+  first, size and date, Up, and quick places (Camera, Movies, Pictures,
+  Download, Music). Audio has the same browser.
+- **Browse** button next to the video and audio fields opens the system
+  picker, which needs no permission.
+- Clear errors: a missing file says so and suggests the folder or Browse; a
+  folder path is no longer reported as "not found".
+- **Exports to a typed shared path** (`/sdcard/Movies/shot.mp4`) are written
+  there directly when All files access is on, then added to the gallery with
+  a media scan. Without it they still go through `Prodot Studio/rendered`.
+- Motion tracking: the clip sheet can import an image sequence from a typed
+  or browsed folder.
+- Tests: `tests/storage_access.tscn` (normalising, access rules, imports,
+  listing, browser, sheet, export paths, ask-and-retry flow).
+- Note: Google Play restricts All files access to some app types. It is
+  fine for APKs installed directly; a Play build would need the picker-only
+  path.
+
 ## 0.4.1 (versionCode 20)
 
 Fixes for the four problems found on the phone with 0.4.0. All four were

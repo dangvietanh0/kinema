@@ -9,6 +9,7 @@ extends RefCounted
 const AudioLibrary = preload("res://src/core/audio_library.gd")
 const VideoReference = preload("res://src/core/video_reference.gd")
 const FileSniff = preload("res://src/core/file_sniff.gd")
+const StorageAccess = preload("res://src/core/storage_access.gd")
 const AndroidVideoScript = preload("res://src/core/android_video.gd")
 
 const AUDIO_DEFAULTS := {
@@ -339,6 +340,14 @@ func _pause_all_players() -> void:
 # -------------------------------------------------------------------------
 
 func import_video_reference(uri: String, options: Dictionary = {}) -> Dictionary:
+	# Typed paths (/sdcard/DCIM/Camera/clip.mp4, quoted, file://) are cleaned
+	# first. On Android 11+ a shared-storage path is readable only with All
+	# files access; say so instead of "not found".
+	uri = StorageAccess.normalize(uri)
+	if StorageAccess.is_dir(uri):
+		return {"ok": false, "error": "%s is a folder: choose a video file in it." % uri, "folder": uri}
+	if StorageAccess.needs_access(uri):
+		return {"ok": false, "needs_access": true, "error": StorageAccess.access_error(uri)}
 	var kind := VideoReference.source_kind(uri)
 	var local := {}
 	if kind == "unsupported" or uri.contains("://"):
@@ -347,13 +356,20 @@ func import_video_reference(uri: String, options: Dictionary = {}) -> Dictionary
 		# its bytes and work on a local copy.
 		local = FileSniff.localize(uri, ["mp4", "mov", "ogv"], "video")
 		if not bool(local.get("ok", false)):
+			if bool(local.get("needs_access", false)):
+				return local
 			if str(local.get("error", "")) == "This file could not be read.":
 				return {"ok": false, "error": "Video file not found: %s" % uri}
 			return {"ok": false, "error": "Unsupported video reference format. Use MP4, M4V, MOV or OGV."}
 		kind = "ogv" if str(local["ext"]) == "ogv" else "video"
 	var source := str(local.get("path", uri))
 	if not FileAccess.file_exists(source):
-		return {"ok": false, "error": "Video file not found: %s" % uri}
+		var hint := ""
+		if uri.begins_with("/") and StorageAccess.is_dir(uri.get_base_dir()):
+			hint = " Type the folder path (%s) to list its videos, or use Browse." % uri.get_base_dir()
+		elif uri.begins_with("/"):
+			hint = " Check the folder and name (camera videos are usually in /sdcard/DCIM/Camera), or use Browse."
+		return {"ok": false, "error": "Video file not found: %s.%s" % [uri, hint]}
 	var result: Dictionary
 	if kind == "ogv":
 		result = _import_ogv(source, str(local.get("name", uri.get_file().get_basename())))
@@ -463,6 +479,13 @@ func _import_ogv(uri: String, display_name: String = "") -> Dictionary:
 func import_image_sequence(paths: PackedStringArray, fps: float = 24.0, display_name: String = "") -> Dictionary:
 	if paths.is_empty():
 		return {"ok": false, "error": "Choose the images of the sequence."}
+	var cleaned := PackedStringArray()
+	for raw in paths:
+		var clean := StorageAccess.normalize(raw)
+		if StorageAccess.needs_access(clean):
+			return {"ok": false, "needs_access": true, "error": StorageAccess.access_error(clean)}
+		cleaned.append(clean)
+	paths = cleaned
 	var sorted: Array = Array(paths)
 	sorted.sort_custom(func(a: String, b: String) -> bool:
 		return FileSniff.uri_file_name(a).naturalnocasecmp_to(FileSniff.uri_file_name(b)) < 0)

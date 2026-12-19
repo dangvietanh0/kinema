@@ -126,6 +126,7 @@ document camera is one undo step per gesture.
 ## Storage & Export Output
 
 - **Project storage (`user://`)**: Stored in app-private storage under custom user dir `ProdotStudio` (`user://projects/<id>/project.json`, `models/`, `audio/`, etc.).
+- **Shared storage paths on Android**: Typed paths such as `/sdcard/DCIM/Camera` or `/storage/emulated/0/Movies/clip.mp4` work once **All files access** is allowed (the app asks when needed; also **Settings → Import → File access**). A folder path opens a built-in file browser; the folder button opens the system picker, which needs no permission. Exports to a typed `/sdcard/...` path are written there directly and media-scanned.
 - **Shared render output on Android**: Exported stills, GIFs, MP4s, PNG sequence ZIPs, camera JSONs, and 3D exports publish via `ProdotStorage.java` (`MediaStore` on Android 10+ / public `Documents` + media scan on older versions) into `Prodot Studio/rendered` (`Pictures/`, `Movies/`, or `Documents/` by MIME type), falling back cleanly to `user://renders` on desktop/headless environments.
 
 ---
@@ -173,7 +174,7 @@ studio/
 ├── src/viewport/              3D viewport, camera, gizmos, gestures, capture, sky
 ├── android/icon/              source SVGs (icon, foreground, monochrome, splash)
 ├── android/app/               AndroidManifest, resources overlay, Java media/storage bridge
-├── tests/                     33 headless test suites
+├── tests/                     34 headless test suites
 └── tools/                     fontdata & Android icon rasterizer scripts
 scripts/
 ├── prepare-basalt.sh          generate/verify Basalt global script class cache

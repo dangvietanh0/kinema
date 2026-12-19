@@ -15,6 +15,7 @@ extends RefCounted
 ## `user://import_cache/<name>.<ext>`, so loaders that need a real path with
 ## the right extension (Image, AudioStream*, MediaMetadataRetriever) work.
 
+const StorageAccess = preload("res://src/core/storage_access.gd")
 const CACHE_DIR := "user://import_cache"
 const HEAD_BYTES := 4096
 const COPY_CHUNK := 1 << 20
@@ -194,8 +195,12 @@ static func display_base_name(uri: String, fallback: String) -> String:
 ## it is a local file whose extension already matches; otherwise a copy in
 ## CACHE_DIR (call `release()` when done with it).
 static func localize(uri: String, allowed: Array, fallback_name: String = "import") -> Dictionary:
+	# Typed paths: /sdcard/..., quotes, file:// URLs.
+	uri = StorageAccess.normalize(uri)
 	var head := read_head(uri)
 	if head.is_empty():
+		if StorageAccess.needs_access(uri):
+			return {"ok": false, "needs_access": true, "error": StorageAccess.access_error(uri)}
 		return {"ok": false, "error": "This file could not be read."}
 	var ext := resolve_extension(uri, head, allowed)
 	var name := display_base_name(uri, fallback_name)

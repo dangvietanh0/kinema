@@ -16,6 +16,9 @@ const ClipViewScript = preload("res://src/ui/tracking/clip_view.gd")
 const NumFieldScript = preload("res://src/ui/num_field.gd")
 const RegionTracker = preload("res://src/core/tracking/region_tracker.gd")
 const TrackingSystem = preload("res://src/core/tracking/tracking_system.gd")
+const StorageAccess = preload("res://src/core/storage_access.gd")
+const PathBrowserScript = preload("res://src/ui/components/path_browser.gd")
+const IMAGE_EXTS := ["png", "jpg", "jpeg", "webp"]
 
 const WIDE_MIN := 820.0
 const SIDE_WIDTH := 340.0
@@ -784,6 +787,37 @@ func open_clip_sheet() -> void:
 			editor.call("_open_media_import_sheet")
 	)
 	body.add_child(video)
+	body.add_child(Kit.vsep())
+	body.add_child(Kit.section_label("Image folder"))
+	var folder_row := HBoxContainer.new()
+	folder_row.add_theme_constant_override("separation", 6)
+	body.add_child(folder_row)
+	var folder_field := Kit.line_edit("Folder of frames, e.g. /sdcard/DCIM/shot01")
+	folder_field.name = "FolderPath"
+	folder_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	folder_row.add_child(folder_field)
+	var browser = PathBrowserScript.new()
+	browser.name = "FolderBrowser"
+	browser.setup(IMAGE_EXTS, "Use as image sequence")
+	var open_folder := Kit.text_button("Open", "folder", false, true)
+	open_folder.pressed.connect(func() -> void: browser.open(folder_field.text))
+	folder_field.text_submitted.connect(func(t: String) -> void: browser.open(t))
+	folder_row.add_child(open_folder)
+	browser.folder_chosen.connect(func(_folder: String, files: PackedStringArray) -> void:
+		overlay.close_modal()
+		import_sequence.call_deferred(files)
+	)
+	browser.file_chosen.connect(func(path: String) -> void:
+		# One image picked: use its whole folder.
+		browser.open(path.get_base_dir())
+	)
+	browser.access_requested.connect(func(path: String) -> void:
+		overlay.close_modal()
+		_request_access(func() -> void: open_clip_sheet())
+	)
+	body.add_child(browser)
+	if StorageAccess.is_android():
+		browser.open("")
 	var note := Kit.label("Videos are extracted to frames on Android (proxy settings in Media). Image sequences (PNG, JPG, WebP) work everywhere; frames are sorted by name. Track at the clip's full resolution for the best solve: raise the proxy width in Settings > Media before importing.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(note)
@@ -824,6 +858,9 @@ func import_sequence(paths: PackedStringArray) -> Dictionary:
 			"Copying frames", maxf(2.0, paths.size() * 0.05), func() -> Dictionary: return media.import_image_sequence(paths, fps))
 	else:
 		result = media.import_image_sequence(paths, fps)
+	if bool(result.get("needs_access", false)):
+		_request_access(func() -> void: import_sequence(paths))
+		return result
 	if not bool(result.get("ok", false)):
 		_say(str(result.get("error", "The images could not be imported.")), true)
 		return result
@@ -833,6 +870,13 @@ func import_sequence(paths: PackedStringArray) -> Dictionary:
 		view.reset_view()
 	_say("Image sequence imported (%d frames)." % paths.size(), false)
 	return result
+
+
+func _request_access(retry: Callable) -> void:
+	if editor != null and editor.has_method("request_storage_access"):
+		editor.call("request_storage_access", retry)
+	else:
+		StorageAccess.request_access()
 
 
 # -------------------------------------------------------------------------
