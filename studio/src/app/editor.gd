@@ -27,6 +27,7 @@ const RenderPanelScene = preload("res://src/ui/scenes/render_panel.tscn")
 const MenuPanelScene = preload("res://src/ui/scenes/menu_panel.tscn")
 const TimelineHeaderScene = preload("res://src/ui/scenes/timeline_header.tscn")
 const TimelineScript = preload("res://src/ui/timeline.gd")
+const TrackingWorkspaceScript = preload("res://src/ui/tracking/tracking_workspace.gd")
 const OverlayScript = preload("res://src/ui/overlay.gd")
 const WorkspaceBarScript = preload("res://src/ui/components/workspace_bar.gd")
 const ContextBarScript = preload("res://src/ui/components/context_bar.gd")
@@ -123,6 +124,8 @@ var _floating_layer: Control
 var _menus: Control
 var _rig_float: PanelContainer
 var _render_float: PanelContainer
+## Motion tracking (beta) workspace, created on first open.
+var _tracking_workspace: Control = null
 var _timeline_panel: PanelContainer
 var _timeline_expanded := false
 var _instrumentation: PanelContainer
@@ -976,6 +979,47 @@ func _sync_float_safe_rects() -> void:
 		_rig_float.set_safe_rect(safe)
 	if _render_float != null and _render_float.has_method("set_safe_rect"):
 		_render_float.set_safe_rect(safe)
+
+
+## Motion tracking (beta): the full-screen tracking workspace. It sits
+## above the workbench and below the overlay, so sheets, prompts and toasts
+## still show over it.
+func open_tracking_workspace() -> bool:
+	if doc == null:
+		return false
+	if not Features.motion_tracking_enabled():
+		if _overlay != null:
+			_overlay.toast(Features.MOTION_TRACKING_OFF_MESSAGE, "sparkles", Kit.WARNING)
+		return false
+	_close_menus()
+	if _tracking_workspace == null:
+		_tracking_workspace = TrackingWorkspaceScript.new()
+		add_child(_tracking_workspace)
+		_tracking_workspace.add_to_group("runtime_only")
+		_tracking_workspace.closed.connect(_on_tracking_workspace_closed)
+	if _overlay != null and _overlay.get_parent() == self:
+		move_child(_tracking_workspace, _overlay.get_index())
+	_tracking_workspace.setup(self, doc)
+	_tracking_workspace.open()
+	# The workbench is fully covered: stop drawing the 3D viewport behind it.
+	if _view != null and _view.has_method("set_external_pause"):
+		_view.set_external_pause(true)
+	Diag.note("ui", "tracking workspace opened")
+	return true
+
+
+func _on_tracking_workspace_closed() -> void:
+	if _view != null and _view.has_method("set_external_pause"):
+		_view.set_external_pause(false)
+
+
+func close_tracking_workspace() -> void:
+	if _tracking_workspace != null and _tracking_workspace.is_open():
+		_tracking_workspace.close()
+
+
+func tracking_workspace() -> Control:
+	return _tracking_workspace
 
 
 func open_rig_float() -> void:
@@ -2502,6 +2546,7 @@ func open_loaded(meta: Dictionary, data: Dictionary) -> void:
 	_update_header()
 
 func _adopt_document(document: Node3D) -> void:
+	close_tracking_workspace()
 	if doc != null and is_instance_valid(doc) and doc != document \
 			and doc.rig_adopted.is_connected(_on_rig_adopted):
 		doc.rig_adopted.disconnect(_on_rig_adopted)
@@ -3067,6 +3112,9 @@ func handle_back() -> bool:
 		return true
 	if _has_open_menu():
 		_close_menus()
+		return true
+	if _tracking_workspace != null and _tracking_workspace.is_open():
+		_tracking_workspace.handle_back()
 		return true
 	if _graph_picker_open:
 		_close_workspace_panel()
@@ -5736,6 +5784,8 @@ func _open_project_menu(anchor: Control) -> void:
 	_project_menu.add_action("joystick",
 		"Hide joystick" if (_view != null and _view.joystick_enabled()) else "Show joystick", "move")
 	_project_menu.add_action("media", "Audio & video reference", "film")
+	if Features.motion_tracking_enabled():
+		_project_menu.add_action("tracking", "Motion tracking (beta)", "target")
 	_project_menu.add_separator()
 	_project_menu.add_action("settings", "Project settings", "sliders-horizontal")
 	_project_menu.add_action("import", "Import 3D model", "upload")
@@ -5776,6 +5826,8 @@ func _on_project_menu_row(id: String) -> void:
 			set_joystick_enabled(not (_view != null and _view.joystick_enabled()))
 		"media":
 			_open_settings("media")
+		"tracking":
+			open_tracking_workspace()
 		"settings":
 			_open_settings()
 		"import":
@@ -6211,6 +6263,9 @@ func _on_view_joystick_toggled(enabled: bool) -> void:
 
 func _on_settings_pref_changed(key: String) -> void:
 	match key:
+		Features.PREF_MOTION_TRACKING:
+			if not Features.motion_tracking_enabled():
+				close_tracking_workspace()
 		"editor.autosave_seconds":
 			var seconds := _autosave_seconds()
 			if _autosave != null:

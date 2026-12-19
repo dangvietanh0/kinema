@@ -86,6 +86,8 @@ const DEFAULTS := {
 	"media.proxy_fps": 12,
 	"media.proxy_max_width": 1280,
 	"rig.show_overlay": true,
+	## Beta features (Settings > Beta features). Off until switched on.
+	"beta.motion_tracking": false,
 	## Customized defaults for the editable curve families, keyed by base
 	## family. Empty means the factory parameters win.
 	"curve_presets.bounce": {},

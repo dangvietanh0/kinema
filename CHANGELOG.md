@@ -143,6 +143,90 @@ Exports use the highest bokeh quality. The orbit preview never blurs.
   stream now follows the GIF decoder's order, and a reference decoder in the
   tests checks it.
 
+### Undo froze the app on projects with large models
+
+- Undo and redo rebuild the scene from a snapshot. Each rebuild parsed every
+  imported model file again, built its LODs again and decoded all of its
+  textures again. With an 81 MB GLB that took 1.4 s on a desktop and much
+  longer on a phone, long enough for Android to kill the app.
+- The first build of each model now keeps a clean copy of the parsed model.
+  Later rebuilds copy it, sharing its meshes and textures. The material
+  library also keeps its decoded textures across a rebuild. Undo and redo with
+  that model now take about 4 ms.
+- A model or texture file that changes on disk is read again (checked by
+  modified time and size). Opening another project or starting a new one
+  clears both caches.
+- The "Not a PNG file" errors in the log during model loading are harmless.
+  Some GLB files label their JPEG textures as PNG. Godot tries PNG first,
+  then loads the texture as JPEG.
+
+### Motion tracking (beta)
+
+Camera tracking from a clip, following Blender's Movie Clip Editor. It is a
+beta feature: turn it on in **Settings → Beta features → Motion tracking**,
+then open **Project menu → Motion tracking (beta)**. Off by default.
+
+- **Clip**: an imported video reference (MP4/MOV, extracted to frames on
+  Android) or an image sequence (PNG, JPG, WebP, sorted by name; new
+  `MediaSystem.import_image_sequence`). Choose the clip in the workspace.
+- **Markers**: tap in Add mode to place one, drag a marker to move and key
+  it, or Detect features (Harris corners with threshold, minimum distance,
+  margin and count). Select, multi-select, delete, clear path before/after/
+  all, enable/disable at a frame, join, rename, hide and lock.
+- **Tracking** backward/forward, one frame or the whole sequence, off the
+  main thread with progress and Cancel, one undo step. Per-track settings as
+  in Blender: pattern and search size, motion model (Loc, LocScale, LocRot,
+  LocRotScale, Affine, Perspective), keyframe or previous-frame match,
+  prepass, normalize, minimum correlation, margin, frames limit and weight.
+- **Tracker** (`region_tracker.gd`): image pyramids, a coarse brute-force
+  prepass, then Levenberg–Marquardt on normalised cross-correlation for the
+  chosen motion model. Beyond Blender, to keep tracks right rather than long:
+  - two starting hypotheses (the motion prediction and the prepass match),
+    the better one wins;
+  - translation-only coarse levels and a shape check: a pattern that flips,
+    folds, collapses or changes area by more than 1.6× in one frame is
+    rejected instead of followed;
+  - **Validate** (on by default): every new marker is tracked back to the
+    previous frame and must land where it came from (0.5 px plus a share of
+    the frame diagonal: 1.6 px at 1080p), and each textured
+    quarter of the pattern must still match. A marker that slid onto an
+    occluding edge or jumped to a look-alike stops there instead of feeding
+    a wrong path to the solver;
+  - **Adaptive keyframe** (opt-in): in Keyframe mode, a pattern that changes
+    slowly (zoom, turn, light) is re-keyed instead of stopping.
+- **Camera solve** (`camera_solver.gd`): focal length, sensor, optical
+  centre, pixel aspect and K1–K3 radial distortion; automatic or manual
+  keyframes; tripod mode; refine focal length, optical centre and K1–K3.
+  - Initialisation from the essential matrix and from homography
+    decomposition, so mostly planar scenes (a floor and a wall) start right.
+  - Up to three keyframe pairs are tried; the best solve is kept.
+  - Resection and triangulation add the remaining frames and tracks, and a
+    sparse bundle adjustment with a robust Cauchy loss refines everything.
+  - Outlying markers are left out and tracks that disagree with the solve
+    on more than half their frames are dropped; the solve log says how many.
+  - The result shows the average error, solved frames, keyframes and the
+    tracks with the highest error. Bundles are reprojected in the clip view
+    (green within 3 px, red beyond).
+- **Clean up**: select or delete tracks shorter than N frames or above an
+  error, or delete only their short segments.
+- **Orientation**: set floor or wall (3+ tracks), origin, X or Y axis, and
+  scale from two tracks a known distance apart.
+- **Set up tracking scene**: a Tracked Camera with one key per solved frame
+  and the solved field of view, the bundles as empties in a Tracking group,
+  scene frame rate and length matched to the clip, and the clip shown as the
+  viewport reference.
+- All tracking data is saved in the project and covered by undo.
+- Tests: `tests/tracking.tscn` (math, every motion model, failure cases,
+  detector, solver with known and refined intrinsics, tripod, planar scenes,
+  sliding tracks, adaptive and validated tracking, and a full pipeline on a
+  rendered 3D shot that recovers the scene shape to within 10 cm and the
+  floor to within 5 cm) and `tests/tracking_ui.tscn` (setting, menu entry,
+  workspace, import, add/drag/detect, track, undo, solve, tabs, layouts).
+- Limits: no 2D stabilisation, plane track or object tracking yet. Tracking
+  runs in GDScript on the CPU: about 12 ms per affine marker per frame on a
+  desktop, several times that on a phone, so long clips with many Affine or
+  Perspective tracks take a while (Loc is the fastest).
+
 ## 0.4.1 (versionCode 20)
 
 Fixes for the four problems found on the phone with 0.4.0. All four were

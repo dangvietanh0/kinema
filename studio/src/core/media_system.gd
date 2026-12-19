@@ -456,6 +456,81 @@ func _import_ogv(uri: String, display_name: String = "") -> Dictionary:
 	return {"ok": true, "ref": ref.duplicate(true), "error": "", "note": "OGV plays through VideoStreamPlayer; it has no frame proxy."}
 
 
+## Image-sequence clip, for motion tracking or rotoscoping: the images are
+## copied into a frame-proxy directory in natural name order, so frame N of
+## the clip is the Nth file. Frames larger than 2048 px are scaled to 1920 px
+## wide (and stored as JPEG); every frame takes the first frame's size.
+func import_image_sequence(paths: PackedStringArray, fps: float = 24.0, display_name: String = "") -> Dictionary:
+	if paths.is_empty():
+		return {"ok": false, "error": "Choose the images of the sequence."}
+	var sorted: Array = Array(paths)
+	sorted.sort_custom(func(a: String, b: String) -> bool:
+		return FileSniff.uri_file_name(a).naturalnocasecmp_to(FileSniff.uri_file_name(b)) < 0)
+	var id := "vid_%d" % _next_video
+	_next_video += 1
+	var rel_dir := "video_refs".path_join(id)
+	var out_dir := _root().path_join(rel_dir)
+	var frames_dir := out_dir.path_join("frames")
+	DirAccess.make_dir_recursive_absolute(frames_dir)
+	var names: Array = []
+	var width := 0
+	var height := 0
+	for i in range(sorted.size()):
+		var uri := str(sorted[i])
+		var local := FileSniff.localize(uri, ["png", "jpg", "webp"], "frame")
+		if not bool(local.get("ok", false)):
+			VideoReference._remove_tree(out_dir)
+			return {"ok": false, "error": "%s: %s" % [FileSniff.uri_file_name(uri), str(local.get("error", "unreadable"))]}
+		var source := str(local["path"])
+		var ext := str(local["ext"])
+		var image := Image.new()
+		var err := image.load(source)
+		if err != OK or image.is_empty():
+			FileSniff.release(local)
+			VideoReference._remove_tree(out_dir)
+			return {"ok": false, "error": "%s could not be decoded." % FileSniff.uri_file_name(uri)}
+		var name := "%05d.%s" % [i, ext]
+		var rewrite := false
+		if i == 0:
+			width = image.get_width()
+			height = image.get_height()
+			if width > 2048:
+				height = int(round(height * 1920.0 / width))
+				width = 1920
+				rewrite = true
+		elif image.get_width() != width or image.get_height() != height:
+			rewrite = true
+		if image.get_width() != width or image.get_height() != height:
+			image.resize(width, height, Image.INTERPOLATE_LANCZOS)
+		if rewrite:
+			name = "%05d.jpg" % i
+			err = image.save_jpg(frames_dir.path_join(name), 0.92)
+		else:
+			err = OK if FileSniff.copy_file(source, frames_dir.path_join(name)) else ERR_CANT_CREATE
+		FileSniff.release(local)
+		if err != OK:
+			VideoReference._remove_tree(out_dir)
+			return {"ok": false, "error": "The sequence could not be copied into the project."}
+		names.append(name)
+	var manifest := {"frames": names, "fps": maxf(1.0, fps), "width": width, "height": height, "source": "sequence"}
+	var file := FileAccess.open(out_dir.path_join(VideoReference.MANIFEST_NAME), FileAccess.WRITE)
+	if file == null:
+		VideoReference._remove_tree(out_dir)
+		return {"ok": false, "error": "The sequence manifest could not be written."}
+	file.store_string(JSON.stringify(manifest))
+	file.close()
+	if display_name == "":
+		display_name = FileSniff.uri_file_name(str(sorted[0])).get_basename().rstrip("0123456789_-. ")
+		if display_name == "":
+			display_name = "Image sequence"
+	var ref := VideoReference.default_ref(id, display_name, rel_dir, maxf(1.0, fps), names.size() / maxf(1.0, fps), width, height)
+	ref["kind"] = "sequence"
+	_video_refs.append(ref)
+	_drop_video_caches(id)
+	_emit_changed()
+	return {"ok": true, "ref": ref.duplicate(true), "error": ""}
+
+
 func video_references() -> Array:
 	return _video_refs.duplicate(true)
 

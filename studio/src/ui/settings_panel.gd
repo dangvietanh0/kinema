@@ -14,8 +14,9 @@ signal orientation_requested(value: String)
 signal risk_change_requested(enabled: bool)
 signal open_import_requested
 
-const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "diagnostics", "about"]
+const CATEGORIES := ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "beta", "diagnostics", "about"]
 const RenderExport = preload("res://src/core/render_export.gd")
+const Features = preload("res://src/core/features.gd")
 const LABELS := {
 	"general": "General",
 	"editor": "Editor",
@@ -26,6 +27,7 @@ const LABELS := {
 	"import": "Import",
 	"media": "Media",
 	"rig": "Rig",
+	"beta": "Beta features",
 	"diagnostics": "Diagnostics",
 	"about": "About",
 }
@@ -39,6 +41,7 @@ const ICONS := {
 	"import": "upload",
 	"media": "video",
 	"rig": "bone",
+	"beta": "sparkles",
 	"diagnostics": "scan",
 	"about": "info",
 }
@@ -331,6 +334,7 @@ func _build_category(parent: Control, category: String) -> void:
 		"import": _import(parent)
 		"media": _media(parent)
 		"rig": _rig(parent)
+		"beta": _beta(parent)
 		"diagnostics": _diagnostics(parent)
 		"about": _about(parent)
 
@@ -346,6 +350,7 @@ func _subtitle_for(category: String) -> String:
 		"import": return "glTF, GLB, FBX (ufbx), Godot Scene (.tscn) and OBJ."
 		"media": return "Video reference proxies. MP4 needs the Android encoder."
 		"rig": return "Skeleton overlay, bone handles and rig display."
+		"beta": return "Early features that work but are still being refined."
 		"diagnostics": return "Crash-safe logs, session history and shareable reports."
 		"about": return "Build information and open-source licenses."
 	return ""
@@ -1245,6 +1250,20 @@ func _rig(parent: Control) -> void:
 		set_option("rig.show_overlay", value)
 	)
 	var note := Kit.label("The rig tab always stays available. With no rig in the project it shows an empty state instead of placeholder bones.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(note)
+
+
+# -------------------------------------------------------------------------
+# Beta features
+# -------------------------------------------------------------------------
+
+func _beta(parent: Control) -> void:
+	parent.add_child(Kit.section_label("Motion tracking"))
+	_toggle_row(parent, "Motion tracking", "Camera tracking from a clip, as in Blender's Movie Clip Editor", Features.motion_tracking_enabled(), func(value: bool) -> void:
+		set_option(Features.PREF_MOTION_TRACKING, value)
+	)
+	var note := Kit.label("Opens from Project menu > Motion tracking. Place or detect markers, track them through a video reference or image sequence, solve the camera (with lens refinement, tripod mode and automatic keyframes), orient the scene and create a tracked camera. Tracking runs on the CPU: long clips with many affine or perspective tracks take a while on a phone. Tracking data is saved in the project even when this is off.", Kit.TYPE_CAPTION, Kit.TEXT_DIM)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(note)
 

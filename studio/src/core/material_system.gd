@@ -22,6 +22,11 @@ var _next_material_id := 1
 var _resources: Dictionary = {}
 var _shader_resources: Dictionary = {}
 var _textures: Dictionary = {}
+## Per texture path: the file's modified time and size when it was decoded,
+## and the project it came from, so a reload of the same project (undo, redo)
+## reuses the decoded image while a changed or foreign file is read again.
+var _texture_stamps: Dictionary = {}
+var _texture_dir := ""
 var _missing_textures: Array[String] = []
 var _missing_set: Dictionary = {}
 
@@ -34,7 +39,10 @@ func reset() -> void:
 	last_error = ""
 	_materials.clear()
 	_next_material_id = 1
-	clear_texture_cache()
+	# Decoded textures stay: every rebuild (undo, redo) resets first, and
+	# _load_texture re-reads any file that changed or belongs elsewhere.
+	# Opening another project calls clear_texture_cache() itself.
+	_clear_material_cache(false)
 
 
 # -------------------------------------------------------------------------
@@ -51,7 +59,10 @@ func to_data() -> Dictionary:
 func load_data(raw: Dictionary) -> void:
 	_materials.clear()
 	_next_material_id = 1
-	clear_texture_cache()
+	# Undo and redo reload the whole library: rebuilding a material is cheap,
+	# decoding its textures again is not (a large model's 4K maps took most
+	# of an undo), so decoded textures survive and are checked on use.
+	_clear_material_cache(false)
 	if raw == null:
 		return
 	var records: Variant = raw.get("materials", [])
@@ -391,11 +402,25 @@ func missing_textures() -> Array[String]:
 
 
 func clear_texture_cache() -> void:
-	_textures.clear()
+	_clear_material_cache(true)
+
+
+func _clear_material_cache(textures: bool) -> void:
+	if textures:
+		_textures.clear()
+		_texture_stamps.clear()
 	_resources.clear()
 	_shader_resources.clear()
 	_missing_textures.clear()
 	_missing_set.clear()
+
+
+func cached_texture_count() -> int:
+	return _textures.size()
+
+
+func _texture_stamp(absolute: String) -> Array:
+	return [int(FileAccess.get_modified_time(absolute)), int(FileAccess.get_size(absolute))]
 
 
 func viewport_material_for(material_id: String) -> Material:
@@ -563,12 +588,19 @@ func build_material(record: Dictionary) -> BaseMaterial3D:
 func _load_texture(rel_path: String, normal_map: bool = false) -> Texture2D:
 	if rel_path == "":
 		return null
-	if _textures.has(rel_path) and is_instance_valid(_textures[rel_path]):
-		return _textures[rel_path]
 	if _document == null or str(_document.project_dir) == "":
 		_track_missing(rel_path)
 		return null
+	if _texture_dir != str(_document.project_dir):
+		_texture_dir = str(_document.project_dir)
+		_textures.clear()
+		_texture_stamps.clear()
 	var absolute := str(_document.project_dir).path_join(rel_path)
+	if _textures.has(rel_path) and is_instance_valid(_textures[rel_path]):
+		if _texture_stamps.get(rel_path, []) == _texture_stamp(absolute):
+			return _textures[rel_path]
+		_textures.erase(rel_path)
+		_texture_stamps.erase(rel_path)
 	var bytes := FileAccess.get_file_as_bytes(absolute)
 	if bytes.is_empty():
 		_track_missing(rel_path)
@@ -597,6 +629,7 @@ func _load_texture(rel_path: String, normal_map: bool = false) -> Texture2D:
 		image.generate_mipmaps()
 	var texture := ImageTexture.create_from_image(image)
 	_textures[rel_path] = texture
+	_texture_stamps[rel_path] = _texture_stamp(absolute)
 	return texture
 
 

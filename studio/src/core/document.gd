@@ -34,6 +34,7 @@ signal graph_library_changed
 signal part_selection_changed(object_id: String, part_path: String)
 ## Emitted when the document's sky HDRI or atmosphere parameters change.
 signal sky_changed
+signal tracking_changed
 
 const CHANNELS := ["position", "rotation", "scale"]
 const CHANNEL_LABELS := {
@@ -58,6 +59,7 @@ const ClothSystemScript = preload("res://src/core/cloth_system.gd")
 const EditableMeshScript = preload("res://src/core/editable_mesh.gd")
 const CameraDofScript = preload("res://src/core/camera_dof.gd")
 const VideoCompositorScript = preload("res://src/core/video_compositor.gd")
+const TrackingSystemScript = preload("res://src/core/tracking/tracking_system.gd")
 const TRACK_TYPES := {
 	"position": Animation.TYPE_POSITION_3D,
 	"rotation": Animation.TYPE_ROTATION_3D,
@@ -118,6 +120,7 @@ var physics_system
 var particle_system
 var cloth_system
 var compositor
+var tracking_system
 
 var _dirty := false
 var _edit_snapshot: Dictionary = {}
@@ -153,6 +156,8 @@ func _init() -> void:
 	cloth_system = ClothSystemScript.new()
 	cloth_system.setup(self)
 	compositor = VideoCompositorScript.new()
+	tracking_system = TrackingSystemScript.new()
+	tracking_system.setup(self)
 	imported_scene_ready.connect(animation_system.on_imported_scene)
 	imported_scene_ready.connect(rig_system.adopt_imported_skeleton)
 	imported_scene_ready.connect(_on_imported_scene_materials)
@@ -257,6 +262,9 @@ func new_project(p_title: String = "Untitled", template: String = "blank") -> vo
 	selected_ids.clear()
 	selected_part_object_id = ""
 	selected_part_path = ""
+	clear_model_templates()
+	if material_system != null:
+		material_system.clear_texture_cache()
 	_clear_runtime()
 	_ensure_player()
 	_create_animation()
@@ -289,6 +297,10 @@ func load_project(data: Dictionary, p_project_dir: String = "") -> bool:
 	if version > FORMAT_VERSION:
 		last_load_error = NEWER_FORMAT_ERROR
 		return false
+	if project_dir != p_project_dir:
+		clear_model_templates()
+		if material_system != null:
+			material_system.clear_texture_cache()
 	project_dir = p_project_dir
 	_loading = true
 	_clear_runtime()
@@ -372,6 +384,7 @@ func to_data() -> Dictionary:
 		"physics_world": physics_data.get("physics_world", {}),
 		"physics_joints": physics_data.get("physics_joints", []),
 		"compositor": compositor_data,
+		"tracking": tracking_system.to_data() if tracking_system != null else {},
 	}
 	if anim_data.has("active_clip"):
 		data["active_clip"] = anim_data["active_clip"]
@@ -454,6 +467,9 @@ func _apply_data(data: Dictionary) -> void:
 		physics_system.load_data(data)
 	if compositor != null:
 		compositor.load_data(data.get("compositor", {}))
+	if tracking_system != null:
+		var tracking_data: Variant = data.get("tracking", {})
+		tracking_system.load_data(tracking_data if tracking_data is Dictionary else {})
 	var active: Animation = animation_system.active_animation()
 	if active != null:
 		animation = active
@@ -807,6 +823,8 @@ func _clear_runtime() -> void:
 		cloth_system.reset()
 	if compositor != null:
 		compositor.reset()
+	if tracking_system != null:
+		tracking_system.reset()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -928,7 +946,7 @@ func _build_editable_mesh_visual(node: Node3D, obj: Dictionary) -> void:
 func _build_camera_visual(node: Node3D, obj: Dictionary) -> void:
 	var camera := Camera3D.new()
 	camera.name = "Camera"
-	camera.fov = clampf(float(obj.get("camera_fov", 45.0)), 12.0, 100.0)
+	camera.fov = clampf(float(obj.get("camera_fov", 45.0)), 1.0, 170.0)
 	camera.near = 0.05
 	camera.far = 500.0
 	node.add_child(camera)
@@ -1164,7 +1182,7 @@ func _preparse_imports() -> void:
 		if str(obj.get("kind", "")) != "import":
 			continue
 		var rel := str(obj.get("model", ""))
-		if rel != "":
+		if rel != "" and _model_template(project_dir.path_join(rel)) == null:
 			paths.append(project_dir.path_join(rel))
 	if paths.size() >= 2:
 		Store.preparse_models(paths)
@@ -1174,6 +1192,16 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 	var rel := str(obj.get("model", ""))
 	var path := project_dir.path_join(rel) if rel != "" else ""
 	var generated: Node = null
+	# Undo, redo and every other rebuild reuse the pristine copy kept from
+	# the first build: re-reading a large model (textures, LODs) on each undo
+	# froze the app for seconds on a phone.
+	var template := _model_template(path)
+	if template != null:
+		generated = template.duplicate()
+		_sanitize_imported_cameras(generated)
+		generated.name = "Model"
+		node.add_child(generated)
+		return
 	# The import (or the parallel pre-parse) already parsed this file once;
 	# claim that scene instead of parsing it again.
 	if path != "" and is_instance_valid(Store):
@@ -1207,9 +1235,63 @@ func _build_import_visual(node: Node3D, obj: Dictionary) -> void:
 		return
 	if not claimed and not (path.get_extension().to_lower() in ["tscn", "scn"]):
 		Store.add_mesh_lods(generated)
+	_store_model_template(path, generated)
 	_sanitize_imported_cameras(generated)
 	generated.name = "Model"
 	node.add_child(generated)
+
+
+## Pristine parsed models, one per file, kept outside the tree for the whole
+## session of a project. A duplicate shares the meshes, skins and textures
+## (nothing edits those in place: materials, part transforms and poses are
+## all set on the duplicated nodes), so a rebuild costs a node copy instead
+## of a parse. A file changed on disk (same name re-imported) is re-parsed.
+var _model_templates: Dictionary = {}
+
+
+func _model_template(path: String) -> Node:
+	if path == "" or not _model_templates.has(path):
+		return null
+	var entry: Dictionary = _model_templates[path]
+	var node: Node = entry.get("node")
+	if node == null or not is_instance_valid(node) \
+			or int(entry.get("mtime", -1)) != int(FileAccess.get_modified_time(path)):
+		_drop_model_template(path)
+		return null
+	return node
+
+
+func _store_model_template(path: String, generated: Node) -> void:
+	if path == "" or generated == null:
+		return
+	_drop_model_template(path)
+	_model_templates[path] = {
+		"node": generated.duplicate(),
+		"mtime": int(FileAccess.get_modified_time(path)),
+	}
+
+
+func _drop_model_template(path: String) -> void:
+	if not _model_templates.has(path):
+		return
+	var node: Node = (_model_templates[path] as Dictionary).get("node")
+	_model_templates.erase(path)
+	if node != null and is_instance_valid(node):
+		node.free()
+
+
+func clear_model_templates() -> void:
+	for path in _model_templates.keys():
+		_drop_model_template(str(path))
+
+
+func has_model_template(path: String) -> bool:
+	return _model_template(path) != null
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		clear_model_templates()
 
 
 func _load_fbx_scene(path: String) -> Node:
@@ -1520,7 +1602,7 @@ func _apply_visual_properties(node: Node3D, obj: Dictionary) -> void:
 	elif kind == "camera":
 		var camera := node.get_node_or_null("Camera") as Camera3D
 		if camera != null:
-			camera.fov = clampf(float(obj.get("camera_fov", 45.0)), 12.0, 100.0)
+			camera.fov = clampf(float(obj.get("camera_fov", 45.0)), 1.0, 170.0)
 	if kind == "light":
 		_sync_sun_sky_mode()
 	if rig_system != null:
@@ -4417,6 +4499,101 @@ func _apply_snapshot(data: Dictionary) -> void:
 	selection_changed.emit(selected_id)
 	seek(current_time, true)
 	playback_changed.emit(current_time, false)
+	tracking_changed.emit()
+
+
+## Motion tracking (beta): builds or refreshes the tracked camera and its
+## bundle empties in one undo step. `spec` comes from
+## TrackingSystem.setup_scene(): {camera_id, group_id, fov, keys [[time,
+## Vector3, Quaternion]], bundles [[name, Vector3]], fps, duration, clip_id}.
+func build_tracking_scene(spec: Dictionary) -> Dictionary:
+	begin_edit("Set up tracking scene")
+	var clip_fps := maxf(1.0, float(spec.get("fps", fps)))
+	fps = clampi(int(round(clip_fps)), 1, 120)
+	duration = clampf(float(spec.get("duration", duration)), 0.25, 3600.0)
+	if animation != null:
+		animation.length = duration
+		_remove_keys_outside_duration()
+	var keys: Array = spec.get("keys", [])
+	var cam_id := str(spec.get("camera_id", ""))
+	var cam_obj := get_object(cam_id) if cam_id != "" else {}
+	if cam_obj.is_empty() or str(cam_obj.get("kind", "")) != "camera":
+		cam_obj = _add_camera_data(_unique_name("Tracked Camera"), Vector3.ZERO, Vector3.ZERO, false)
+		cam_id = str(cam_obj["id"])
+	cam_obj["camera_fov"] = clampf(float(spec.get("fov", 45.0)), 1.0, 170.0)
+	var cam_node: Node3D = nodes.get(cam_id)
+	if cam_node != null:
+		var cam := cam_node.get_node_or_null("Camera") as Camera3D
+		if cam == null:
+			for child in cam_node.find_children("*", "Camera3D", true, false):
+				cam = child
+				break
+		if cam != null:
+			cam.fov = float(cam_obj["camera_fov"])
+	# Replace the camera's transform keys with one key per solved frame.
+	if animation != null:
+		for channel in ["position", "rotation"]:
+			var existing := get_track(cam_id, channel)
+			if existing >= 0:
+				animation.remove_track(existing)
+		if not keys.is_empty():
+			var pos_track := _ensure_track(cam_id, "position")
+			var rot_track := _ensure_track(cam_id, "rotation")
+			animation.track_set_interpolation_type(pos_track, Animation.INTERPOLATION_LINEAR)
+			animation.track_set_interpolation_type(rot_track, Animation.INTERPOLATION_LINEAR)
+			var previous := Quaternion.IDENTITY
+			for i in range(keys.size()):
+				var key: Array = keys[i]
+				var time := clampf(float(key[0]), 0.0, duration)
+				var q: Quaternion = (key[2] as Quaternion).normalized()
+				# Keep consecutive quaternions in one hemisphere.
+				if i > 0 and previous.dot(q) < 0.0:
+					q = -q
+				previous = q
+				animation.position_track_insert_key(pos_track, time, key[1] as Vector3)
+				animation.rotation_track_insert_key(rot_track, time, q)
+	if not keys.is_empty():
+		var first: Array = keys[0]
+		cam_obj["position"] = first[1]
+		cam_obj["rotation"] = (first[2] as Quaternion).normalized()
+		_apply_pose_to_node(cam_id, first[1], cam_obj["rotation"], Vector3.ONE)
+	# Bundles as empties under one group.
+	var group_id := str(spec.get("group_id", ""))
+	var bundles: Array = spec.get("bundles", [])
+	var group_obj := get_object(group_id) if group_id != "" else {}
+	if not group_obj.is_empty():
+		for child in child_ids(group_id):
+			_delete_object_raw(child)
+	if bundles.is_empty():
+		if not group_obj.is_empty():
+			_delete_object_raw(group_id)
+		group_id = ""
+	else:
+		if group_obj.is_empty() or str(group_obj.get("kind", "")) != "group":
+			group_obj = _new_object_data("group", "Tracking", Vector3.ZERO)
+			objects.append(group_obj)
+			_spawn_object(group_obj)
+			group_id = str(group_obj["id"])
+		for item in bundles:
+			var entry: Array = item
+			var empty := _new_object_data("empty", str(entry[0]), entry[1] as Vector3)
+			empty["parent_id"] = group_id
+			empty["scale"] = Vector3(0.15, 0.15, 0.15)
+			objects.append(empty)
+			_spawn_object(empty)
+		_apply_object_hierarchy()
+	var clip := str(spec.get("clip_id", ""))
+	if clip != "" and media_system != null:
+		media_system.update_video_reference(clip, {"start": 0.0, "visible": true})
+	end_edit()
+	_dirty = true
+	dirty_changed.emit(true)
+	scene_changed.emit()
+	keyframes_changed.emit(cam_id)
+	seek(current_time, true)
+	playback_changed.emit(current_time, is_playing)
+	return {"ok": true, "camera_id": cam_id, "group_id": group_id, "keys": keys.size(), "bundles": bundles.size()}
+
 
 func mark_saved() -> void:
 	_dirty = false

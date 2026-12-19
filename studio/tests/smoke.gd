@@ -2412,7 +2412,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(editor._overlay.has_modal(), "settings opens")
-	_check(editor._settings_panel.categories() == ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "diagnostics", "about"], "settings categories are complete")
+	_check(editor._settings_panel.categories() == ["general", "editor", "display", "graphics", "performance", "render", "import", "media", "rig", "beta", "diagnostics", "about"], "settings categories are complete")
 	var graphics_labels: Array[String] = []
 	for label in _labels_under(editor._overlay):
 		graphics_labels.append(label.text)

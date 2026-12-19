@@ -8,4 +8,14 @@ extends RefCounted
 ## posed (Pose, IK, poses, bone keys) as before.
 static var rig_authoring := false
 
+## Beta features are switched on per device in Settings > Beta features.
+## `beta.motion_tracking`: the motion tracking workspace (Project menu >
+## Motion tracking). Off by default; project tracking data is kept either way.
+const PREF_MOTION_TRACKING := "beta.motion_tracking"
+const MOTION_TRACKING_OFF_MESSAGE := "Motion tracking is a beta feature. Turn it on in Settings > Beta features."
+
+
+static func motion_tracking_enabled() -> bool:
+	return bool(Prefs.get_value(PREF_MOTION_TRACKING, false))
+
 const RIG_LOCK_MESSAGE := "Rig building is locked in this build. Imported skeletons can still be posed and keyed."

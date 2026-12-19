@@ -413,6 +413,28 @@ func _test_construction() -> void:
 	var replaced: BaseMaterial3D = ms.resource_for(pbr_id)
 	_check(replaced != cache_after, "a texture replacement rebuilds that material")
 
+	# Undo and redo reset and reload the library: the decoded image survives,
+	# the material is rebuilt around it.
+	var tex_before: Texture2D = ms.resource_for(pbr_id).albedo_texture
+	var library: Dictionary = ms.to_data()
+	ms.reset()
+	ms.load_data(library)
+	var reloaded: BaseMaterial3D = ms.resource_for(pbr_id)
+	_check(reloaded != replaced, "a reload rebuilds the material resource")
+	_check(tex_before != null and reloaded.albedo_texture == tex_before,
+		"a reload of the same project reuses the decoded texture")
+	# A file rewritten on disk is decoded again (size differs in the same second).
+	var bigger := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	bigger.fill(Color(0.1, 0.9, 0.1, 1.0))
+	bigger.save_png(_project_dir.path_join("textures/test/emission.png"))
+	ms.reset()
+	ms.load_data(library)
+	var rewritten: Texture2D = ms.resource_for(pbr_id).albedo_texture
+	_check(rewritten != null and rewritten != tex_before and rewritten.get_width() == 8,
+		"a texture file changed on disk is read again")
+	ms.clear_texture_cache()
+	_check(ms.cached_texture_count() == 0, "clear_texture_cache drops decoded textures")
+
 	doc.queue_free()
 
 

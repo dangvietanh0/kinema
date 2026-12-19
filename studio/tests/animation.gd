@@ -29,6 +29,15 @@ func _check(condition: bool, message: String) -> void:
 		printerr("ANIMATION FAIL: " + message)
 
 
+func _first_mesh(root: Node) -> Mesh:
+	if root == null:
+		return null
+	for found in root.find_children("*", "MeshInstance3D", true, false):
+		if (found as MeshInstance3D).mesh != null:
+			return (found as MeshInstance3D).mesh
+	return null
+
+
 func _approx(a: float, b: float, epsilon: float = EPS) -> bool:
 	return absf(a - b) <= epsilon
 
@@ -621,10 +630,19 @@ func _test_import() -> void:
 		_check(bool(doc.is_playing), "the first imported clip auto-plays")
 
 		# Undo/redo and load must not fire the import-only signal.
+		var model_path: String = doc.project_dir.path_join(str(imported.get("rel_path", "")))
+		_check(doc.has_model_template(model_path), "the first build keeps a pristine template of the model")
+		var mesh_before := _first_mesh(doc.nodes.get(object_id))
 		doc.undo()
 		_check(_import_signal_count == 1, "undo does not re-fire imported_scene_ready")
+		var undo_start := Time.get_ticks_usec()
 		doc.redo()
+		var redo_usec := Time.get_ticks_usec() - undo_start
 		_check(_import_signal_count == 1, "redo does not re-fire imported_scene_ready")
+		var mesh_after := _first_mesh(doc.nodes.get(object_id))
+		_check(mesh_before != null and mesh_after == mesh_before, "redo reuses the cached model instead of parsing the file again")
+		_check(doc.nodes.has(object_id) and doc.nodes[object_id].get_node_or_null("Model") != null, "the rebuilt object has its Model child")
+		print("redo with imported model: %d us" % redo_usec)
 		var saved: Dictionary = doc.to_data()
 		var saved_dir: String = doc.project_dir
 		doc.load_project(saved, saved_dir)

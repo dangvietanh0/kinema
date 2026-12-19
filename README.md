@@ -21,6 +21,7 @@ The 3D viewport stays front and center while workspaces, tools, and drawers adap
 - **Skeletal rigging** — skeleton creation, skinning, two-bone IK, and pose library (`rig_system.gd`, `skinning.gd`, `ik_solver.gd`, `pose_library.gd`). Rig *building* is locked in 0.4.2 (`src/core/features.gd`); skeletons from imported models can still be posed and keyed.
 - **Physics, particles & cloth** — 3D physics (`physics_system.gd`), deterministic particles (`particle_system.gd`), and Verlet cloth simulation (`cloth_system.gd`).
 - **Material editor & compositor** — PBR / procedural node-graph & shader materials (`material_system.gd`, `material_exchange.gd`) and multi-layer compositing (`video_compositor.gd`).
+- **Motion tracking (beta)** — Blender-style camera tracking from a video reference or image sequence: markers, detection, six motion models, validated tracking, camera solve with lens refinement, tripod mode, orientation and a tracked-camera scene (`src/core/tracking/`, `src/ui/tracking/`). Turn it on in **Settings → Beta features**.
 - **Audio & video reference** — WAV/OGG/MP3 audio tracks with fade/trim/mute (`audio_library.gd`, `media_system.gd`) and video reference frame proxies (`video_reference.gd`, `ProdotVideoFrames.java`).
 - **Preview vs. interactive Real-Time Render** — lightweight viewport **Preview** mode for responsive editing without heavy lights/shadows/GI, plus an interactive **Real-Time Render** toggle (`RENDER` HUD badge, full scene lights, shadows, GI, live `ReflectionProbe`, and post-processing while keeping gizmos, selection, and timeline editing live).
 - **Rendering & export** — PNG stills, PNG frame sequence ZIPs (`zip_directory_ex`), GIFs (`gif_encoder.gd`), Camera track JSON (`camera_export.gd`), 3D export (`GLB`, `glTF`, `TSCN` via `glb_export.gd` with `ProdotScene` root), and **Android H.264 + AAC MP4** (`ProdotVideoEncoder.java` with `SemiPlanar`/`Planar`/`YUV420Flexible` codec support and multi-stage fallback) with multi-track audio decoding/mixing (`WAV`/`MP3`/`OGG`) and render optimization presets (`Fast`, `Balanced`, `Full`, persistent `SubViewport` probe reuse). MP4 frames stream to the encoder as raw RGBA while rendering; cameras carry thin-lens depth of field (`camera_dof.gd`).
@@ -44,6 +45,28 @@ The 3D viewport stays front and center while workspaces, tools, and drawers adap
 - **Settings → Diagnostics** shows the history and a live log, and exports
   a report ZIP to `Documents/Prodot Studio/diagnostics`. A notice offers the
   export after a crash.
+
+### Motion tracking (beta)
+
+Settings → **Beta features** → Motion tracking, then Project menu →
+**Motion tracking (beta)**. The workspace follows Blender's Movie Clip
+Editor:
+
+1. **Clip** — choose a video reference or import an image sequence.
+2. **Markers** — tap with **Add** on, or **Detect**. Drag a marker to move
+   and key it. **Multi** makes taps add to the selection.
+3. **Track** — the four buttons track backward to the start, one frame
+   back, one frame forward and forward to the end (desktop: Ctrl+T,
+   Shift+Ctrl+T, Alt+Left/Right).
+4. **Solve** — set the focal length (35 mm equivalent with a 36 mm sensor
+   on phones), then Solve camera motion. Under 0.3 px is excellent, under
+   1 px usable. Clean up the worst tracks and solve again.
+5. **Scene** — set the floor, origin, axis and scale from solved tracks,
+   then **Set up tracking scene**.
+
+Tips: spread 8 or more tracks over the frame and over depth; Affine or
+Perspective for surfaces seen at an angle or under zoom; keep **Validate**
+on.
 
 ## Interface & Controls
 
@@ -144,11 +167,13 @@ studio/
 ├── basalt_ui/                 vendored Basalt UI controls & theme applier
 ├── src/app/                   shell, home browser, editor
 ├── src/core/                  document, animation, rigging, physics, materials, media & export
+├── src/core/tracking/         motion tracking (beta): tracker, detector, camera solver, tracking data
 ├── src/ui/                    panels, sheets, timeline, graph editor, overlays
+├── src/ui/tracking/           motion tracking workspace and clip view
 ├── src/viewport/              3D viewport, camera, gizmos, gestures, capture, sky
 ├── android/icon/              source SVGs (icon, foreground, monochrome, splash)
 ├── android/app/               AndroidManifest, resources overlay, Java media/storage bridge
-├── tests/                     29 headless test suites
+├── tests/                     33 headless test suites
 └── tools/                     fontdata & Android icon rasterizer scripts
 scripts/
 ├── prepare-basalt.sh          generate/verify Basalt global script class cache
